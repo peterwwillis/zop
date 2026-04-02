@@ -483,12 +483,18 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		}
 	}
 
+	var historyPrompts []string
 	if chatName != "" && sessionMgr != nil {
 		history, herr := sessionMgr.Get(chatName)
 		if herr != nil {
 			return herr
 		}
 		messages = append(messages, history...)
+		for _, msg := range history {
+			if msg.Role == "user" && msg.Content != "" {
+				historyPrompts = append(historyPrompts, msg.Content)
+			}
+		}
 	}
 
 	// Streaming
@@ -719,6 +725,10 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	lineReader := liner.NewLiner()
 	defer lineReader.Close()
 	lineReader.SetCtrlCAborts(true)
+
+	for _, prompt := range historyPrompts {
+		lineReader.AppendHistory(prompt)
+	}
 
 	for {
 		line, rerr := lineReader.Prompt("> ")

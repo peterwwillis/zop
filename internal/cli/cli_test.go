@@ -12,6 +12,7 @@ import (
 
 	"github.com/peterwwillis/zop/internal/chat"
 	"github.com/peterwwillis/zop/internal/cli"
+	"github.com/peterwwillis/zop/internal/provider"
 )
 
 // executeCmd is a test helper that runs Execute with captured output.
@@ -357,4 +358,61 @@ func TestMetadataFileCreated(t *testing.T) {
 	metaPath := filepath.Join(dir, sessionName+".meta.json")
 	_, err = os.Stat(metaPath)
 	require.NoError(t, err, "Metadata file should be created at %s", metaPath)
+}
+
+func TestSessionHistoryContainsUserPrompts(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	sessionName := "history-prompts-session"
+
+	msgs := []provider.Message{
+		{Role: "user", Content: "First prompt"},
+		{Role: "assistant", Content: "First response"},
+		{Role: "user", Content: "Second prompt"},
+		{Role: "assistant", Content: "Second response"},
+		{Role: "user", Content: "Third prompt"},
+	}
+
+	require.NoError(t, m.Save(sessionName, msgs))
+
+	loaded, err := m.Get(sessionName)
+	require.NoError(t, err)
+	require.NotNil(t, loaded)
+
+	userPrompts := 0
+	for _, msg := range loaded {
+		if msg.Role == "user" && msg.Content != "" {
+			userPrompts++
+		}
+	}
+	assert.Equal(t, 3, userPrompts, "Should have 3 user prompts in history")
+}
+
+func TestSessionHistoryPreservesOrder(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	sessionName := "history-order-session"
+
+	msgs := []provider.Message{
+		{Role: "user", Content: "Prompt 1"},
+		{Role: "assistant", Content: "Response 1"},
+		{Role: "user", Content: "Prompt 2"},
+		{Role: "assistant", Content: "Response 2"},
+		{Role: "user", Content: "Prompt 3"},
+	}
+
+	require.NoError(t, m.Save(sessionName, msgs))
+
+	loaded, err := m.Get(sessionName)
+	require.NoError(t, err)
+	require.NotNil(t, loaded)
+	require.Len(t, loaded, 5)
+
+	assert.Equal(t, "Prompt 1", loaded[0].Content)
+	assert.Equal(t, "Prompt 2", loaded[2].Content)
+	assert.Equal(t, "Prompt 3", loaded[4].Content)
 }
