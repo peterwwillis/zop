@@ -39,6 +39,7 @@ type SessionMetadata struct {
 	WakeWord    string  `json:"wake_word,omitempty"`
 	StopWord    string  `json:"stop_word,omitempty"`
 	System      string  `json:"system,omitempty"`
+	Interactive bool    `json:"interactive,omitempty"`
 }
 
 // Manager persists and retrieves chat sessions on the local filesystem.

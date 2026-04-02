@@ -2,7 +2,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/peterh/liner"
 	"github.com/spf13/cobra"
 
 	"github.com/peterwwillis/zop/internal/chat"
@@ -119,6 +119,76 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	cfg, err := config.Load(gf.configFile)
 	if err != nil {
 		return err
+	}
+
+	resumeSession, _ := cmd.Flags().GetString("resume")
+	if resumeSession != "" {
+		sessionMgr, err := chat.NewManager("")
+		if err != nil {
+			return err
+		}
+		exists, err := sessionMgr.Exists(resumeSession)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("session %q does not exist", resumeSession)
+		}
+		meta, err := sessionMgr.GetMetadata(resumeSession)
+		if err != nil {
+			return err
+		}
+		if meta != nil {
+			if meta.Verbose {
+				gf.verbose = true
+				cmd.Flags().Set("verbose", "true")
+			}
+			if meta.Debug {
+				gf.debug = true
+				cmd.Flags().Set("debug", "true")
+			}
+			if meta.NoTools {
+				gf.noTools = true
+				cmd.Flags().Set("no-tools", "true")
+			}
+			if meta.Agent != "" {
+				gf.agent = meta.Agent
+			}
+			if meta.ConfigFile != "" {
+				gf.configFile = meta.ConfigFile
+			}
+			cmd.Flags().Set("interactive", "true")
+			if meta.Stream {
+				cmd.Flags().Set("stream", "true")
+			}
+			if meta.Voice {
+				cmd.Flags().Set("voice", "true")
+			}
+			if meta.VoiceManual {
+				cmd.Flags().Set("voice-manual", "true")
+			}
+			if meta.TTS {
+				cmd.Flags().Set("tts", "true")
+			}
+			if meta.TTSSpeed > 0 {
+				cmd.Flags().Set("tts-speed", fmt.Sprintf("%v", meta.TTSSpeed))
+			}
+			if meta.TTSDelay > 0 {
+				cmd.Flags().Set("tts-delay", fmt.Sprintf("%v", meta.TTSDelay))
+			}
+			if meta.TTSModel != "" {
+				cmd.Flags().Set("tts-model", meta.TTSModel)
+			}
+			if meta.WakeWord != "" {
+				cmd.Flags().Set("wake-word", meta.WakeWord)
+			}
+			if meta.StopWord != "" {
+				cmd.Flags().Set("stop-word", meta.StopWord)
+			}
+			if meta.System != "" {
+				cmd.Flags().Set("system", meta.System)
+			}
+		}
 	}
 
 	// Resolve agent + provider + model
@@ -346,7 +416,6 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 
 	// Chat session
 	chatName, _ := cmd.Flags().GetString("chat")
-	resumeSession, _ := cmd.Flags().GetString("resume")
 	autoChat := false
 	var sessionMgr *chat.Manager
 	if chatName != "" || interactive || resumeSession != "" {
@@ -370,12 +439,36 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 			return err
 		}
 		if meta != nil {
-			if gf.verbose {
-				fmt.Fprintf(errOut, "[zop] resumed session %q with stored options\n", chatName)
+			if meta.Stream {
+				cmd.Flags().Set("stream", "true")
 			}
-		}
-		if gf.verbose {
-			fmt.Fprintf(errOut, "[zop] resumed session %q\n", chatName)
+			if meta.Voice {
+				cmd.Flags().Set("voice", "true")
+			}
+			if meta.VoiceManual {
+				cmd.Flags().Set("voice-manual", "true")
+			}
+			if meta.TTS {
+				cmd.Flags().Set("tts", "true")
+			}
+			if meta.TTSSpeed > 0 {
+				cmd.Flags().Set("tts-speed", fmt.Sprintf("%v", meta.TTSSpeed))
+			}
+			if meta.TTSDelay > 0 {
+				cmd.Flags().Set("tts-delay", fmt.Sprintf("%v", meta.TTSDelay))
+			}
+			if meta.TTSModel != "" {
+				cmd.Flags().Set("tts-model", meta.TTSModel)
+			}
+			if meta.WakeWord != "" {
+				cmd.Flags().Set("wake-word", meta.WakeWord)
+			}
+			if meta.StopWord != "" {
+				cmd.Flags().Set("stop-word", meta.StopWord)
+			}
+			if meta.System != "" {
+				cmd.Flags().Set("system", meta.System)
+			}
 		}
 	}
 
@@ -623,25 +716,29 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		}
 	}
 
-	reader := bufio.NewReader(cmd.InOrStdin())
+	lineReader := liner.NewLiner()
+	defer lineReader.Close()
+	lineReader.SetCtrlCAborts(true)
+
 	for {
-		fmt.Fprint(errOut, "> ")
-		line, rerr := reader.ReadString('\n')
-		if rerr != nil && !errors.Is(rerr, io.EOF) {
+		line, rerr := lineReader.Prompt("> ")
+		if rerr != nil {
+			if errors.Is(rerr, liner.ErrPromptAborted) {
+				fmt.Fprintln(errOut)
+				break
+			}
 			return fmt.Errorf("reading prompt: %w", rerr)
 		}
 		line = strings.TrimSpace(line)
 		if line != "" {
+			lineReader.AppendHistory(line)
 			if err := sendPrompt(line); err != nil {
 				return err
 			}
 		}
-		if errors.Is(rerr, io.EOF) {
-			break
-		}
 	}
 
-	if autoChat && chatName != "" && sessionMgr != nil {
+	if chatName != "" && sessionMgr != nil {
 		meta := chat.SessionMetadata{
 			SessionID:   chatName,
 			Agent:       gf.agent,
@@ -659,6 +756,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 			WakeWord:    wakeWord,
 			StopWord:    stopWord,
 			System:      systemOverride,
+			Interactive: true,
 		}
 		if err := sessionMgr.SaveMetadata(chatName, meta); err != nil {
 			fmt.Fprintf(errOut, "[zop] warning: could not save session metadata: %v\n", err)

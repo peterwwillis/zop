@@ -99,7 +99,7 @@ _tts_dep     = $(if $(filter tts,$(BUILD_TAGS)),tts-fetch,)
         build-bin build-bin-clean android-apk screenshot \
         setup-go setup-go-clean go-env
 
-all: build
+all: build-bin
 
 # ==============================================================
 # Standard Go targets

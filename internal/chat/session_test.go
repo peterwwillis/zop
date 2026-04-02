@@ -117,3 +117,72 @@ func TestValidateName(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataRoundtrip(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	meta := chat.SessionMetadata{
+		SessionID:   "test-session",
+		Agent:       "claude",
+		ConfigFile:  "/custom/config.toml",
+		Verbose:     true,
+		Debug:       true,
+		NoTools:     true,
+		Stream:      true,
+		Voice:       true,
+		VoiceManual: true,
+		TTS:         true,
+		TTSSpeed:    1.5,
+		TTSDelay:    100,
+		TTSModel:    "test-model",
+		WakeWord:    "hey assistant",
+		StopWord:    "goodbye",
+		System:      "You are a helpful assistant.",
+	}
+
+	require.NoError(t, m.SaveMetadata("test-session", meta))
+
+	loaded, err := m.GetMetadata("test-session")
+	require.NoError(t, err)
+	require.NotNil(t, loaded)
+	assert.Equal(t, meta.SessionID, loaded.SessionID)
+	assert.Equal(t, meta.Agent, loaded.Agent)
+	assert.Equal(t, meta.ConfigFile, loaded.ConfigFile)
+	assert.Equal(t, meta.Verbose, loaded.Verbose)
+	assert.Equal(t, meta.Debug, loaded.Debug)
+	assert.Equal(t, meta.NoTools, loaded.NoTools)
+	assert.Equal(t, meta.Stream, loaded.Stream)
+	assert.Equal(t, meta.Voice, loaded.Voice)
+	assert.Equal(t, meta.VoiceManual, loaded.VoiceManual)
+	assert.Equal(t, meta.TTS, loaded.TTS)
+	assert.Equal(t, meta.TTSSpeed, loaded.TTSSpeed)
+	assert.Equal(t, meta.TTSDelay, loaded.TTSDelay)
+	assert.Equal(t, meta.TTSModel, loaded.TTSModel)
+	assert.Equal(t, meta.WakeWord, loaded.WakeWord)
+	assert.Equal(t, meta.StopWord, loaded.StopWord)
+	assert.Equal(t, meta.System, loaded.System)
+}
+
+func TestMetadataNonExistent(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	loaded, err := m.GetMetadata("ghost-session")
+	require.NoError(t, err)
+	assert.Nil(t, loaded)
+}
+
+func TestMetadataInvalidName(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	err = m.SaveMetadata("bad name", chat.SessionMetadata{})
+	assert.Error(t, err)
+
+	_, err = m.GetMetadata("bad name")
+	assert.Error(t, err)
+}
