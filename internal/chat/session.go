@@ -22,6 +22,25 @@ type autoSessionState struct {
 	LastByAgent map[string]string `json:"last_by_agent"`
 }
 
+type SessionMetadata struct {
+	SessionID   string  `json:"session_id"`
+	Agent       string  `json:"agent"`
+	ConfigFile  string  `json:"config_file,omitempty"`
+	Verbose     bool    `json:"verbose,omitempty"`
+	Debug       bool    `json:"debug,omitempty"`
+	NoTools     bool    `json:"no_tools,omitempty"`
+	Stream      bool    `json:"stream,omitempty"`
+	Voice       bool    `json:"voice,omitempty"`
+	VoiceManual bool    `json:"voice_manual,omitempty"`
+	TTS         bool    `json:"tts,omitempty"`
+	TTSSpeed    float32 `json:"tts_speed,omitempty"`
+	TTSDelay    int     `json:"tts_delay,omitempty"`
+	TTSModel    string  `json:"tts_model,omitempty"`
+	WakeWord    string  `json:"wake_word,omitempty"`
+	StopWord    string  `json:"stop_word,omitempty"`
+	System      string  `json:"system,omitempty"`
+}
+
 // Manager persists and retrieves chat sessions on the local filesystem.
 type Manager struct {
 	dir string
@@ -52,6 +71,43 @@ func (m *Manager) sessionPath(name string) string {
 
 func (m *Manager) autoStatePath() string {
 	return filepath.Join(m.dir, autoSessionStateFile)
+}
+
+func (m *Manager) metadataPath(name string) string {
+	return filepath.Join(m.dir, name+".meta.json")
+}
+
+// SaveMetadata saves session metadata alongside the session file.
+func (m *Manager) SaveMetadata(name string, meta SessionMetadata) error {
+	if err := ValidateName(name); err != nil {
+		return err
+	}
+	meta.SessionID = name
+	data, err := json.Marshal(meta)
+	if err != nil {
+		return fmt.Errorf("encoding session metadata: %w", err)
+	}
+	return os.WriteFile(m.metadataPath(name), data, 0600)
+}
+
+// GetMetadata loads session metadata for a given session name.
+func (m *Manager) GetMetadata(name string) (*SessionMetadata, error) {
+	if err := ValidateName(name); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(m.metadataPath(name))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading session metadata %q: %w", name, err)
+	}
+
+	var meta SessionMetadata
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return nil, fmt.Errorf("parsing session metadata %q: %w", name, err)
+	}
+	return &meta, nil
 }
 
 // ValidateName checks that name conforms to naming rules.

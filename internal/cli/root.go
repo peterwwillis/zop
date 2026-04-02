@@ -79,6 +79,7 @@ The prompt can be supplied as:
 
 	// Completion-specific flags (attached to root so they appear in help)
 	root.Flags().StringP("chat", "c", "", "chat session name for multi-turn conversations")
+	root.Flags().StringP("resume", "r", "", "resume a previous interactive session")
 	root.Flags().StringP("prompt", "p", "", "prompt to send (default: read from stdin)")
 	root.Flags().StringP("system", "S", "", "system prompt override")
 	root.Flags().BoolP("interactive", "i", false, "interactive chat session")
@@ -212,7 +213,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	}
 
 	if gf.debug {
-		fmt.Fprintf(errOut, "[zop] debug: TTS settings: speed=%.2f delay=%dms model=%q\n", 
+		fmt.Fprintf(errOut, "[zop] debug: TTS settings: speed=%.2f delay=%dms model=%q\n",
 			cfg.TTS.Speed, cfg.TTS.SafetyDelayMS, cfg.TTS.ModelName)
 	}
 
@@ -345,46 +346,47 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 
 	// Chat session
 	chatName, _ := cmd.Flags().GetString("chat")
+	resumeSession, _ := cmd.Flags().GetString("resume")
 	autoChat := false
 	var sessionMgr *chat.Manager
-	if chatName != "" || interactive {
+	if chatName != "" || interactive || resumeSession != "" {
 		sessionMgr, err = chat.NewManager("")
 		if err != nil {
 			return err
 		}
 	}
 
-	if interactive && chatName == "" {
-		autoChat = true
-		lastAuto, err := sessionMgr.GetLastAutoSession(gf.agent)
+	if resumeSession != "" {
+		exists, err := sessionMgr.Exists(resumeSession)
 		if err != nil {
 			return err
 		}
-		if lastAuto != "" {
-			exists, err := sessionMgr.Exists(lastAuto)
-			if err != nil {
-				return err
-			}
-			if exists {
-				chatName = lastAuto
-				if gf.verbose {
-					fmt.Fprintf(errOut, "[zop] resumed automatic session %q\n", chatName)
-				}
-			} else if err := sessionMgr.SetLastAutoSession(gf.agent, ""); err != nil {
-				return err
+		if !exists {
+			return fmt.Errorf("session %q does not exist", resumeSession)
+		}
+		chatName = resumeSession
+		meta, err := sessionMgr.GetMetadata(resumeSession)
+		if err != nil {
+			return err
+		}
+		if meta != nil {
+			if gf.verbose {
+				fmt.Fprintf(errOut, "[zop] resumed session %q with stored options\n", chatName)
 			}
 		}
-		if chatName == "" {
-			chatName, err = nextUniqueSessionName(sessionMgr, "auto-"+sanitizeSessionNamePart(gf.agent))
-			if err != nil {
-				return err
-			}
-			if err := sessionMgr.SetLastAutoSession(gf.agent, chatName); err != nil {
-				return err
-			}
-			if gf.verbose {
-				fmt.Fprintf(errOut, "[zop] started automatic session %q\n", chatName)
-			}
+		if gf.verbose {
+			fmt.Fprintf(errOut, "[zop] resumed session %q\n", chatName)
+		}
+	}
+
+	if interactive && chatName == "" && resumeSession == "" {
+		autoChat = true
+		chatName, err = nextUniqueSessionName(sessionMgr, "auto-"+sanitizeSessionNamePart(gf.agent))
+		if err != nil {
+			return err
+		}
+		if gf.verbose {
+			fmt.Fprintf(errOut, "[zop] started new interactive session %q\n", chatName)
 		}
 	}
 
@@ -579,7 +581,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 
 			if wakeWord != "" || stopWord != "" {
 				normPrompt := normalizeText(voicePrompt)
-				
+
 				if stopWord != "" && strings.Contains(normPrompt, normalizeText(stopWord)) {
 					msg := "Stopping. Waiting for wake word."
 					fmt.Fprintf(errOut, "[zop] %s\n", msg)
@@ -590,7 +592,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 					isAwake = false
 					continue
 				}
-				
+
 				if wakeWord != "" && strings.Contains(normPrompt, normalizeText(wakeWord)) {
 					msg := "Ready."
 					fmt.Fprintf(errOut, "[zop] %s\n", msg)
@@ -599,7 +601,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 						_ = speaker.Wait()
 					}
 					isAwake = true
-					
+
 					// Optional: remove wake word from prompt
 					// This is tricky with normalized matching, so we just use the original
 					// logic but skip if it was JUST the wake word.
@@ -637,6 +639,31 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		if errors.Is(rerr, io.EOF) {
 			break
 		}
+	}
+
+	if autoChat && chatName != "" && sessionMgr != nil {
+		meta := chat.SessionMetadata{
+			SessionID:   chatName,
+			Agent:       gf.agent,
+			ConfigFile:  gf.configFile,
+			Verbose:     gf.verbose,
+			Debug:       gf.debug,
+			NoTools:     gf.noTools,
+			Stream:      streamFlag,
+			Voice:       voice,
+			VoiceManual: voiceManual,
+			TTS:         voiceOut,
+			TTSSpeed:    cfg.TTS.Speed,
+			TTSDelay:    cfg.TTS.SafetyDelayMS,
+			TTSModel:    cfg.TTS.ModelName,
+			WakeWord:    wakeWord,
+			StopWord:    stopWord,
+			System:      systemOverride,
+		}
+		if err := sessionMgr.SaveMetadata(chatName, meta); err != nil {
+			fmt.Fprintf(errOut, "[zop] warning: could not save session metadata: %v\n", err)
+		}
+		fmt.Fprintf(out, "To resume this session: zop --resume %s\n", chatName)
 	}
 
 	return nil
