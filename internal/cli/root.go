@@ -47,7 +47,7 @@ func newRootCmd() *cobra.Command {
 	gf := &globalFlags{}
 
 	root := &cobra.Command{
-		Use:   "zop [flags] [prompt]",
+		Use:   "zop [flags]",
 		Short: "zop – an AI CLI tool",
 		Long: `zop is a multi-provider AI assistant for the command line.
 
@@ -55,14 +55,14 @@ Supported providers: openai, anthropic, google, openrouter, ollama.
 
 The prompt can be supplied as:
   - Prompt flag:  zop -p "hello"
-  - Command-line argument:  zop "hello"
+  - Interactive mode:  zop -i "hello"  (or just zop -i for no initial prompt)
   - Standard input (pipe):  echo "hello" | zop
   - Microphone (whisper-enabled builds):  zop --voice`,
-		Example: `  zop "What is the capital of France?"
+		Example: `  zop -p "What is the capital of France?"
+  zop -i "Review this code"
+  zop -i
   echo "Explain recursion" | zop
-  zop --agent claude "Review this code"
-  zop --chat mysession "Continue our conversation"
-  zop --interactive --chat mysession`,
+  zop --chat mysession --interactive`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runCompletion(cmd, args, gf)
 		},
@@ -82,7 +82,7 @@ The prompt can be supplied as:
 	root.Flags().StringP("resume", "r", "", "resume a previous interactive session")
 	root.Flags().StringP("prompt", "p", "", "prompt to send (default: read from stdin)")
 	root.Flags().StringP("system", "S", "", "system prompt override")
-	root.Flags().BoolP("interactive", "i", false, "interactive chat session")
+	root.Flags().BoolP("interactive", "i", false, "interactive chat session (accepts initial prompt as argument)")
 	root.Flags().BoolP("stream", "s", false, "stream response to stdout")
 	root.Flags().BoolP("voice", "V", false, "record prompt from microphone (requires whisper-enabled build)")
 	root.Flags().Bool("voice-manual", false, "disable silence auto-stop in voice mode; press Ctrl-D when ready")
@@ -299,14 +299,9 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		}()
 	}
 
-	if voice && promptFlag != "" {
-		return fmt.Errorf("cannot use --voice with --prompt")
-	}
-	if voice && len(args) > 0 {
-		return fmt.Errorf("cannot use --voice with positional prompt arguments")
-	}
-	if promptFlag != "" && len(args) > 0 {
-		return fmt.Errorf("cannot combine --prompt with positional prompt arguments")
+	promptChanged := cmd.Flags().Changed("prompt")
+	if promptChanged && promptFlag == "" {
+		return fmt.Errorf("--prompt requires an argument")
 	}
 	if voiceManual && !voice {
 		return fmt.Errorf("cannot use --voice-manual without --voice")
@@ -346,6 +341,12 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	var initialPrompt string
 	switch {
 	case voice:
+		if promptFlag != "" {
+			return fmt.Errorf("cannot use --voice with --prompt")
+		}
+		if len(args) > 0 {
+			return fmt.Errorf("cannot use --voice with positional prompt arguments")
+		}
 		// If we have a wake word in interactive mode, don't record an initial prompt.
 		// Let the loop handle it so we start in the "sleeping" state.
 		if wakeWord == "" || !interactive {
@@ -358,17 +359,20 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	case promptFlag != "":
 		initialPrompt = promptFlag
 	case len(args) > 0:
+		if !interactive {
+			return fmt.Errorf("unexpected arguments: %s; use -p to provide a prompt, or pipe input via stdin", strings.Join(args, " "))
+		}
 		initialPrompt = strings.Join(args, " ")
 	case !interactive:
 		data, rerr := io.ReadAll(cmd.InOrStdin())
 		if rerr != nil {
-			return fmt.Errorf("reading stdin: %w", rerr)
+			return fmt.Errorf("reading stdin: %w", err)
 		}
 		initialPrompt = strings.TrimRight(string(data), "\n")
 	}
 
 	if !interactive && initialPrompt == "" {
-		return fmt.Errorf("no prompt provided – pass -p, arguments, pipe via stdin, or use --voice")
+		return fmt.Errorf("no prompt provided – pass -p, pipe via stdin, or use --voice")
 	}
 
 	// Build messages
