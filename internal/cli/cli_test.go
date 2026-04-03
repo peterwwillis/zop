@@ -91,7 +91,7 @@ func TestResumeWithMetadata(t *testing.T) {
 		Verbose:     true,
 		Debug:       true,
 		NoTools:     true,
-		Stream:      true,
+		NoStream:    true,
 		Voice:       true,
 		TTS:         true,
 		TTSSpeed:    1.5,
@@ -110,7 +110,7 @@ func TestResumeWithMetadata(t *testing.T) {
 	assert.True(t, loaded.Verbose)
 	assert.True(t, loaded.Debug)
 	assert.True(t, loaded.NoTools)
-	assert.True(t, loaded.Stream)
+	assert.True(t, loaded.NoStream)
 	assert.True(t, loaded.Voice)
 	assert.True(t, loaded.TTS)
 	assert.Equal(t, float32(1.5), loaded.TTSSpeed)
@@ -133,7 +133,7 @@ func TestResumeOptionsFromMetadata(t *testing.T) {
 		Verbose:     true,
 		Debug:       true,
 		NoTools:     true,
-		Stream:      true,
+		NoStream:    true,
 		Voice:       true,
 		VoiceManual: true,
 		TTS:         true,
@@ -160,7 +160,7 @@ func TestResumeOptionsFromMetadata(t *testing.T) {
 	assert.True(t, loaded.Verbose)
 	assert.True(t, loaded.Debug)
 	assert.True(t, loaded.NoTools)
-	assert.True(t, loaded.Stream)
+	assert.True(t, loaded.NoStream)
 	assert.True(t, loaded.Voice)
 	assert.True(t, loaded.VoiceManual)
 	assert.True(t, loaded.TTS)
@@ -211,7 +211,7 @@ func TestSessionMetadataSavedOnExit(t *testing.T) {
 		Verbose:     true,
 		Debug:       true,
 		NoTools:     false,
-		Stream:      false,
+		NoStream:    false,
 		Voice:       false,
 		VoiceManual: false,
 		TTS:         false,
@@ -234,7 +234,7 @@ func TestSessionMetadataSavedOnExit(t *testing.T) {
 	assert.True(t, loaded.Verbose)
 	assert.True(t, loaded.Debug)
 	assert.False(t, loaded.NoTools)
-	assert.False(t, loaded.Stream)
+	assert.False(t, loaded.NoStream)
 	assert.False(t, loaded.Voice)
 	assert.False(t, loaded.VoiceManual)
 	assert.False(t, loaded.TTS)
@@ -262,7 +262,7 @@ func TestResumeLoadsAllOptions(t *testing.T) {
 		Verbose:     true,
 		Debug:       true,
 		NoTools:     true,
-		Stream:      true,
+		NoStream:    true,
 		Voice:       true,
 		VoiceManual: true,
 		TTS:         true,
@@ -285,7 +285,7 @@ func TestResumeLoadsAllOptions(t *testing.T) {
 	assert.True(t, loaded.Verbose)
 	assert.True(t, loaded.Debug)
 	assert.True(t, loaded.NoTools)
-	assert.True(t, loaded.Stream)
+	assert.True(t, loaded.NoStream)
 	assert.True(t, loaded.Voice)
 	assert.True(t, loaded.VoiceManual)
 	assert.True(t, loaded.TTS)

@@ -29,7 +29,7 @@ type SessionMetadata struct {
 	Verbose     bool    `json:"verbose,omitempty"`
 	Debug       bool    `json:"debug,omitempty"`
 	NoTools     bool    `json:"no_tools,omitempty"`
-	Stream      bool    `json:"stream,omitempty"`
+	NoStream    bool    `json:"no_stream,omitempty"`
 	Voice       bool    `json:"voice,omitempty"`
 	VoiceManual bool    `json:"voice_manual,omitempty"`
 	TTS         bool    `json:"tts,omitempty"`

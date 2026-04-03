@@ -106,7 +106,7 @@ configs/
 | `--prompt` | `-p` | Prompt to send |
 | `--system` | `-S` | System prompt override |
 | `--interactive` | `-i` | Interactive chat mode |
-| `--stream` | `-s` | Stream response to stdout |
+| `--no-stream` | | Disable streaming output (streaming enabled by default) |
 | `--voice` | `-V` | Voice input (requires whisper) |
 | `--voice-manual` | | Disable silence auto-stop |
 | `--tts` | `-t` | Voice output (requires tts) |
@@ -173,7 +173,8 @@ Execute(os.Args)
 provider = "openai"        # Provider name
 model = "gpt-4o"          # Model name
 system_prompt = "..."      # System prompt override
-disable_tools = false      # Disable tool calling
+disable_tools = false     # Disable tool calling
+stream = true             # Enable streaming (default: true, use false to disable)
 
 [providers.<name>]
 api_key_env = "OPENAI_API_KEY"  # Environment variable
@@ -249,7 +250,7 @@ Each session has two files:
   "verbose": true,
   "debug": false,
   "no_tools": false,
-  "stream": false,
+  "no_stream": false,
   "voice": false,
   "voice_manual": false,
   "tts": true,

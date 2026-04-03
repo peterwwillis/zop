@@ -130,7 +130,7 @@ func TestMetadataRoundtrip(t *testing.T) {
 		Verbose:     true,
 		Debug:       true,
 		NoTools:     true,
-		Stream:      true,
+		NoStream:    true,
 		Voice:       true,
 		VoiceManual: true,
 		TTS:         true,
@@ -153,7 +153,7 @@ func TestMetadataRoundtrip(t *testing.T) {
 	assert.Equal(t, meta.Verbose, loaded.Verbose)
 	assert.Equal(t, meta.Debug, loaded.Debug)
 	assert.Equal(t, meta.NoTools, loaded.NoTools)
-	assert.Equal(t, meta.Stream, loaded.Stream)
+	assert.Equal(t, meta.NoStream, loaded.NoStream)
 	assert.Equal(t, meta.Voice, loaded.Voice)
 	assert.Equal(t, meta.VoiceManual, loaded.VoiceManual)
 	assert.Equal(t, meta.TTS, loaded.TTS)

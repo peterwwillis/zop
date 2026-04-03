@@ -43,6 +43,12 @@ func newConfigShowCmd(gf *globalFlags) *cobra.Command {
 			for _, name := range sortedKeys(cfg.Agents) {
 				a := cfg.Agents[name]
 				fmt.Fprintf(w, "  %-20s provider=%-12s model=%s", name, a.Provider, a.Model)
+				if a.DisableTools {
+					fmt.Fprintf(w, " disable_tools=true")
+				}
+				if a.Stream != nil {
+					fmt.Fprintf(w, " stream=%t", *a.Stream)
+				}
 				if a.SystemPrompt != "" {
 					fmt.Fprintf(w, " system_prompt=%q", a.SystemPrompt)
 				}

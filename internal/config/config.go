@@ -22,6 +22,7 @@ const defaultConfigTOML = `# zop default configuration file
 provider = "openai"
 model    = "gpt4o"
 # system_prompt = "You are a helpful assistant."
+# stream = true   # enable streaming (default: true)
 
 [agents.claude]
 provider = "anthropic"
@@ -167,6 +168,7 @@ type AgentConfig struct {
 	PromptTemplate       string      `toml:"prompt_template"`
 	ToolPolicy           *ToolPolicy `toml:"tool_policy,omitempty"`
 	DisableTools         bool        `toml:"disable_tools"`
+	Stream               *bool       `toml:"stream"`
 }
 
 // ProviderConfig holds connection settings for an AI provider.
@@ -219,12 +221,13 @@ type Config struct {
 	Agents       map[string]AgentConfig     `toml:"agents"`
 	Providers    map[string]ProviderConfig  `toml:"providers"`
 	Models       map[string]ModelConfig     `toml:"models"`
-	Templates    map[string]TemplateConfig   `toml:"templates"`
+	Templates    map[string]TemplateConfig  `toml:"templates"`
 	MCPServers   map[string]MCPServerConfig `toml:"mcp_servers"`
 	ToolPolicy   ToolPolicy                 `toml:"tool_policy"`
 	DisableTools bool                       `toml:"disable_tools"`
 	TTS          TTSConfig                  `toml:"tts"`
 }
+
 // ToolPolicy defines allowlist and denylist for tool calls.
 type ToolPolicy struct {
 	AllowList []ToolEntry `toml:"allow_list"`

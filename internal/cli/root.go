@@ -83,7 +83,7 @@ The prompt can be supplied as:
 	root.Flags().StringP("prompt", "p", "", "prompt to send (default: read from stdin)")
 	root.Flags().StringP("system", "S", "", "system prompt override")
 	root.Flags().BoolP("interactive", "i", false, "interactive chat session (accepts initial prompt as argument)")
-	root.Flags().BoolP("stream", "s", false, "stream response to stdout")
+	root.Flags().Bool("no-stream", false, "disable streaming output")
 	root.Flags().BoolP("voice", "V", false, "record prompt from microphone (requires whisper-enabled build)")
 	root.Flags().Bool("voice-manual", false, "disable silence auto-stop in voice mode; press Ctrl-D when ready")
 	root.Flags().BoolP("tts", "t", false, "output response to voice (requires tts-enabled build)")
@@ -158,8 +158,8 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 				gf.configFile = meta.ConfigFile
 			}
 			cmd.Flags().Set("interactive", "true")
-			if meta.Stream {
-				cmd.Flags().Set("stream", "true")
+			if meta.NoStream {
+				cmd.Flags().Set("no-stream", "true")
 			}
 			if meta.Voice {
 				cmd.Flags().Set("voice", "true")
@@ -443,8 +443,8 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 			return err
 		}
 		if meta != nil {
-			if meta.Stream {
-				cmd.Flags().Set("stream", "true")
+			if meta.NoStream {
+				cmd.Flags().Set("no-stream", "true")
 			}
 			if meta.Voice {
 				cmd.Flags().Set("voice", "true")
@@ -501,11 +501,16 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		}
 	}
 
-	// Streaming
-	streamFlag, _ := cmd.Flags().GetBool("stream")
+	// Streaming (enabled by default)
+	noStreamFlag := cmd.Flags().Changed("no-stream")
+	noStream, _ := cmd.Flags().GetBool("no-stream")
+	stream := !noStream
+	if agent.Stream != nil && !noStreamFlag {
+		stream = *agent.Stream
+	}
 
 	var streamFn func(string)
-	if streamFlag {
+	if stream {
 		streamFn = func(chunk string) {
 			fmt.Fprint(out, chunk)
 		}
@@ -559,7 +564,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 				req := provider.CompletionRequest{
 					Messages:   currentMessages,
 					Model:      modelCfg,
-					Stream:     streamFlag,
+					Stream:     stream,
 					StreamFunc: streamFn,
 					Tools:      tools,
 				}
@@ -575,7 +580,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 					return rerr
 				}
 
-				if !streamFlag {
+				if !stream {
 					fmt.Fprintln(out, resp.Content)
 				} else {
 					fmt.Fprintln(out)
@@ -619,7 +624,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 						fmt.Fprintf(errOut, "[zop] tool result: %d chars\n", len(toolResult))
 					}
 				}
-				if streamFlag {
+				if stream {
 					fmt.Fprintln(out, "[tool calling...]")
 				}
 			}
@@ -760,7 +765,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 			Verbose:     gf.verbose,
 			Debug:       gf.debug,
 			NoTools:     gf.noTools,
-			Stream:      streamFlag,
+			NoStream:    noStream,
 			Voice:       voice,
 			VoiceManual: voiceManual,
 			TTS:         voiceOut,
