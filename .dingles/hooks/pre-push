@@ -1,0 +1,21 @@
+#!/bin/bash
+# pre-push hook for dingles
+# Prevents pushing if there are uncommitted dingles changes
+
+set -e
+
+EVENTS_FILE=".dingles/events.jsonl"
+
+if [ ! -f "$EVENTS_FILE" ]; then
+    exit 0
+fi
+
+cd "$(git rev-parse --show-toplevel)"
+
+if [ -n "$(git status --porcelain "$EVENTS_FILE" 2>/dev/null)" ]; then
+    echo "error: $EVENTS_FILE has uncommitted changes. Commit them before pushing."
+    echo "Run: git add $EVENTS_FILE && git commit -m 'Update issues'"
+    exit 1
+fi
+
+exit 0

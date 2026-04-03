@@ -1,0 +1,21 @@
+#!/bin/bash
+# pre-commit hook for dingles
+# Ensures events.jsonl changes are flushed before commit
+
+set -e
+
+EVENTS_FILE=".dingles/events.jsonl"
+
+if [ ! -f "$EVENTS_FILE" ]; then
+    exit 0
+fi
+
+DINGLES_BIN="${DINGLES_BIN:-dingles}"
+
+if ! command -v "$DINGLES_BIN" &> /dev/null; then
+    exit 0
+fi
+
+"$DINGLES_BIN" compact --quiet 2>/dev/null || true
+
+exit 0
