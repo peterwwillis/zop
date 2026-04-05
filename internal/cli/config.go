@@ -32,7 +32,7 @@ func newConfigCmd(gf *globalFlags) *cobra.Command {
 func newConfigShowCmd(gf *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "show",
-		Short: "Print the resolved configuration",
+		Short: "Print the resolved configuration (includes built-in defaults)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.Load(gf.configFile)
 			if err != nil {
@@ -52,6 +52,9 @@ func newConfigShowCmd(gf *globalFlags) *cobra.Command {
 				if a.SystemPrompt != "" {
 					fmt.Fprintf(w, " system_prompt=%q", a.SystemPrompt)
 				}
+				if a.PromptTemplate != "" {
+					fmt.Fprintf(w, " prompt_template=%q", a.PromptTemplate)
+				}
 				if a.ToolPolicy != nil {
 					fmt.Fprintf(w, " has_tool_policy=true")
 				}
@@ -60,7 +63,20 @@ func newConfigShowCmd(gf *globalFlags) *cobra.Command {
 			fmt.Fprintln(w, "=== Providers ===")
 			for _, name := range sortedKeys(cfg.Providers) {
 				p := cfg.Providers[name]
-				fmt.Fprintf(w, "  %-20s api_key_env=%-25s base_url=%s\n", name, p.APIKeyEnv, p.BaseURL)
+				fmt.Fprintf(w, "  %-20s", name)
+				if p.Engine != "" {
+					fmt.Fprintf(w, " engine=%s", p.Engine)
+				}
+				if p.APIKeyEnv != "" {
+					fmt.Fprintf(w, " api_key_env=%s", p.APIKeyEnv)
+				}
+				if p.BaseURL != "" {
+					fmt.Fprintf(w, " base_url=%s", p.BaseURL)
+				}
+				if p.APIVersion != "" {
+					fmt.Fprintf(w, " api_version=%s", p.APIVersion)
+				}
+				fmt.Fprintln(w)
 			}
 			fmt.Fprintln(w, "=== Models ===")
 			for _, name := range sortedKeys(cfg.Models) {
@@ -75,6 +91,21 @@ func newConfigShowCmd(gf *globalFlags) *cobra.Command {
 				}
 				if m.SystemPrompt != "" {
 					fmt.Fprintf(w, " system_prompt=%q", m.SystemPrompt)
+				}
+				fmt.Fprintln(w)
+			}
+			fmt.Fprintln(w, "=== Templates ===")
+			for _, name := range sortedKeys(cfg.Templates) {
+				t := cfg.Templates[name]
+				fmt.Fprintf(w, "  %-20s", name)
+				if len(t.Aliases) > 0 {
+					fmt.Fprintf(w, " aliases=%v", t.Aliases)
+				}
+				if t.SystemPrompt != "" {
+					fmt.Fprintf(w, " system_prompt=%q", t.SystemPrompt)
+				}
+				if t.Prompt != "" {
+					fmt.Fprintf(w, " prompt=%q", t.Prompt)
 				}
 				fmt.Fprintln(w)
 			}
@@ -313,7 +344,7 @@ func newConfigPathCmd() *cobra.Command {
 }
 
 func configSections() []string {
-	return []string{"agents", "providers", "models", "mcp_servers", "tool_policy"}
+	return []string{"agents", "providers", "models", "templates", "mcp_servers", "tool_policy"}
 }
 
 func configSection(raw config.RawConfig, section string) (map[string]map[string]interface{}, error) {
