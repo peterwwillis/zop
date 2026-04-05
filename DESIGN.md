@@ -215,11 +215,86 @@ safety_delay_ms = 100         # Delay after speaking
 **System prompt priority**:
 1. CLI `-S` flag
 2. Agent `system_prompt`
-3. Model `system_prompt`
+3. Agent `system_prompt_file`
+4. Agent `system_prompt_template`
+5. Model `system_prompt`
+6. Model `system_prompt_file`
+7. Model `system_prompt_template`
 
 **Agent resolution**:
 1. CLI `-a` flag
 2. Default agent named "default"
+
+### 4.4 Prompt Templating
+
+`zop` uses Go [`text/template`](https://pkg.go.dev/text/template) for dynamic prompt generation.
+
+#### Template Data
+
+```go
+type TemplateData struct {
+    Input  string           // User's input text
+    Config *config.Config   // Full configuration
+    Agent  config.AgentConfig
+    Model  config.ModelConfig
+    Env    map[string]string // All environment variables
+}
+```
+
+#### Template Functions
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `now` | `func() time.Time` | Current timestamp |
+| `date` | `func() string` | Current date (2006-01-02) |
+| `time` | `func() string` | Current time (15:04:05) |
+| `upper` | `func(string) string` | Uppercase |
+| `lower` | `func(string) string` | Lowercase |
+| `trim` | `func(string) string` | Trim whitespace |
+| `indent` | `func(int, string) string` | Indent lines by n spaces |
+
+#### Configuration Options
+
+Agents and models can specify prompts via:
+
+| Option | Description |
+|--------|-------------|
+| `system_prompt` | Inline prompt string |
+| `system_prompt_file` | Path to file containing prompt |
+| `system_prompt_template` | Name of template in `[templates]` section |
+| `prompt` | Inline user prompt template |
+| `prompt_file` | Path to file containing user prompt |
+| `prompt_template` | Name of user template in `[templates]` section |
+
+#### Template Resolution
+
+**System prompt resolution order**:
+```
+CLI -S flag
+→ Agent system_prompt
+→ Agent system_prompt_file  
+→ Agent system_prompt_template
+→ Model system_prompt
+→ Model system_prompt_file
+→ Model system_prompt_template
+```
+
+**User prompt resolution order**:
+```
+Agent prompt
+→ Agent prompt_file
+→ Agent prompt_template
+```
+
+#### Named Templates
+
+Reusable templates can be defined in `[templates.<name>]`:
+
+```toml
+[templates.expert]
+system_prompt = "You are an expert in {{.Model.ModelID}}."
+prompt = "User asked: {{.Input}}"
+```
 
 ---
 

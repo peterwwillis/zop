@@ -152,6 +152,61 @@ speed = 1.0
 safety_delay_ms = 1000
 ```
 
+### Prompt Templates
+
+`zop` supports Go text templates for system and user prompts. Templates can be defined inline, loaded from files, or referenced by name.
+
+**Template Data Available:**
+| Variable | Description |
+|----------|-------------|
+| `.Input` | The user's input text |
+| `.Config` | Full config object |
+| `.Agent` | Agent configuration |
+| `.Model` | Model configuration |
+| `.Env` | Map of environment variables |
+
+**Template Functions:**
+| Function | Description |
+|----------|-------------|
+| `now` | Current time |
+| `date` | Current date (2006-01-02) |
+| `time` | Current time (15:04:05) |
+| `upper` | Convert to uppercase |
+| `lower` | Convert to lowercase |
+| `trim` | Trim whitespace |
+| `indent(n, s)` | Indent text by n spaces |
+
+**Configuration Examples:**
+
+```toml
+# Inline templates
+[agents.default]
+system_prompt = "You are a helpful assistant. Today is {{date}}."
+prompt = "User said: {{.Input}}"
+
+# Load from file
+[agents.expert]
+system_prompt_file = "prompts/expert.txt"
+prompt_file = "prompts/user_wrapper.txt"
+
+# Use named template
+[agents.summarizer]
+prompt_template = "summarizer"
+
+# Named templates (reusable)
+[templates.expert]
+system_prompt = "You are an expert in {{.Model.ModelID}}."
+prompt = "Please explain: {{.Input}}"
+
+[templates.summarizer]
+system_prompt = "Summarize the following text concisely."
+prompt = "Summarize:\n\n{{.Input}}"
+```
+
+**Template Resolution Order:**
+- **System prompt**: CLI `-S` flag → Agent `system_prompt` → Agent `system_prompt_file` → Agent `system_prompt_template` → Model `system_prompt` → Model `system_prompt_file` → Model `system_prompt_template`
+- **User prompt**: Agent `prompt` → Agent `prompt_file` → Agent `prompt_template`
+
 See [`configs/default.toml`](configs/default.toml) for the full set of built-in agents,
 providers, and models.
 
@@ -166,6 +221,26 @@ zop config unset models.gpt4o.system_prompt
 zop config remove agents.temp
 zop config edit
 ```
+
+### Per-Agent Streaming
+
+Each agent can override the global streaming setting:
+
+```toml
+[agents.default]
+stream = false  # disable streaming for this agent
+```
+
+### Environment Variables for Debugging
+
+| Variable | Description |
+|----------|-------------|
+| `ZOP_DEBUG_VAD=1` | Enable VAD debug diagnostics (whisper input) |
+| `ZOP_DEBUG_TTS=1` | Enable TTS debug diagnostics (voice output) |
+| `ZOP_WHISPER_MODEL` | Override whisper model path |
+| `ZOP_TTS_MODEL` | Override TTS model directory |
+
+These are set automatically when using `--debug` (`-d`).
 
 ## Chat Sessions
 
