@@ -68,26 +68,44 @@ aliases = ["def"]
 # ─────────────────────────────────────────────
 # Providers
 # ─────────────────────────────────────────────
+# The "engine" field specifies the backend: "openai", "anthropic", "google".
+# OpenAI-compatible backends (OpenAI, OpenRouter, Ollama, Azure, etc.) use "openai".
+# If engine is omitted, it defaults to the provider name itself.
 
 [providers.openai]
 api_key_env = "OPENAI_API_KEY"
-# base_url  = "https://api.openai.com/v1"  # default; override if needed
+# engine = "openai"  # default if not specified
+# base_url = "https://api.openai.com/v1"  # default; override if needed
 
 [providers.anthropic]
 api_key_env = "ANTHROPIC_API_KEY"
-# base_url  = "https://api.anthropic.com"  # default
+# engine = "anthropic"  # default if not specified
 
 [providers.google]
 api_key_env = "GOOGLE_API_KEY"
-# base_url  = "https://generativelanguage.googleapis.com"  # default
+# engine = "google"  # default if not specified
 
 [providers.openrouter]
 api_key_env = "OPENROUTER_API_KEY"
-base_url    = "https://openrouter.ai/api/v1"
+engine = "openai"
+base_url = "https://openrouter.ai/api/v1"
 
 [providers.ollama]
 # No API key required for local Ollama
+engine = "openai"
 base_url = "http://localhost:11434/v1"
+
+# Example: multiple custom OpenAI-compatible providers
+# [providers.my-ollama]
+# engine = "openai"
+# base_url = "http://192.168.1.100:11434/v1"
+# api_key_env = "MY_OLLAMA_KEY"
+
+# [providers.azure-openai]
+# engine = "openai"
+# base_url = "https://my-resource.openai.azure.com"
+# api_key_env = "AZURE_OPENAI_KEY"
+# api_version = "2024-02-01"
 
 # ─────────────────────────────────────────────
 # MCP Servers – Model Context Protocol tools

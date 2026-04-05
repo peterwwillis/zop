@@ -107,6 +107,57 @@ func TestProviderAPIKey(t *testing.T) {
 	assert.Equal(t, "test-key-123", p.APIKey())
 }
 
+func TestProviderEngineConfig(t *testing.T) {
+	content := `
+[providers.custom-openai]
+engine = "openai"
+api_key_env = "CUSTOM_KEY"
+base_url = "https://custom.example.com/v1"
+
+[providers.azure]
+engine = "openai"
+api_key_env = "AZURE_KEY"
+base_url = "https://my-resource.openai.azure.com"
+api_version = "2024-02-01"
+
+[providers.default-ollama]
+base_url = "http://localhost:11434/v1"
+
+[providers.explicit-ollama]
+engine = "openai"
+base_url = "http://localhost:11434/v1"
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+
+	cfg, err := config.Load(path)
+	require.NoError(t, err)
+
+	// Test custom provider with explicit engine
+	p, err := cfg.GetProvider("custom-openai")
+	require.NoError(t, err)
+	assert.Equal(t, "openai", p.Engine)
+	assert.Equal(t, "https://custom.example.com/v1", p.BaseURL)
+
+	// Test Azure provider
+	p, err = cfg.GetProvider("azure")
+	require.NoError(t, err)
+	assert.Equal(t, "openai", p.Engine)
+	assert.Equal(t, "2024-02-01", p.APIVersion)
+
+	// Test provider without engine - should default to provider name when used
+	// (the engine logic is in provider.New, not in config)
+	p, err = cfg.GetProvider("default-ollama")
+	require.NoError(t, err)
+	assert.Equal(t, "", p.Engine)
+	assert.Equal(t, "http://localhost:11434/v1", p.BaseURL)
+
+	p, err = cfg.GetProvider("explicit-ollama")
+	require.NoError(t, err)
+	assert.Equal(t, "openai", p.Engine)
+}
+
 func TestLoadDisableToolsConfig(t *testing.T) {
 	content := `
 disable_tools = true

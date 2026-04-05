@@ -35,10 +35,16 @@ type AgentConfig struct {
 
 // ProviderConfig holds connection settings for an AI provider.
 type ProviderConfig struct {
+	// Engine is the provider backend to use: "openai", "anthropic", "google".
+	// If not specified, defaults to the provider name itself.
+	// OpenAI-compatible backends (OpenAI, OpenRouter, Ollama, Azure, etc.) use "openai".
+	Engine string `toml:"engine"`
 	// APIKeyEnv is the environment variable that contains the API key.
 	APIKeyEnv string `toml:"api_key_env"`
 	// BaseURL overrides the provider's default API endpoint.
 	BaseURL string `toml:"base_url"`
+	// APIVersion for Azure OpenAI
+	APIVersion string `toml:"api_version"`
 }
 
 // ModelConfig describes a model and its generation hyperparameters.

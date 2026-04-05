@@ -23,6 +23,9 @@ func newOpenAICompatible(name string, provCfg config.ProviderConfig) (*openAICom
 	if provCfg.BaseURL != "" {
 		cfg.BaseURL = provCfg.BaseURL
 	}
+	if provCfg.APIVersion != "" {
+		cfg.APIVersion = provCfg.APIVersion
+	}
 	cfg.HTTPClient = &http.Client{}
 	return &openAICompatibleProvider{
 		name:   name,

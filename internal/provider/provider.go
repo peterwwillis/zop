@@ -10,10 +10,10 @@ import (
 
 // Message represents a single conversation turn.
 type Message struct {
-	Role       string // "system", "user", "assistant", or "tool"
-	Content    string
-	ToolCalls  []ToolCall // For role "assistant"
-	ToolID     string     // For role "tool"
+	Role      string // "system", "user", "assistant", or "tool"
+	Content   string
+	ToolCalls []ToolCall // For role "assistant"
+	ToolID    string     // For role "tool"
 }
 
 // ToolCall represents a request from the model to call a tool.
@@ -32,11 +32,11 @@ type Tool struct {
 
 // CompletionRequest contains all parameters for a completion call.
 type CompletionRequest struct {
-	Messages    []Message
-	Model       config.ModelConfig
-	Stream      bool
-	StreamFunc  func(chunk string) // called for each streamed chunk when Stream is true
-	Tools       []Tool
+	Messages   []Message
+	Model      config.ModelConfig
+	Stream     bool
+	StreamFunc func(chunk string) // called for each streamed chunk when Stream is true
+	Tools      []Tool
 }
 
 // CompletionResponse holds the model's reply.
@@ -64,14 +64,20 @@ func New(agentName string, cfg *config.Config) (Provider, error) {
 		return nil, err
 	}
 
-	switch agent.Provider {
-	case "openai", "openrouter", "ollama":
+	// Determine the engine type: explicit engine field, or fall back to provider name
+	engine := provCfg.Engine
+	if engine == "" {
+		engine = agent.Provider
+	}
+
+	switch engine {
+	case "openai", "openrouter", "ollama", "azure":
 		return newOpenAICompatible(agent.Provider, provCfg)
 	case "anthropic":
 		return newAnthropic(provCfg)
 	case "google":
 		return newGoogle(provCfg)
 	default:
-		return nil, fmt.Errorf("unknown provider %q", agent.Provider)
+		return nil, fmt.Errorf("unknown provider engine %q", engine)
 	}
 }

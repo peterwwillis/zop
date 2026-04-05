@@ -178,8 +178,13 @@ disable_tools = false     # Disable tool calling
 stream = true             # Enable streaming (default: true, use false to disable)
 
 [providers.<name>]
-api_key_env = "OPENAI_API_KEY"  # Environment variable
-base_url = ""                    # Override API endpoint
+# engine is the backend: "openai", "anthropic", "google"
+# If omitted, defaults to the provider name itself.
+# OpenAI-compatible backends use "openai".
+engine = "openai"
+api_key_env = "OPENAI_API_KEY"  # Environment variable for API key
+base_url = ""                   # Override API endpoint (e.g. for Ollama, LM Studio, Azure)
+api_version = ""               # API version (e.g. for Azure OpenAI)
 
 [models.<name>]
 id = "gpt-4o"              # Provider-specific model ID

@@ -136,11 +136,22 @@ provider = "anthropic"
 model    = "claude-sonnet"
 
 # Provider connection details
+# The "engine" field specifies the backend: "openai", "anthropic", "google".
+# If omitted, it defaults to the provider name itself.
+# OpenAI-compatible backends (OpenAI, OpenRouter, Ollama, Azure, etc.) use "openai".
 [providers.openai]
 api_key_env = "OPENAI_API_KEY"
+# engine = "openai"  # default if not specified
 
 [providers.ollama]
+engine = "openai"
 base_url = "http://localhost:11434/v1"  # no API key required
+
+[providers.azure]
+engine = "openai"
+base_url = "https://my-resource.openai.azure.com"
+api_key_env = "AZURE_OPENAI_KEY"
+api_version = "2024-02-01"
 
 # MCP Servers (optional)
 [mcp_servers.sqlite]
@@ -160,6 +171,42 @@ system_prompt = "You are a helpful assistant."
 speed = 1.0
 safety_delay_ms = 1000
 ```
+
+### Multiple Providers
+
+You can configure unlimited providers with different backends, URLs, and API keys:
+
+```toml
+# Custom OpenAI-compatible endpoint
+[providers.my-ollama]
+engine = "openai"
+base_url = "http://192.168.1.100:11434/v1"
+
+[providers.lm-studio]
+engine = "openai"
+base_url = "http://localhost:1234/v1"
+
+[providers.azure-openai]
+engine = "openai"
+base_url = "https://my-resource.openai.azure.com"
+api_key_env = "AZURE_OPENAI_KEY"
+api_version = "2024-02-01"
+
+[providers.another-openrouter]
+engine = "openai"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+
+# Then use them in agents:
+[agents.local]
+provider = "my-ollama"
+model = "llama3"
+```
+
+The `engine` field supports:
+- `openai` - OpenAI, OpenRouter, Ollama, Azure, LM Studio, and any OpenAI-compatible API
+- `anthropic` - Anthropic Claude
+- `google` - Google Gemini
 
 ### Prompt Templates
 
