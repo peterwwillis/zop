@@ -174,3 +174,63 @@ func tempConfigPath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(t.TempDir(), "config.toml")
 }
+
+func TestGetTemplate(t *testing.T) {
+	cfg := &config.Config{
+		Templates: map[string]config.TemplateConfig{
+			"shell": {
+				Prompt:  "Execute: {{.Input}}",
+				Aliases: []string{"sh"},
+			},
+			"code": {
+				Prompt:  "Code: {{.Input}}",
+				Aliases: []string{"c"},
+			},
+		},
+	}
+
+	t.Run("template by name", func(t *testing.T) {
+		tpl, err := cfg.GetTemplate("shell")
+		require.NoError(t, err)
+		assert.Equal(t, "Execute: {{.Input}}", tpl.Prompt)
+	})
+
+	t.Run("template by alias", func(t *testing.T) {
+		tpl, err := cfg.GetTemplate("sh")
+		require.NoError(t, err)
+		assert.Equal(t, "Execute: {{.Input}}", tpl.Prompt)
+	})
+
+	t.Run("template by second alias", func(t *testing.T) {
+		tpl, err := cfg.GetTemplate("c")
+		require.NoError(t, err)
+		assert.Equal(t, "Code: {{.Input}}", tpl.Prompt)
+	})
+
+	t.Run("template not found", func(t *testing.T) {
+		_, err := cfg.GetTemplate("nonexistent")
+		assert.Error(t, err)
+	})
+}
+
+func TestGetTemplateNames(t *testing.T) {
+	cfg := &config.Config{
+		Templates: map[string]config.TemplateConfig{
+			"shell": {
+				Prompt:  "Execute: {{.Input}}",
+				Aliases: []string{"sh", "exec"},
+			},
+			"code": {
+				Prompt:  "Code: {{.Input}}",
+				Aliases: []string{"c"},
+			},
+		},
+	}
+
+	names := cfg.GetTemplateNames()
+	assert.Contains(t, names, "shell")
+	assert.Contains(t, names["shell"], "sh")
+	assert.Contains(t, names["shell"], "exec")
+	assert.Contains(t, names, "code")
+	assert.Contains(t, names["code"], "c")
+}

@@ -60,10 +60,11 @@ type ModelConfig struct {
 
 // TemplateConfig defines a reusable prompt template.
 type TemplateConfig struct {
-	SystemPrompt     string `toml:"system_prompt"`
-	SystemPromptFile string `toml:"system_prompt_file"`
-	Prompt           string `toml:"prompt"`
-	PromptFile       string `toml:"prompt_file"`
+	SystemPrompt     string   `toml:"system_prompt"`
+	SystemPromptFile string   `toml:"system_prompt_file"`
+	Prompt           string   `toml:"prompt"`
+	PromptFile       string   `toml:"prompt_file"`
+	Aliases          []string `toml:"aliases"`
 }
 
 // TTSConfig holds settings for text-to-speech output.
@@ -232,6 +233,30 @@ func (c *Config) GetModel(name string) (ModelConfig, error) {
 		return ModelConfig{}, fmt.Errorf("model %q not found in config", name)
 	}
 	return m, nil
+}
+
+// GetTemplate returns the TemplateConfig for the named template or alias.
+func (c *Config) GetTemplate(name string) (TemplateConfig, error) {
+	if t, ok := c.Templates[name]; ok {
+		return t, nil
+	}
+	for _, t := range c.Templates {
+		for _, alias := range t.Aliases {
+			if alias == name {
+				return t, nil
+			}
+		}
+	}
+	return TemplateConfig{}, fmt.Errorf("template or alias %q not found", name)
+}
+
+// GetTemplateNames returns all template names and their aliases.
+func (c *Config) GetTemplateNames() map[string][]string {
+	result := make(map[string][]string)
+	for name, t := range c.Templates {
+		result[name] = t.Aliases
+	}
+	return result
 }
 
 // APIKey resolves the API key for p from the environment.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/peterwwillis/zop/internal/chat"
 	"github.com/peterwwillis/zop/internal/cli"
+	"github.com/peterwwillis/zop/internal/config"
 	"github.com/peterwwillis/zop/internal/provider"
 )
 
@@ -415,4 +416,71 @@ func TestSessionHistoryPreservesOrder(t *testing.T) {
 	assert.Equal(t, "Prompt 1", loaded[0].Content)
 	assert.Equal(t, "Prompt 2", loaded[2].Content)
 	assert.Equal(t, "Prompt 3", loaded[4].Content)
+}
+
+func TestResolvePromptTemplate(t *testing.T) {
+	cfg := &config.Config{
+		Templates: map[string]config.TemplateConfig{
+			"shell": {
+				Prompt:  "Execute: {{.Input}}",
+				Aliases: []string{"sh"},
+			},
+			"summarizer": {
+				Prompt:  "Summarize: {{.Input}}",
+				Aliases: []string{"sum"},
+			},
+		},
+	}
+	agent := config.AgentConfig{Provider: "openai", Model: "gpt4o"}
+	modelCfg := config.ModelConfig{ModelID: "gpt-4o"}
+
+	t.Run("template name with input", func(t *testing.T) {
+		result, _ := cli.ResolvePromptTemplate("@shell list files", cfg, agent, modelCfg)
+		assert.Equal(t, "Execute: list files", result)
+	})
+
+	t.Run("template alias with input", func(t *testing.T) {
+		result, _ := cli.ResolvePromptTemplate("@sh list files", cfg, agent, modelCfg)
+		assert.Equal(t, "Execute: list files", result)
+	})
+
+	t.Run("summarizer alias with input", func(t *testing.T) {
+		result, _ := cli.ResolvePromptTemplate("@sum this text", cfg, agent, modelCfg)
+		assert.Equal(t, "Summarize: this text", result)
+	})
+
+	t.Run("template name without input", func(t *testing.T) {
+		result, _ := cli.ResolvePromptTemplate("@shell", cfg, agent, modelCfg)
+		assert.Equal(t, "Execute: ", result)
+	})
+
+	t.Run("template not found returns original", func(t *testing.T) {
+		result, _ := cli.ResolvePromptTemplate("@nonexistent some input", cfg, agent, modelCfg)
+		assert.Equal(t, "@nonexistent some input", result)
+	})
+
+	t.Run("no at prefix returns original", func(t *testing.T) {
+		result, _ := cli.ResolvePromptTemplate("just some text", cfg, agent, modelCfg)
+		assert.Equal(t, "just some text", result)
+	})
+
+	t.Run("empty prompt returns original", func(t *testing.T) {
+		result, _ := cli.ResolvePromptTemplate("", cfg, agent, modelCfg)
+		assert.Equal(t, "", result)
+	})
+
+	t.Run("returns system prompt when template has system_prompt", func(t *testing.T) {
+		cfgWithSystem := &config.Config{
+			Templates: map[string]config.TemplateConfig{
+				"shell": {
+					Prompt:       "Execute: {{.Input}}",
+					SystemPrompt: "You are a shell expert on {{.Env.OS}}.",
+				},
+			},
+		}
+		t.Setenv("OS", "linux")
+		result, systemPrompt := cli.ResolvePromptTemplate("@shell ls", cfgWithSystem, agent, modelCfg)
+		assert.Equal(t, "Execute: ls", result)
+		assert.Equal(t, "You are a shell expert on linux.", systemPrompt)
+	})
 }

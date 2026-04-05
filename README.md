@@ -38,6 +38,15 @@ zop -p "What is the capital of France?"
 # Positional prompt still works
 zop "What is the capital of France?"
 
+# Use a template with @template syntax (use quotes!)
+zop -p "@shell list files in current directory"
+
+# Use template alias
+zop -p "@sh list files in current directory"
+
+# List files shorthand
+zop -p "@sh list files"
+
 # Pipe from stdin
 echo "Explain recursion" | zop
 
@@ -201,7 +210,26 @@ prompt = "Please explain: {{.Input}}"
 [templates.summarizer]
 system_prompt = "Summarize the following text concisely."
 prompt = "Summarize:\n\n{{.Input}}"
+aliases = ["sum"]
+
+# Template with aliases
+[templates.my_template]
+system_prompt = "You are a helpful assistant."
+prompt = "Help with: {{.Input}}"
+aliases = ["mt", "help"]
 ```
+
+**Using Templates via CLI:**
+
+You can use templates directly from the command line with the `@` prefix:
+
+```sh
+zop -p @shell "list files"      # Use the 'shell' template
+zop -p @sh "list files"         # Use alias 'sh' for 'shell'
+zop -p @sum "this text"         # Use alias 'sum' for 'summarizer'
+```
+
+If the template name is not found, the prompt is passed through as-is.
 
 **Template Resolution Order:**
 - **System prompt**: CLI `-S` flag → Agent `system_prompt` → Agent `system_prompt_file` → Agent `system_prompt_template` → Model `system_prompt` → Model `system_prompt_file` → Model `system_prompt_template`

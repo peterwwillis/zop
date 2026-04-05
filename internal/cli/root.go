@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,11 +10,13 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"text/template"
 	"time"
 
 	"github.com/peterh/liner"
 	"github.com/spf13/cobra"
 
+	"github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/chat"
 	"github.com/peterwwillis/zop/internal/config"
 	"github.com/peterwwillis/zop/internal/mcp"
@@ -80,7 +83,7 @@ The prompt can be supplied as:
 	// Completion-specific flags (attached to root so they appear in help)
 	root.Flags().StringP("chat", "c", "", "chat session name for multi-turn conversations")
 	root.Flags().StringP("resume", "r", "", "resume a previous interactive session")
-	root.Flags().StringP("prompt", "p", "", "prompt to send (default: read from stdin)")
+	root.Flags().StringP("prompt", "p", "", "prompt to send (default: read from stdin); use @template to use a prompt template, e.g. -p \"@sh list files\"")
 	root.Flags().StringP("system", "S", "", "system prompt override")
 	root.Flags().BoolP("interactive", "i", false, "interactive chat session (accepts initial prompt as argument)")
 	root.Flags().Bool("no-stream", false, "disable streaming output")
@@ -339,6 +342,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	}
 
 	var initialPrompt string
+	var templateSystemPrompt string
 	switch {
 	case voice:
 		if promptFlag != "" {
@@ -357,7 +361,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 			initialPrompt = voicePrompt
 		}
 	case promptFlag != "":
-		initialPrompt = promptFlag
+		initialPrompt, templateSystemPrompt = ResolvePromptTemplate(promptFlag, cfg, agent, modelCfg)
 	case len(args) > 0:
 		if !interactive {
 			return fmt.Errorf("unexpected arguments: %s; use -p to provide a prompt, or pipe input via stdin", strings.Join(args, " "))
@@ -378,9 +382,11 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	// Build messages
 	var messages []provider.Message
 
-	// System prompt: flag > agent config > model config
+	// System prompt: template > CLI flag > agent config > model config
 	systemOverride, _ := cmd.Flags().GetString("system")
 	switch {
+	case templateSystemPrompt != "":
+		messages = append(messages, provider.Message{Role: "system", Content: templateSystemPrompt})
 	case systemOverride != "":
 		messages = append(messages, provider.Message{Role: "system", Content: systemOverride})
 	case agent.SystemPrompt != "":
@@ -832,6 +838,76 @@ func nextUniqueSessionName(mgr *chat.Manager, prefix string) (string, error) {
 		time.Sleep(time.Millisecond)
 	}
 	return "", fmt.Errorf("could not allocate unique session name for prefix %q", prefix)
+}
+
+func ResolvePromptTemplate(prompt string, cfg *config.Config, agent config.AgentConfig, modelCfg config.ModelConfig) (string, string) {
+	prompt = strings.TrimSpace(prompt)
+	var systemPrompt string
+
+	// Check for @template syntax
+	if strings.HasPrefix(prompt, "@") {
+		rest := strings.TrimPrefix(prompt, "@")
+		rest = strings.TrimSpace(rest)
+		if rest == "" {
+			return prompt, ""
+		}
+
+		// Split into template name and input (first space separates template from args)
+		var templateName, input string
+		if idx := strings.IndexByte(rest, ' '); idx >= 0 {
+			templateName = rest[:idx]
+			input = strings.TrimSpace(rest[idx+1:])
+		} else {
+			templateName = rest
+			input = ""
+		}
+
+		// Try to find template by name or alias
+		t, err := cfg.GetTemplate(templateName)
+		if err != nil {
+			// Template not found, return as-is
+			return prompt, ""
+		}
+
+		// Execute the template with the input
+		data := app.TemplateData{
+			Input:  input,
+			Config: cfg,
+			Agent:  agent,
+			Model:  modelCfg,
+			Env:    make(map[string]string),
+		}
+		for _, env := range os.Environ() {
+			if i := strings.IndexByte(env, '='); i >= 0 {
+				data.Env[env[:i]] = env[i+1:]
+			}
+		}
+
+		if t.Prompt != "" {
+			tmpl, err := template.New("prompt").Parse(t.Prompt)
+			if err == nil {
+				var buf bytes.Buffer
+				if err := tmpl.Execute(&buf, data); err == nil {
+					prompt = buf.String()
+				}
+			}
+		}
+
+		// Also apply system prompt from template
+		if t.SystemPrompt != "" {
+			tmpl, err := template.New("system").Parse(t.SystemPrompt)
+			if err == nil {
+				var buf bytes.Buffer
+				if err := tmpl.Execute(&buf, data); err == nil {
+					systemPrompt = buf.String()
+				}
+			}
+		}
+
+		return prompt, systemPrompt
+	}
+
+	return prompt, ""
 }
 
 func isContextOverflowError(err error) bool {
