@@ -8,7 +8,7 @@
   - `internal/chat` for chat session storage.
   - `internal/provider` for AI provider integrations.
   - `internal/whisper` for voice support (requires the `whisper` build tag).
-- Default configuration is in `configs/default.toml` and is copied to `~/.config/zop/config.toml`.
+- Default configuration is in `internal/config/configs/default.toml` and is embedded into the binary at compile time.
 
 ## Build, lint, and test
 Run these before and after making changes:
@@ -29,7 +29,7 @@ Set `ZOP_WHISPER_MODEL` if you need to exercise voice input.
 ## Manual verification ideas
 - Basic CLI: `zop "Hello"` (requires a configured provider/API key).
 - Chat sessions: `zop --chat demo "Start"` then `zop --chat demo "Follow up"`.
-- Config changes: validate with `configs/default.toml` and ensure TOML parsing still succeeds.
+- Config changes: validate with `internal/config/configs/default.toml` and ensure TOML parsing still succeeds.
 
 ## Errors encountered during onboarding
 - None. `go vet ./...`, `go test ./...`, and `go build ./...` completed successfully without workarounds.

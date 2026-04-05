@@ -79,8 +79,9 @@ internal/
 └── mobileui/
     └── ui.go            # Fyne mobile UI
 
-configs/
-└── default.toml         # Default config template
+internal/config/
+├── configs/
+│   └── default.toml     # Default config template
 ```
 
 ---

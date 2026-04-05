@@ -100,7 +100,7 @@ You can also copy the built-in default config as a starting point:
 
 ```sh
 mkdir -p ~/.config/zop
-cp configs/default.toml ~/.config/zop/config.toml
+cp internal/config/configs/default.toml ~/.config/zop/config.toml
 ```
 
 Then set your API key environment variables:
@@ -207,7 +207,7 @@ prompt = "Summarize:\n\n{{.Input}}"
 - **System prompt**: CLI `-S` flag → Agent `system_prompt` → Agent `system_prompt_file` → Agent `system_prompt_template` → Model `system_prompt` → Model `system_prompt_file` → Model `system_prompt_template`
 - **User prompt**: Agent `prompt` → Agent `prompt_file` → Agent `prompt_template`
 
-See [`configs/default.toml`](configs/default.toml) for the full set of built-in agents,
+See [`internal/config/configs/default.toml`](internal/config/configs/default.toml) for the full set of built-in agents,
 providers, and models.
 
 ### Config Commands

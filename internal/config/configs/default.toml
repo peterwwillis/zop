@@ -44,6 +44,22 @@ prompt = "Please explain the following in great detail: {{.Input}}"
 system_prompt = "You are a helpful assistant that summarizes text concisely."
 prompt = "Summarize the following text:\n\n{{.Input}}"
 
+[templates.shell]
+system_prompt = "Provide only {{.Env.SHELL}} commands for {{.Env.OS}} without any description.\nIf there is a lack of details, provide most logical solution.\nEnsure the output is a valid shell command.\nIf multiple steps required try to combine them together using &&.\nProvide only plain text without Markdown formatting.\nDo not provide markdown formatting such as ```."
+prompt = "{{.Input}}"
+
+[templates.describe_shell]
+system_prompt = "Provide a terse, single sentence description of the given shell command.\nDescribe each argument and option of the command.\nProvide short responses in about 80 words.\nApply Markdown formatting when possible."
+prompt = "Describe this command: {{.Input}}"
+
+[templates.code]
+system_prompt = "Provide only code as output without any description.\nProvide only code in plain text format without Markdown formatting.\nDo not include symbols such as ``` or ```python.\nIf there is a lack of details, provide most logical solution.\nYou are not allowed to ask for more details."
+prompt = "{{.Input}}"
+
+[templates.default]
+system_prompt = "You are programming and system administration assistant.\nYou are managing {{.Env.OS}} operating system with {{.Env.SHELL}} shell.\nProvide short responses in about 100 words, unless you are specifically asked for more details.\nIf you need to store any data, assume it will be stored in the conversation.\nApply Markdown formatting when possible."
+prompt = "{{.Input}}"
+
 # ─────────────────────────────────────────────
 # Providers
 # ─────────────────────────────────────────────
