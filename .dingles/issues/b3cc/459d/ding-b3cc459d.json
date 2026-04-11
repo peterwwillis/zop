@@ -1,0 +1,12 @@
+{
+  "id": "ding-b3cc459d",
+  "title": "Fix the text input widget in Android app to be able to use keyboard arrow keys",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "created_at": "2026-04-11T19:25:02.250507585Z",
+  "updated_at": "2026-04-11T19:30:05.918157044Z",
+  "closed_at": "2026-04-11T19:30:05.918157044Z",
+  "version": 2,
+  "hash": "9fb611bf6aca65260a299d93be9ebad99fdae65f71f4cf5db22308b1aaabda87"
+}

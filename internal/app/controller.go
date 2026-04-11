@@ -220,6 +220,64 @@ func (c *Controller) ClearSession() error {
 	return c.resetMessagesLocked()
 }
 
+// ToolsEnabled returns whether tool calling is currently enabled.
+func (c *Controller) ToolsEnabled() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.toolsEnabled
+}
+
+// SetToolsEnabled enables or disables tool calling for subsequent prompts.
+func (c *Controller) SetToolsEnabled(enabled bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.toolsEnabled = enabled
+}
+
+// ListSessions returns all available session names.
+func (c *Controller) ListSessions() ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.sessionMgr == nil {
+		return nil, nil
+	}
+	return c.sessionMgr.List()
+}
+
+// SwitchSession switches to a different chat session, loading its history.
+func (c *Controller) SwitchSession(name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.sessionMgr == nil {
+		return fmt.Errorf("session manager not available")
+	}
+	if err := c.sessionMgr.Delete(c.sessionNameLocked()); err != nil {
+		// Ignore errors from deleting current session if it doesn't exist
+	}
+	c.sessionBase = name
+	return c.loadHistoryLocked()
+}
+
+// DeleteSession deletes a specific session by name.
+func (c *Controller) DeleteSession(name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.sessionMgr == nil {
+		return fmt.Errorf("session manager not available")
+	}
+	return c.sessionMgr.Delete(name)
+}
+
+// CurrentSession returns the name of the current session.
+func (c *Controller) CurrentSession() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sessionNameLocked()
+}
+
 func (c *Controller) resetMessagesLocked() error {
 	c.messages = nil
 	if c.systemPrompt != "" {

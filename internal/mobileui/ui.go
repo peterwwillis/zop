@@ -37,7 +37,7 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 	statusLabel := widget.NewLabelWithStyle(statusIdle, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	statusLabel.Wrapping = fyne.TextTruncate
 
-	outputEntry := widget.NewMultiLineEntry()
+	outputEntry := newDebounceMultiLineEntry()
 	outputEntry.Wrapping = fyne.TextWrapWord
 	outputEntry.Disable()
 
@@ -47,8 +47,27 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 	buffer := newTranscriptBuffer(outputEntry, outputScroll)
 	buffer.SetText(formatMessages(controller.Messages()))
 
-	promptEntry := widget.NewEntry()
+	promptEntry := newDebounceEntry()
 	promptEntry.SetPlaceHolder("Type a message and press Enter…")
+
+	window.Canvas().SetOnTypedKey(func(key *fyne.KeyEvent) {
+		focused := window.Canvas().Focused()
+		if focused == nil {
+			return
+		}
+		entry, ok := focused.(*debounceEntry)
+		if !ok {
+			return
+		}
+		switch key.Name {
+		case fyne.KeyHome:
+			entry.CursorColumn = 0
+			entry.Refresh()
+		case fyne.KeyEnd:
+			entry.CursorColumn = len(entry.Text)
+			entry.Refresh()
+		}
+	})
 
 	updateTitle := func() {
 		window.SetTitle(fmt.Sprintf("zop (%s)", controller.ActiveAgent()))
@@ -68,12 +87,16 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 
 	voiceOutToggle := widget.NewCheck("TTS", func(b bool) {
 		if b {
-			// Try to initialize speaker if not already
 			if err := controller.ReloadConfig(); err != nil {
 				dialog.NewError(err, window).Show()
 			}
 		}
 	})
+
+	toolsToggle := widget.NewCheck("Tools", func(b bool) {
+		controller.SetToolsEnabled(b)
+	})
+	toolsToggle.SetChecked(controller.ToolsEnabled())
 
 	sendPrompt := func(prompt string) {
 		prompt = strings.TrimSpace(prompt)
@@ -141,6 +164,10 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 		setStatus(statusIdle)
 	})
 
+	sessionsButton := widget.NewButtonWithIcon("", theme.FolderOpenIcon(), func() {
+		showSessionsDialog(window, controller, buffer, updateTitle)
+	})
+
 	recordButton := widget.NewButtonWithIcon("Record", theme.MediaRecordIcon(), nil)
 	recording := false
 	recordButton.OnTapped = func() {
@@ -176,8 +203,8 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 		}, window).Show()
 	}
 
-	topBar := container.NewHBox(statusLabel, layout.NewSpacer(), voiceOutToggle, configButton)
-	bottomBar := container.NewHBox(recordButton, layout.NewSpacer(), clearButton, copyButton, agentButton)
+	topBar := container.NewHBox(statusLabel, layout.NewSpacer(), toolsToggle, voiceOutToggle, configButton)
+	bottomBar := container.NewHBox(recordButton, layout.NewSpacer(), sessionsButton, clearButton, copyButton, agentButton)
 	center := container.NewBorder(nil, promptEntry, nil, nil, outputScroll)
 	content := container.NewBorder(topBar, bottomBar, nil, nil, center)
 
@@ -209,11 +236,11 @@ func formatMessages(messages []provider.Message) string {
 type transcriptBuffer struct {
 	mu     sync.Mutex
 	text   strings.Builder
-	entry  *widget.Entry
+	entry  *debounceEntry
 	scroll *container.Scroll
 }
 
-func newTranscriptBuffer(entry *widget.Entry, scroll *container.Scroll) *transcriptBuffer {
+func newTranscriptBuffer(entry *debounceEntry, scroll *container.Scroll) *transcriptBuffer {
 	return &transcriptBuffer{
 		entry:  entry,
 		scroll: scroll,
@@ -272,7 +299,7 @@ func showConfigWindow(app fyne.App, parent fyne.Window, controller *zopapp.Contr
 	pathLabel := widget.NewLabel(fmt.Sprintf("Config path: %s", path))
 	pathLabel.Wrapping = fyne.TextWrapWord
 
-	configEntry := widget.NewMultiLineEntry()
+	configEntry := newDebounceMultiLineEntry()
 	configEntry.Wrapping = fyne.TextWrapWord
 
 	loadConfig := func() {
@@ -341,4 +368,96 @@ func validateConfigText(text string) error {
 	var raw config.RawConfig
 	_, err := toml.Decode(text, &raw)
 	return err
+}
+
+func showSessionsDialog(parent fyne.Window, controller *zopapp.Controller, buffer *transcriptBuffer, updateTitle func()) {
+	sessions, err := controller.ListSessions()
+	if err != nil {
+		dialog.NewError(err, parent).Show()
+		return
+	}
+
+	currentSession := controller.CurrentSession()
+
+	if len(sessions) == 0 {
+		dialog.NewInformation("Sessions", "No saved sessions found.", parent).Show()
+		return
+	}
+
+	sessionList := widget.NewList(
+		func() int { return len(sessions) },
+		func() fyne.CanvasObject {
+			label := widget.NewLabel("")
+			label.Wrapping = fyne.TextWrapWord
+			return label
+		},
+		func(id widget.ListItemID, obj fyne.CanvasObject) {
+			obj.(*widget.Label).SetText(sessions[id])
+		},
+	)
+	sessionList.Resize(fyne.NewSize(400, 300))
+
+	var selectedSession string
+	sessionList.OnSelected = func(id widget.ListItemID) {
+		selectedSession = sessions[id]
+	}
+
+	buttons := container.NewHBox(
+		widget.NewButton("Switch", func() {
+			if selectedSession == "" {
+				return
+			}
+			if selectedSession == currentSession {
+				dialog.NewInformation("Sessions", "Already on this session.", parent).Show()
+				return
+			}
+			if err := controller.SwitchSession(selectedSession); err != nil {
+				dialog.NewError(err, parent).Show()
+				return
+			}
+			updateTitle()
+			buffer.SetText(formatMessages(controller.Messages()))
+			dialog.NewInformation("Sessions", fmt.Sprintf("Switched to session: %s", selectedSession), parent).Show()
+		}),
+		widget.NewButton("Delete", func() {
+			if selectedSession == "" {
+				return
+			}
+			if selectedSession == currentSession {
+				dialog.NewInformation("Sessions", "Cannot delete the current session.", parent).Show()
+				return
+			}
+			dialog.NewConfirm("Delete Session", fmt.Sprintf("Delete session %q?", selectedSession), func(ok bool) {
+				if !ok {
+					return
+				}
+				if err := controller.DeleteSession(selectedSession); err != nil {
+					dialog.NewError(err, parent).Show()
+					return
+				}
+				sessions, _ = controller.ListSessions()
+				if len(sessions) == 0 {
+					dialog.NewInformation("Sessions", "No more saved sessions.", parent).Show()
+					return
+				}
+				sessionList.Length = func() int { return len(sessions) }
+				sessionList.Refresh()
+			}, parent).Show()
+		}),
+		widget.NewButton("Close", func() {
+			parent.Close()
+		}),
+	)
+
+	content := container.NewBorder(
+		widget.NewLabel(fmt.Sprintf("Current: %s", currentSession)),
+		buttons,
+		nil, nil,
+		sessionList,
+	)
+
+	win := fyne.CurrentApp().NewWindow("Sessions")
+	win.SetContent(content)
+	win.Resize(fyne.NewSize(440, 380))
+	win.Show()
 }
