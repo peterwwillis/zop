@@ -26,18 +26,14 @@ func (c *Controller) resolveSystemPrompt() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("getting agent for system prompt: %w", err)
 	}
-	model, err := c.cfg.GetModel(agent.Model)
-	if err != nil {
-		return "", fmt.Errorf("getting model for system prompt: %w", err)
-	}
 
 	// Try Agent
 	if p, err := c.resolvePromptSource(agent.SystemPrompt, agent.SystemPromptFile, agent.SystemPromptTemplate, true); p != "" || err != nil {
 		return p, err
 	}
 
-	// Try Model
-	if p, err := c.resolvePromptSource(model.SystemPrompt, model.SystemPromptFile, model.SystemPromptTemplate, true); p != "" || err != nil {
+	// Try Model from resolved model config
+	if p, err := c.resolvePromptSource(c.modelConfig.SystemPrompt, c.modelConfig.SystemPromptFile, c.modelConfig.SystemPromptTemplate, true); p != "" || err != nil {
 		return p, err
 	}
 
@@ -104,16 +100,12 @@ func (c *Controller) executeTemplate(tmplStr string, input string) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("getting agent for template: %w", err)
 	}
-	model, err := c.cfg.GetModel(agent.Model)
-	if err != nil {
-		return "", fmt.Errorf("getting model for template: %w", err)
-	}
 
 	data := TemplateData{
 		Input:  input,
 		Config: c.cfg,
 		Agent:  agent,
-		Model:  model,
+		Model:  c.modelConfig,
 		Env:    make(map[string]string),
 	}
 
@@ -124,12 +116,12 @@ func (c *Controller) executeTemplate(tmplStr string, input string) (string, erro
 	}
 
 	tmpl, err := template.New("prompt").Funcs(template.FuncMap{
-		"now":    time.Now,
-		"date":   func() string { return time.Now().Format("2006-01-02") },
-		"time":   func() string { return time.Now().Format("15:04:05") },
-		"upper":  strings.ToUpper,
-		"lower":  strings.ToLower,
-		"trim":   strings.TrimSpace,
+		"now":   time.Now,
+		"date":  func() string { return time.Now().Format("2006-01-02") },
+		"time":  func() string { return time.Now().Format("15:04:05") },
+		"upper": strings.ToUpper,
+		"lower": strings.ToLower,
+		"trim":  strings.TrimSpace,
 		"indent": func(n int, s string) string {
 			indent := strings.Repeat(" ", n)
 			return strings.ReplaceAll(s, "\n", "\n"+indent)

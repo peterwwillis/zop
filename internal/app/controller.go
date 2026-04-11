@@ -377,18 +377,25 @@ func (c *Controller) reloadProviderLocked() error {
 	if err != nil {
 		return err
 	}
-	modelCfg, err := c.cfg.GetModel(agent.Model)
-	if err != nil {
-		return err
-	}
-	provCfg, err := c.cfg.GetProvider(agent.Provider)
-	if err != nil {
-		return err
-	}
 	prov, err := provider.New(c.agentName, c.cfg)
 	if err != nil {
 		return err
 	}
+
+	// Get available models from provider for regex matching
+	var availableModels []string
+	if models, err := prov.ListModels(context.Background()); err == nil {
+		for _, m := range models {
+			availableModels = append(availableModels, m.ID)
+		}
+	}
+
+	// Resolve model with regex matching
+	modelCfg, err := c.cfg.ResolveModel(agent.Model, availableModels)
+	if err != nil {
+		return err
+	}
+	provCfg, err := c.cfg.GetProvider(agent.Provider)
 
 	c.modelConfig = modelCfg
 	c.providerConfig = provCfg

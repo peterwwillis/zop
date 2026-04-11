@@ -284,9 +284,7 @@ jobs:
 
       - name: Enable KVM for Android hardware acceleration
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          make setup-linux-android
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -296,11 +294,6 @@ jobs:
 
       - name: Download dependencies
         run: make deps
-
-      - name: Install fyne-cross
-        run: |
-          go install github.com/fyne-io/fyne-cross@latest
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Build APK
         run: make android-apk ANDROID_APP_ID="com.zop.app" ANDROID_ARCH="arm64"

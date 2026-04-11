@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/peterwwillis/zop/internal/config"
+	"github.com/peterwwillis/zop/internal/provider"
 )
 
 func newConfigCmd(gf *globalFlags) *cobra.Command {
@@ -26,6 +28,8 @@ func newConfigCmd(gf *globalFlags) *cobra.Command {
 	cmd.AddCommand(newConfigRemoveCmd(gf))
 	cmd.AddCommand(newConfigEditCmd(gf))
 	cmd.AddCommand(newConfigPathCmd())
+	cmd.AddCommand(newConfigModelsCmd(gf))
+	cmd.AddCommand(newConfigProvidersCmd(gf))
 	return cmd
 }
 
@@ -338,6 +342,95 @@ func newConfigPathCmd() *cobra.Command {
 		Short: "Print the default config file path",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			fmt.Fprintln(cmd.OutOrStdout(), config.DefaultConfigPath())
+			return nil
+		},
+	}
+}
+
+func newConfigModelsCmd(gf *globalFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "models [provider]",
+		Short: "List available models from a provider",
+		Args:  cobra.RangeArgs(1, 1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load(gf.configFile)
+			if err != nil {
+				return err
+			}
+
+			provName := args[0]
+			provCfg, err := cfg.GetProvider(provName)
+			if err != nil {
+				return err
+			}
+
+			engine := provCfg.Engine
+			if engine == "" {
+				engine = provName
+			}
+
+			prov, err := provider.NewProvider(provName, cfg)
+			if err != nil {
+				return err
+			}
+
+			models, err := prov.ListModels(context.Background())
+			if err != nil {
+				return err
+			}
+
+			w := cmd.OutOrStdout()
+			fmt.Fprintf(w, "=== Models from %s (%s) ===\n", provName, engine)
+			for _, m := range models {
+				fmt.Fprintf(w, "  %-30s", m.ID)
+				if m.Name != m.ID {
+					fmt.Fprintf(w, " name=%s", m.Name)
+				}
+				if m.Description != "" {
+					fmt.Fprintf(w, " desc=%s", m.Description)
+				}
+				fmt.Fprintln(w)
+			}
+
+			return nil
+		},
+	}
+}
+
+func newConfigProvidersCmd(gf *globalFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "providers",
+		Short: "List configured providers",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := config.Load(gf.configFile)
+			if err != nil {
+				return err
+			}
+
+			w := cmd.OutOrStdout()
+			fmt.Fprintln(w, "=== Providers ===")
+			names := make([]string, 0, len(cfg.Providers))
+			for name := range cfg.Providers {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+
+			for _, name := range names {
+				p := cfg.Providers[name]
+				fmt.Fprintf(w, "  %s", name)
+				if p.Engine != "" {
+					fmt.Fprintf(w, " engine=%s", p.Engine)
+				}
+				if p.BaseURL != "" {
+					fmt.Fprintf(w, " url=%s", p.BaseURL)
+				}
+				if p.APIKeyEnv != "" {
+					fmt.Fprintf(w, " key=%s", p.APIKeyEnv)
+				}
+				fmt.Fprintln(w)
+			}
+
 			return nil
 		},
 	}

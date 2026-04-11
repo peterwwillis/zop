@@ -45,12 +45,48 @@ type CompletionResponse struct {
 	ToolCalls []ToolCall
 }
 
+// ModelInfo contains basic information about an available model.
+type ModelInfo struct {
+	ID          string
+	Name        string
+	Created     int64
+	OwnedBy     string
+	Description string
+}
+
 // Provider is the common interface that all AI backend implementations satisfy.
 type Provider interface {
 	// Complete sends a completion request and returns the model's response.
 	Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error)
 	// Name returns the provider's identifier (e.g. "openai").
 	Name() string
+	// ListModels returns a list of available models from the provider.
+	ListModels(ctx context.Context) ([]ModelInfo, error)
+}
+
+// NewProvider constructs the appropriate Provider for the given provider name + config.
+// Unlike New, this takes a provider name directly rather than an agent.
+func NewProvider(provName string, cfg *config.Config) (Provider, error) {
+	provCfg, err := cfg.GetProvider(provName)
+	if err != nil {
+		return nil, err
+	}
+
+	engine := provCfg.Engine
+	if engine == "" {
+		engine = provName
+	}
+
+	switch engine {
+	case "openai", "openrouter", "ollama", "azure":
+		return newOpenAICompatible(provName, provCfg)
+	case "anthropic":
+		return newAnthropic(provCfg)
+	case "google":
+		return newGoogle(provCfg)
+	default:
+		return nil, fmt.Errorf("unknown provider engine %q", engine)
+	}
 }
 
 // New constructs the appropriate Provider for the given agent + config.

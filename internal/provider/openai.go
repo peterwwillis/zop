@@ -2,9 +2,11 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	openai "github.com/sashabaranov/go-openai"
 
@@ -16,6 +18,7 @@ import (
 type openAICompatibleProvider struct {
 	name   string
 	client *openai.Client
+	cfg    openai.ClientConfig
 }
 
 func newOpenAICompatible(name string, provCfg config.ProviderConfig) (*openAICompatibleProvider, error) {
@@ -30,10 +33,96 @@ func newOpenAICompatible(name string, provCfg config.ProviderConfig) (*openAICom
 	return &openAICompatibleProvider{
 		name:   name,
 		client: openai.NewClientWithConfig(cfg),
+		cfg:    cfg,
 	}, nil
 }
 
 func (p *openAICompatibleProvider) Name() string { return p.name }
+
+// ollamaTagsResponse is the response from Ollama's /api/tags endpoint.
+type ollamaTagsResponse struct {
+	Models []struct {
+		Name        string `json:"name"`
+		Model       string `json:"model"`
+		Size        int64  `json:"size"`
+		Digest      string `json:"digest"`
+		Description string `json:"description,omitempty"`
+		Details     struct {
+			ParentModel       string   `json:"parent_model"`
+			Format            string   `json:"format"`
+			Family            string   `json:"family"`
+			Families          []string `json:"families"`
+			ParameterSize     string   `json:"parameter_size"`
+			QuantizationLevel string   `json:"quantization_level"`
+		} `json:"details"`
+	} `json:"models"`
+}
+
+func (p *openAICompatibleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	// Ollama uses /api/tags instead of /v1/models
+	// Check if this is an Ollama provider by name or if base URL looks like Ollama
+	isOllama := p.name == "ollama" ||
+		(strings.Contains(p.cfg.BaseURL, "localhost:11434") && !strings.Contains(p.cfg.BaseURL, "/v1"))
+
+	if isOllama {
+		return p.listModelsOllama(ctx)
+	}
+
+	models, err := p.client.ListModels(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing models: %w", err)
+	}
+
+	result := make([]ModelInfo, len(models.Models))
+	for i, m := range models.Models {
+		result[i] = ModelInfo{
+			ID:      m.ID,
+			Name:    m.ID,
+			Created: m.CreatedAt,
+			OwnedBy: m.OwnedBy,
+		}
+	}
+	return result, nil
+}
+
+func (p *openAICompatibleProvider) listModelsOllama(ctx context.Context) ([]ModelInfo, error) {
+	baseURL := p.cfg.BaseURL
+	if baseURL == "" {
+		baseURL = "http://localhost:11434"
+	}
+
+	url := baseURL + "/api/tags"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("ollama request: %w", err)
+	}
+
+	resp, err := p.cfg.HTTPClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("ollama http: %w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("ollama read body: %w", err)
+	}
+
+	var tagsResp ollamaTagsResponse
+	if err := json.Unmarshal(raw, &tagsResp); err != nil {
+		return nil, fmt.Errorf("ollama unmarshal: %w", err)
+	}
+
+	result := make([]ModelInfo, len(tagsResp.Models))
+	for i, m := range tagsResp.Models {
+		result[i] = ModelInfo{
+			ID:          m.Name,
+			Name:        m.Name,
+			Description: m.Details.ParameterSize + " " + m.Details.Family,
+		}
+	}
+	return result, nil
+}
 
 func (p *openAICompatibleProvider) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
 	msgs := make([]openai.ChatCompletionMessage, len(req.Messages))

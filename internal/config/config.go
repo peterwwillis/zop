@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strings"
 
 	_ "embed"
 	"github.com/BurntSushi/toml"
@@ -50,7 +52,12 @@ type ProviderConfig struct {
 // ModelConfig describes a model and its generation hyperparameters.
 type ModelConfig struct {
 	// ModelID is the provider-specific model identifier (e.g. "gpt-4o").
-	ModelID     string  `toml:"model_id"`
+	// Can be a literal model name, or a pattern for matching:
+	// - Glob pattern (default): * matches any sequence, ? matches single char
+	// - Regex pattern: set MatchMode to "regex"
+	ModelID string `toml:"model_id"`
+	// MatchMode controls how ModelID is interpreted: "glob" (default) or "regex"
+	MatchMode   string  `toml:"match_mode"`
 	MaxTokens   int     `toml:"max_tokens"`
 	Temperature float32 `toml:"temperature"`
 	TopP        float32 `toml:"top_p"`
@@ -239,6 +246,110 @@ func (c *Config) GetModel(name string) (ModelConfig, error) {
 		return ModelConfig{}, fmt.Errorf("model %q not found in config", name)
 	}
 	return m, nil
+}
+
+// ResolveModel resolves a model config entry name to a ModelConfig with the actual ModelID
+// determined by matching against available provider models.
+// If availableModels is provided and the model entry exists, it tries pattern matching.
+// If no model entry exists in config, it creates a ModelConfig with modelName as the ModelID.
+// If that fails, it uses the model entry name as a literal ModelID.
+func (c *Config) ResolveModel(modelName string, availableModels []string) (ModelConfig, error) {
+	m, err := c.GetModel(modelName)
+	if err != nil {
+		// Model entry not found in config; treat modelName as the literal ModelID
+		return ModelConfig{ModelID: modelName}, nil
+	}
+
+	// If no available models, return as-is
+	if len(availableModels) == 0 {
+		return m, nil
+	}
+
+	// Try to match model entry name against available models first
+	// (this handles the case where user put the actual model name in model_id)
+	for _, avail := range availableModels {
+		if avail == m.ModelID {
+			return m, nil
+		}
+	}
+
+	// Determine matching mode
+	mode := strings.ToLower(m.MatchMode)
+	if mode == "" {
+		// Auto-detect: only treat as regex if has explicit regex metacharacters not valid in glob
+		if strings.ContainsAny(m.ModelID, "(){}|^$+") {
+			mode = "regex"
+		} else {
+			mode = "glob" // default to glob
+		}
+	}
+
+	var matched string
+	if mode == "regex" {
+		// Regex matching
+		re, err := regexp.Compile(m.ModelID)
+		if err != nil {
+			// Invalid regex, skip pattern matching
+		} else {
+			for _, avail := range availableModels {
+				if re.MatchString(avail) {
+					matched = avail
+					break
+				}
+			}
+		}
+	} else {
+		// Glob matching (default)
+		pattern := globToRegex(m.ModelID)
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			// Invalid glob pattern, skip pattern matching
+		} else {
+			for _, avail := range availableModels {
+				if re.MatchString(avail) {
+					matched = avail
+					break
+				}
+			}
+		}
+	}
+
+	if matched != "" {
+		m.ModelID = matched
+	} else {
+		m.ModelID = m.ModelID
+	}
+
+	return m, nil
+}
+
+// globToRegex converts a glob pattern to a regex pattern
+func globToRegex(pattern string) string {
+	var buf strings.Builder
+	buf.WriteString("^")
+	for _, c := range pattern {
+		switch c {
+		case '*':
+			buf.WriteString(".*")
+		case '?':
+			buf.WriteString(".")
+		case '.', '+', '^', '$', '(', ')', '[', ']', '{', '}', '\\', '|':
+			buf.WriteString("\\")
+			buf.WriteRune(c)
+		default:
+			buf.WriteRune(c)
+		}
+	}
+	buf.WriteString("$")
+	return buf.String()
+}
+
+// GetModelMatching returns a ModelConfig by matching against available models.
+// It first checks for an exact match, then tries regex matching against model IDs.
+// The modelName parameter is used to find a config entry; availableModels is used for regex matching.
+// Deprecated: Use ResolveModel instead.
+func (c *Config) GetModelMatching(modelName string, availableModels []string) (ModelConfig, error) {
+	return c.ResolveModel(modelName, availableModels)
 }
 
 // GetTemplate returns the TemplateConfig for the named template or alias.

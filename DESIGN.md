@@ -686,6 +686,136 @@ Uses shared `Controller` from `internal/app`:
 
 ---
 
+## 13. Models API
+
+This section documents how to query available models from each provider's API.
+
+### 13.1 Model Listing Endpoints
+
+| Provider | Endpoint | Auth Method | Documentation |
+|----------|----------|--------------|----------------|
+| OpenAI | `GET /v1/models` | Bearer token | https://platform.openai.com/docs/api-reference/models/list |
+| Anthropic | `GET /v1/models` | API key + anthropic-version header | https://docs.anthropic.com/en/api/models-list |
+| Google Gemini | `GET /v1beta/models` | API key (x-goog-api-key header or ?key=) | https://ai.google.dev/api/models |
+| Ollama | `GET /api/tags` | None (local) | https://docs.ollama.com/api |
+| OpenRouter | No list endpoint | - | Uses specific model lookup only |
+
+### 13.2 OpenAI Models API
+
+**Endpoint**: `GET https://api.openai.com/v1/models`
+
+**Headers**:
+```
+Authorization: Bearer $OPENAI_API_KEY
+```
+
+**Response**:
+```json
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "gpt-4o",
+      "created": 1686935002,
+      "object": "model",
+      "owned_by": "openai"
+    }
+  ]
+}
+```
+
+### 13.3 Anthropic Models API
+
+**Endpoint**: `GET https://api.anthropic.com/v1/models`
+
+**Headers**:
+```
+x-api-key: $ANTHROPIC_API_KEY
+anthropic-version: 2023-06-01
+```
+
+**Response**:
+```json
+{
+  "data": [
+    {
+      "id": "claude-opus-4-6",
+      "type": "chat",
+      "capabilities": {...},
+      "supported": true,
+      "created_at": "2025-01-01T00:00:00Z"
+    }
+  ],
+  "first_id": "...",
+  "last_id": "...",
+  "has_more": false
+}
+```
+
+### 13.4 Google Gemini Models API
+
+**Endpoint**: `GET https://generativelanguage.googleapis.com/v1beta/models`
+
+**Headers**:
+```
+x-goog-api-key: $GEMINI_API_KEY
+```
+
+Or query parameter: `?key=$GEMINI_API_KEY`
+
+**Response**:
+```json
+{
+  "models": [
+    {
+      "name": "models/gemini-2.5-flash",
+      "version": "001",
+      "displayName": "Gemini 2.5 Flash",
+      "description": "Best price-performance model...",
+      "inputModalities": ["text", "image"],
+      "outputModalities": ["text"],
+      "maximumTokenLimit": 1000000,
+      "supportedGenerationMethods": ["generateContent", "countTokens"]
+    }
+  ],
+  "nextPageToken": "..."
+}
+```
+
+### 13.5 Ollama Models API
+
+**Endpoint**: `GET http://localhost:11434/api/tags`
+
+**Response**:
+```json
+{
+  "models": [
+    {
+      "name": "llama3.2",
+      "model": "llama3.2:latest",
+      "size": 3826793472,
+      "digest": "sha256:...",
+      "details": {
+        "parent_model": "",
+        "format": "gguf",
+        "family": "llama",
+        "families": ["llama"],
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    }
+  ]
+}
+```
+
+### 13.6 Use Cases
+
+- **Model discovery**: List available models to validate model IDs
+- **Dynamic model selection**: Match config `model_id` against available models
+- **Provider migration**: Find equivalent models across providers
+
+---
+
 ## Appendix: Quick Reference
 
 ### Start interactive session

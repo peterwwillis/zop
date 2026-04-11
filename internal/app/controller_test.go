@@ -59,6 +59,10 @@ func (m *MockProvider) Complete(ctx context.Context, req provider.CompletionRequ
 
 func (m *MockProvider) Name() string { return "mock" }
 
+func (m *MockProvider) ListModels(ctx context.Context) ([]provider.ModelInfo, error) {
+	return []provider.ModelInfo{}, nil
+}
+
 func TestControllerToolCalling(t *testing.T) {
 	cacheDir := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cacheDir)
@@ -110,7 +114,7 @@ allow_list = [{ tool = "run_command", regex = "echo tool_success" }]
 	// In NewController it adds system prompt if defined.
 	// Let's check how many messages we have.
 	assert.True(t, len(msgs) >= 4)
-	
+
 	lastMsg := msgs[len(msgs)-1]
 	assert.Equal(t, "assistant", lastMsg.Role)
 	assert.Equal(t, "The tool said tool_success", lastMsg.Content)

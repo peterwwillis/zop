@@ -214,6 +214,28 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		return err
 	}
 
+	// Get available models from provider for pattern matching
+	var availableModels []string
+	if models, err := prov.ListModels(context.Background()); err == nil {
+		for _, m := range models {
+			availableModels = append(availableModels, m.ID)
+		}
+		if gf.verbose {
+			fmt.Fprintf(cmd.ErrOrStderr(), "[zop] debug: got %d available models\n", len(availableModels))
+		}
+	} else if gf.verbose {
+		fmt.Fprintf(cmd.ErrOrStderr(), "[zop] debug: ListModels error: %v\n", err)
+	}
+
+	// Resolve model with pattern matching
+	modelCfg, err = cfg.ResolveModel(agent.Model, availableModels)
+	if err != nil {
+		return err
+	}
+	if gf.verbose {
+		fmt.Fprintf(cmd.ErrOrStderr(), "[zop] debug: resolved model ID: %s (original: %s)\n", modelCfg.ModelID, agent.Model)
+	}
+
 	// Initialize tools/MCP
 	registry := tool.NewRegistry()
 	policy := cfg.ToolPolicy

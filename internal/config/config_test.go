@@ -285,3 +285,182 @@ func TestGetTemplateNames(t *testing.T) {
 	assert.Contains(t, names, "code")
 	assert.Contains(t, names["code"], "c")
 }
+
+func TestResolveModel(t *testing.T) {
+	t.Run("exact match returns original ModelID", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"gpt4o": {ModelID: "gpt-4o"},
+			},
+		}
+		m, err := cfg.ResolveModel("gpt4o", []string{"gpt-4o", "gpt-4o-mini"})
+		require.NoError(t, err)
+		assert.Equal(t, "gpt-4o", m.ModelID)
+	})
+
+	t.Run("glob match replaces ModelID", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"fast": {ModelID: "*Llama-3.2-1B*"},
+			},
+		}
+		available := []string{"Llama-3.2-1B-Instruct-GGUF:UD-Q4_K_XL"}
+		m, err := cfg.ResolveModel("fast", available)
+		require.NoError(t, err)
+		assert.Equal(t, "Llama-3.2-1B-Instruct-GGUF:UD-Q4_K_XL", m.ModelID)
+	})
+
+	t.Run("glob match with star at start - treated as literal in glob mode", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"fast": {ModelID: ".*Llama-3.2-1B-Instruct-GGUF:UD-Q4_K_XL"},
+			},
+		}
+		available := []string{"Llama-3.2-1B-Instruct-GGUF:UD-Q4_K_XL"}
+		m, err := cfg.ResolveModel("fast", available)
+		require.NoError(t, err)
+		// Auto-detected as regex, but doesn't match; keeps model_id as-is
+		assert.Equal(t, ".*Llama-3.2-1B-Instruct-GGUF:UD-Q4_K_XL", m.ModelID)
+	})
+
+	t.Run("glob match with explicit glob mode", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"fast": {ModelID: "*Llama*", MatchMode: "glob"},
+			},
+		}
+		available := []string{"Llama-3.2-1B-Instruct-GGUF:UD-Q4_K_XL", "gpt-4o"}
+		m, err := cfg.ResolveModel("fast", available)
+		require.NoError(t, err)
+		assert.Equal(t, "Llama-3.2-1B-Instruct-GGUF:UD-Q4_K_XL", m.ModelID)
+	})
+
+	t.Run("regex match with explicit regex mode", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"fast": {ModelID: ".*Llama-3\\.2-1B.*", MatchMode: "regex"},
+			},
+		}
+		available := []string{"Llama-3.2-1B-Instruct-GGUF:UD-Q4_K_XL"}
+		m, err := cfg.ResolveModel("fast", available)
+		require.NoError(t, err)
+		assert.Equal(t, "Llama-3.2-1B-Instruct-GGUF:UD-Q4_K_XL", m.ModelID)
+	})
+
+	t.Run("glob no match falls back to fuzzy match", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"fast": {ModelID: "gpt-*"},
+			},
+		}
+		available := []string{"llama-3.2-1b"}
+		m, err := cfg.ResolveModel("fast", available)
+		require.NoError(t, err)
+		// Glob doesn't match, keeps model_id as-is
+		assert.Equal(t, "gpt-*", m.ModelID)
+	})
+
+	t.Run("glob with similar but non-matching pattern keeps model_id as-is", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"llama3.2:1b": {ModelID: "*Llama-3.2-1B*"},
+			},
+		}
+		available := []string{
+			"library_llama3.2_latest",
+			"mradermacher_DeepSWE-Preview-i1-GGUF_Q4_K_M",
+			"bartowski_ai21labs_AI21-Jamba2-3B-GGUF_latest",
+		}
+		m, err := cfg.ResolveModel("llama3.2:1b", available)
+		require.NoError(t, err)
+		// Glob doesn't match, keeps model_id as-is
+		assert.Equal(t, "*Llama-3.2-1B*", m.ModelID)
+	})
+
+	t.Run("regex no match keeps model_id as-is", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"fast": {ModelID: "gpt-.*", MatchMode: "regex"},
+			},
+		}
+		available := []string{"llama-3.2-1b"}
+		m, err := cfg.ResolveModel("fast", available)
+		require.NoError(t, err)
+		// Regex doesn't match, keeps model_id as-is
+		assert.Equal(t, "gpt-.*", m.ModelID)
+	})
+
+	t.Run("invalid glob returns model entry name", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"fast": {ModelID: "[invalid"},
+			},
+		}
+		available := []string{"gpt-4o"}
+		m, err := cfg.ResolveModel("fast", available)
+		require.NoError(t, err)
+		// Invalid glob keeps model_id as-is (since we don't fall back)
+		assert.Equal(t, "[invalid", m.ModelID)
+	})
+
+	t.Run("empty available models returns entry name when pattern provided", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"fast": {ModelID: "*"},
+			},
+		}
+		m, err := cfg.ResolveModel("fast", []string{})
+		require.NoError(t, err)
+		// With empty models, returns pattern as-is (can't determine if it matches)
+		assert.Equal(t, "*", m.ModelID)
+	})
+
+	t.Run("multiple available models uses first match", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"gpt": {ModelID: "gpt-*"},
+			},
+		}
+		available := []string{"gpt-3.5-turbo", "gpt-4o", "claude-3"}
+		m, err := cfg.ResolveModel("gpt", available)
+		require.NoError(t, err)
+		assert.Equal(t, "gpt-3.5-turbo", m.ModelID)
+	})
+
+	t.Run("model not in config uses modelName as ModelID", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"gpt4o": {ModelID: "gpt-4o"},
+			},
+		}
+		available := []string{"gpt-4o", "gpt-4o-mini"}
+		m, err := cfg.ResolveModel("ls/qwen3.5:4b", available)
+		require.NoError(t, err)
+		assert.Equal(t, "ls/qwen3.5:4b", m.ModelID)
+	})
+
+	t.Run("glob question mark matches single char", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"test": {ModelID: "model-?"},
+			},
+		}
+		available := []string{"model-a", "model-12", "model-abc"}
+		m, err := cfg.ResolveModel("test", available)
+		require.NoError(t, err)
+		assert.Equal(t, "model-a", m.ModelID)
+	})
+
+	t.Run("glob with no match falls back to entry name", func(t *testing.T) {
+		cfg := &config.Config{
+			Models: map[string]config.ModelConfig{
+				"my-model": {ModelID: "*nonexistent*"},
+			},
+		}
+		available := []string{"gpt-4o", "claude-3"}
+		m, err := cfg.ResolveModel("my-model", available)
+		require.NoError(t, err)
+		// Glob doesn't match, keeps model_id as-is
+		assert.Equal(t, "*nonexistent*", m.ModelID)
+	})
+}

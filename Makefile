@@ -1,3 +1,6 @@
+
+export DOCKER_CONTEXT = default
+
 # ==============================================================
 # Host platform detection
 # Used for Go toolchain download and as fallback defaults for GOOS/GOARCH.
@@ -93,11 +96,12 @@ _tts_dep     = $(if $(filter tts,$(BUILD_TAGS)),tts-fetch,)
 # ==============================================================
 
 .PHONY: all deps vet build clean test \
-        whisper-fetch whisper-clean \
-        tts-fetch tts-clean \
-        vet-whisper build-whisper test-whisper \
-        build-bin build-bin-clean android-apk screenshot \
-        setup-go setup-go-clean go-env
+         whisper-fetch whisper-clean \
+         tts-fetch tts-clean \
+         vet-whisper build-whisper test-whisper \
+         build-bin build-bin-clean android-apk screenshot \
+         setup-go setup-go-clean go-env \
+         fyne-cross-install setup-darwin
 
 all: build-bin
 
@@ -238,7 +242,8 @@ build-bin-clean:
 
 ## android-apk: Build Android APK via fyne-cross; requires Docker.
 ##   Output: zop-android-$(ANDROID_ARCH).apk
-android-apk:
+android-apk: fyne-cross-install
+	@export PATH="$(shell go env GOPATH)/bin:$$PATH" GOTOOLCHAIN=local; \
 	fyne-cross android \
 		-app-id $(ANDROID_APP_ID) \
 		-arch $(ANDROID_ARCH) \
@@ -248,6 +253,14 @@ android-apk:
 		echo "APK not found under fyne-cross/dist" >&2; exit 1; \
 	fi; \
 	cp "$$APK_PATH" "zop-android-$(ANDROID_ARCH).apk"
+
+# ==============================================================
+# Android APK tools
+# ==============================================================
+
+## fyne-cross-install: Install fyne-cross (required for android-apk)
+fyne-cross-install:
+	go install github.com/fyne-io/fyne-cross@latest
 
 # ==============================================================
 # Mobile UI screenshot
@@ -296,3 +309,29 @@ setup-go-clean:
 go-env:
 	@printf 'export PATH="%s/bin:$$PATH"\n' "$(GO_INSTALL_DIR)"
 	@printf 'export GOROOT="%s"\n' "$(GO_INSTALL_DIR)"
+
+# ==============================================================
+# macOS build setup
+# ==============================================================
+
+## setup-darwin: Install build dependencies for macOS builds.
+##   Installs Xcode Command Line Tools if needed and creates a build environment.
+##   Run before make build-bin or make android-apk on macOS.
+setup-darwin:
+	@if ! command -v clang >/dev/null 2>&1; then \
+		echo "Installing Xcode Command Line Tools..."; \
+		xcode-select --install; \
+		echo "After installation, re-run this command."; \
+		exit 0; \
+	fi
+	@if [ ! -d "$$(brew --prefix)/opt/llvm" ]; then \
+		echo "Warning: LLVM not found. Install with: brew install llvm"; \
+	fi
+	@echo "macOS build dependencies ready."
+
+## setup-linux-android: Setup KVM on Linux for Android emulator.
+##	 Sets up host to pass-through KVM so QEMU is not unbearably slow.
+setup-linux-android:
+	echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+	sudo udevadm control --reload-rules
+	sudo udevadm trigger --name-match=kvm

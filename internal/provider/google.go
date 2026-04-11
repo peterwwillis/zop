@@ -35,10 +35,10 @@ func (p *googleProvider) Name() string { return "google" }
 
 // Google Gemini generateContent types.
 type googleRequest struct {
-	Contents         []googleContent         `json:"contents"`
+	Contents          []googleContent         `json:"contents"`
 	SystemInstruction *googleContent          `json:"systemInstruction,omitempty"`
-	GenerationConfig *googleGenerationConfig `json:"generationConfig,omitempty"`
-	Tools            []googleTool            `json:"tools,omitempty"`
+	GenerationConfig  *googleGenerationConfig `json:"generationConfig,omitempty"`
+	Tools             []googleTool            `json:"tools,omitempty"`
 }
 
 type googleTool struct {
@@ -57,8 +57,8 @@ type googleContent struct {
 }
 
 type googlePart struct {
-	Text         string              `json:"text,omitempty"`
-	FunctionCall *googleFunctionCall `json:"functionCall,omitempty"`
+	Text             string                  `json:"text,omitempty"`
+	FunctionCall     *googleFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *googleFunctionResponse `json:"functionResponse,omitempty"`
 }
 
@@ -88,6 +88,22 @@ type googleResponse struct {
 		Message string `json:"message"`
 		Status  string `json:"status"`
 	} `json:"error,omitempty"`
+}
+
+type googleModelListResponse struct {
+	Models        []googleModelInfo `json:"models"`
+	NextPageToken string            `json:"nextPageToken,omitempty"`
+}
+
+type googleModelInfo struct {
+	Name                       string   `json:"name"`
+	Version                    string   `json:"version"`
+	DisplayName                string   `json:"displayName"`
+	Description                string   `json:"description"`
+	InputModalities            []string `json:"inputModalities"`
+	OutputModalities           []string `json:"outputModalities"`
+	MaximumTokenLimit          int64    `json:"maximumTokenLimit"`
+	SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
 }
 
 func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
@@ -141,7 +157,7 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 	}
 
 	gReq := googleRequest{
-		Contents:         contents,
+		Contents:          contents,
 		SystemInstruction: systemInstruction,
 		GenerationConfig: &googleGenerationConfig{
 			MaxOutputTokens: req.Model.MaxTokens,
@@ -206,6 +222,42 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 	}
 	if result.Content == "" && len(result.ToolCalls) == 0 {
 		return CompletionResponse{}, fmt.Errorf("google returned no content")
+	}
+	return result, nil
+}
+
+func (p *googleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	url := fmt.Sprintf("%s/v1beta/models?key=%s", p.baseURL, p.apiKey)
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("google request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("google http: %w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("google read body: %w", err)
+	}
+
+	var modelResp googleModelListResponse
+	if err := json.Unmarshal(raw, &modelResp); err != nil {
+		return nil, fmt.Errorf("google unmarshal: %w", err)
+	}
+
+	result := make([]ModelInfo, len(modelResp.Models))
+	for i, m := range modelResp.Models {
+		result[i] = ModelInfo{
+			ID:          m.Name,
+			Name:        m.DisplayName,
+			Description: m.Description,
+		}
 	}
 	return result, nil
 }

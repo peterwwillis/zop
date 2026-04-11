@@ -55,21 +55,35 @@ type anthropicMessage struct {
 }
 
 type anthropicBlock struct {
-	Type   string `json:"type"`
-	Text   string `json:"text,omitempty"`
-	ID     string `json:"id,omitempty"`      // For tool_use and tool_result
-	Name   string `json:"name,omitempty"`    // For tool_use
-	Input  json.RawMessage `json:"input,omitempty"`   // For tool_use
-	ToolUseID string `json:"tool_use_id,omitempty"` // For tool_result
-	Content   string `json:"content,omitempty"`      // For tool_result
+	Type      string          `json:"type"`
+	Text      string          `json:"text,omitempty"`
+	ID        string          `json:"id,omitempty"`          // For tool_use and tool_result
+	Name      string          `json:"name,omitempty"`        // For tool_use
+	Input     json.RawMessage `json:"input,omitempty"`       // For tool_use
+	ToolUseID string          `json:"tool_use_id,omitempty"` // For tool_result
+	Content   string          `json:"content,omitempty"`     // For tool_result
 }
 
 type anthropicResponse struct {
 	Content []anthropicBlock `json:"content"`
-	Error *struct {
+	Error   *struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
+}
+
+type anthropicModelListResponse struct {
+	Data    []anthropicModelInfo `json:"data"`
+	FirstID string               `json:"first_id"`
+	LastID  string               `json:"last_id"`
+	HasMore bool                 `json:"has_more"`
+}
+
+type anthropicModelInfo struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	CreatedAt   string `json:"created_at"`
+	Description string `json:"description,omitempty"`
 }
 
 func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
@@ -174,6 +188,42 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 	}
 	if result.Content == "" && len(result.ToolCalls) == 0 {
 		return CompletionResponse{}, fmt.Errorf("anthropic returned no content")
+	}
+	return result, nil
+}
+
+func (p *anthropicProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		p.baseURL+"/v1/models", nil)
+	if err != nil {
+		return nil, fmt.Errorf("anthropic request: %w", err)
+	}
+	httpReq.Header.Set("x-api-key", p.apiKey)
+	httpReq.Header.Set("anthropic-version", anthropicAPIVersion)
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("anthropic http: %w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("anthropic read body: %w", err)
+	}
+
+	var modelResp anthropicModelListResponse
+	if err := json.Unmarshal(raw, &modelResp); err != nil {
+		return nil, fmt.Errorf("anthropic unmarshal: %w", err)
+	}
+
+	result := make([]ModelInfo, len(modelResp.Data))
+	for i, m := range modelResp.Data {
+		result[i] = ModelInfo{
+			ID:          m.ID,
+			Name:        m.ID,
+			Description: m.Description,
+		}
 	}
 	return result, nil
 }
