@@ -582,7 +582,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 			if gf.verbose {
 				fmt.Fprintf(errOut, "[zop] sending text to AI (%d chars)\n", len(prompt))
 			}
-			currentMessages := append(append([]provider.Message(nil), messages...), userMessage)
+			currentMessages := app.CombineSystemMessages(append(append([]provider.Message(nil), messages...), userMessage))
 			var resp provider.CompletionResponse
 			for {
 				var tools []provider.Tool

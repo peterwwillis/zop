@@ -1,4 +1,4 @@
-package app_test
+package app
 
 import (
 	"context"
@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	zopapp "github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/config"
 	"github.com/peterwwillis/zop/internal/provider"
 	"github.com/stretchr/testify/assert"
@@ -22,7 +21,7 @@ func TestControllerDefaults(t *testing.T) {
 	_, err := config.EnsureConfigFile(configPath)
 	require.NoError(t, err)
 
-	controller, err := zopapp.NewController(configPath, "mobile", "")
+	controller, err := NewController(configPath, "mobile", "")
 	require.NoError(t, err)
 
 	assert.NotEmpty(t, controller.ActiveAgent())
@@ -40,7 +39,7 @@ func TestControllerSetAgent(t *testing.T) {
 	_, err := config.EnsureConfigFile(configPath)
 	require.NoError(t, err)
 
-	controller, err := zopapp.NewController(configPath, "mobile", "")
+	controller, err := NewController(configPath, "mobile", "")
 	require.NoError(t, err)
 
 	err = controller.SetAgent("does-not-exist")
@@ -75,7 +74,7 @@ allow_list = [{ tool = "run_command", regex = "echo tool_success" }]
 `
 	require.NoError(t, os.WriteFile(configPath, []byte(confContent), 0600))
 
-	controller, err := zopapp.NewController(configPath, "test-session", "")
+	controller, err := NewController(configPath, "test-session", "")
 	require.NoError(t, err)
 
 	callCount := 0
@@ -122,4 +121,48 @@ allow_list = [{ tool = "run_command", regex = "echo tool_success" }]
 	toolResMsg := msgs[len(msgs)-2]
 	assert.Equal(t, "tool", toolResMsg.Role)
 	assert.Contains(t, toolResMsg.Content, "tool_success")
+}
+
+func TestCombineSystemMessages(t *testing.T) {
+	messages := []provider.Message{
+		{Role: "system", Content: "You are a helpful assistant."},
+		{Role: "system", Content: "You have access to tools."},
+		{Role: "user", Content: "Hello"},
+		{Role: "assistant", Content: "Hi there!"},
+	}
+
+	result := CombineSystemMessages(messages)
+
+	assert.Len(t, result, 3)
+	assert.Equal(t, "system", result[0].Role)
+	assert.Contains(t, result[0].Content, "You are a helpful assistant.")
+	assert.Contains(t, result[0].Content, "You have access to tools.")
+	assert.Equal(t, "user", result[1].Role)
+	assert.Equal(t, "Hi there!", result[2].Content)
+}
+
+func TestCombineSystemMessagesEmptySystem(t *testing.T) {
+	messages := []provider.Message{
+		{Role: "system", Content: ""},
+		{Role: "user", Content: "Hello"},
+	}
+
+	result := CombineSystemMessages(messages)
+
+	assert.Len(t, result, 1)
+	assert.Equal(t, "user", result[0].Role)
+	assert.Equal(t, "Hello", result[0].Content)
+}
+
+func TestCombineSystemMessagesNoSystem(t *testing.T) {
+	messages := []provider.Message{
+		{Role: "user", Content: "Hello"},
+		{Role: "assistant", Content: "Hi there!"},
+	}
+
+	result := CombineSystemMessages(messages)
+
+	assert.Len(t, result, 2)
+	assert.Equal(t, "user", result[0].Role)
+	assert.Equal(t, "assistant", result[1].Role)
 }

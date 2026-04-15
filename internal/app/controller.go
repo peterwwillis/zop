@@ -329,6 +329,8 @@ func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc f
 
 	messages = append(messages, provider.Message{Role: "user", Content: finalPrompt})
 
+	messages = CombineSystemMessages(messages)
+
 	var lastContent string
 	for {
 		var tools []provider.Tool
@@ -560,4 +562,32 @@ func ensureWhisperModelPath() error {
 	}
 	modelPath := filepath.Join(cacheDir, "zop", "whisper", defaultWhisperModelFilename)
 	return os.Setenv("ZOP_WHISPER_MODEL", modelPath)
+}
+
+func CombineSystemMessages(messages []provider.Message) []provider.Message {
+	var systemParts []string
+	var others []provider.Message
+
+	for _, m := range messages {
+		if m.Role == "system" {
+			if m.Content != "" {
+				systemParts = append(systemParts, m.Content)
+			}
+		} else {
+			others = append(others, m)
+		}
+	}
+
+	var result []provider.Message
+	if len(systemParts) > 0 {
+		var combined string
+		for i, part := range systemParts {
+			if i > 0 {
+				combined += "\n\n"
+			}
+			combined += part
+		}
+		result = append(result, provider.Message{Role: "system", Content: combined})
+	}
+	return append(result, others...)
 }
