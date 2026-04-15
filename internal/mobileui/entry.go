@@ -3,17 +3,21 @@
 package mobileui
 
 import (
-	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/widget"
 )
 
+// debounceEntry wraps widget.Entry to suppress rapid duplicate TypedRune calls.
+// On Android, when a hardware keyboard is connected and the IME is visible,
+// the same character can arrive through both the native key event path and the
+// IME TextWatcher path. The forked Fyne driver suppresses the hardware path
+// when the keyboard is shown, but this widget provides an additional safety net
+// in case any edge cases remain.
 type debounceEntry struct {
 	widget.Entry
 
-	mu          sync.Mutex
 	lastRune    rune
 	lastRuneAt  time.Time
 	debounceDur time.Duration
@@ -21,7 +25,7 @@ type debounceEntry struct {
 
 func newDebounceEntry() *debounceEntry {
 	e := &debounceEntry{
-		debounceDur: 50 * time.Millisecond,
+		debounceDur: 80 * time.Millisecond,
 	}
 	e.ExtendBaseWidget(e)
 	return e
@@ -29,7 +33,7 @@ func newDebounceEntry() *debounceEntry {
 
 func newDebounceMultiLineEntry() *debounceEntry {
 	e := &debounceEntry{
-		debounceDur: 50 * time.Millisecond,
+		debounceDur: 80 * time.Millisecond,
 	}
 	e.MultiLine = true
 	e.Wrapping = fyne.TextWrap(fyne.TextTruncateClip)
@@ -38,18 +42,13 @@ func newDebounceMultiLineEntry() *debounceEntry {
 }
 
 func (e *debounceEntry) TypedRune(r rune) {
-	e.mu.Lock()
 	now := time.Now()
 	isDupe := r == e.lastRune && now.Sub(e.lastRuneAt) < e.debounceDur
-	if !isDupe {
-		e.lastRune = r
-		e.lastRuneAt = now
-	}
-	e.mu.Unlock()
-
 	if isDupe {
 		return
 	}
+	e.lastRune = r
+	e.lastRuneAt = now
 	e.Entry.TypedRune(r)
 }
 
@@ -58,10 +57,8 @@ func (e *debounceEntry) TypedKey(key *fyne.KeyEvent) {
 	case fyne.KeyLeft, fyne.KeyRight, fyne.KeyUp, fyne.KeyDown,
 		fyne.KeyHome, fyne.KeyEnd, fyne.KeyBackspace, fyne.KeyDelete,
 		fyne.KeyReturn, fyne.KeyEnter, fyne.KeyTab:
-		e.mu.Lock()
 		e.lastRune = 0
 		e.lastRuneAt = time.Time{}
-		e.mu.Unlock()
 	}
 	e.Entry.TypedKey(key)
 }

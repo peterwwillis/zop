@@ -13,6 +13,8 @@ require (
 	github.com/stretchr/testify v1.11.1
 )
 
+replace fyne.io/fyne/v2 => ./.fyne-fork/v2
+
 require (
 	fyne.io/systray v1.12.0 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect

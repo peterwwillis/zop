@@ -50,25 +50,6 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 	promptEntry := newDebounceEntry()
 	promptEntry.SetPlaceHolder("Type a message and press Enter…")
 
-	window.Canvas().SetOnTypedKey(func(key *fyne.KeyEvent) {
-		focused := window.Canvas().Focused()
-		if focused == nil {
-			return
-		}
-		entry, ok := focused.(*debounceEntry)
-		if !ok {
-			return
-		}
-		switch key.Name {
-		case fyne.KeyHome:
-			entry.CursorColumn = 0
-			entry.Refresh()
-		case fyne.KeyEnd:
-			entry.CursorColumn = len(entry.Text)
-			entry.Refresh()
-		}
-	})
-
 	updateTitle := func() {
 		window.SetTitle(fmt.Sprintf("zop (%s)", controller.ActiveAgent()))
 	}

@@ -1,0 +1,12 @@
+{
+  "id": "ding-22750435",
+  "title": "Fix arrow keys not working on Android text input",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "created_at": "2026-04-11T21:36:18.869059498Z",
+  "updated_at": "2026-04-13T06:58:28.28497357Z",
+  "closed_at": "2026-04-13T06:58:28.28497357Z",
+  "version": 2,
+  "hash": "a47c6e02628eb83773569b04dd0f0d9dad15629ea9d913afc57abd9d42910e49"
+}
