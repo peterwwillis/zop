@@ -593,6 +593,74 @@ To uninstall later:
 adb uninstall com.zop.app
 ```
 
+## Web UI
+
+`zop` includes a built-in ChatGPT-like web interface accessible from any browser.
+
+### Starting the Web UI
+
+```sh
+# Default: http://localhost:8080
+zop web
+
+# Custom address
+zop web --addr :3000
+zop web --addr 127.0.0.1:8080
+```
+
+### Default Login
+
+On first start, the Web UI automatically creates a default user:
+
+| Field | Value |
+|-------|-------|
+| **Username** | `admin` |
+| **Password** | `admin` |
+
+> **Important:** Change the default password or create new users via the `UserStore` JSON file at `~/.config/zop/web_users.json` in production deployments.
+
+### Features
+
+- **Responsive chat interface** — Sidebar with session/folder management + main chat area
+- **Dark / Light mode** — Toggle between themes (respects `prefers-color-scheme` by default)
+- **Multi-user support** — Each user gets an isolated controller session; users are stored in `~/.config/zop/web_users.json`
+- **Session folders** — Organize chat sessions into named folders via the sidebar
+- **Real-time streaming** — Responses stream in via Server-Sent Events (SSE)
+- **Agent & model selection** — Switch agents and browse available models from the header
+- **Tool toggle** — Enable/disable tool calling from the settings modal or tools dropdown
+- **Speech-to-text** — Click the microphone button to dictate via the Web Speech API (browser-dependent)
+- **Read aloud** — Each assistant message has a "Read aloud" button that triggers server-side TTS (when built with the `tts` tag)
+
+### Session Management in the Web UI
+
+Sessions are shared with the CLI — any session created via `zop --chat <name>` is visible in the web UI, and vice versa. Sessions can be organized into folders:
+
+```sh
+# Create a session in a folder from the CLI
+zop --chat work/standup "What did the team accomplish yesterday?"
+```
+
+Folders are stored in `~/.config/zop/web_folders.json`.
+
+### API Endpoints
+
+The Web UI exposes a JSON/SSE API under `/api/`:
+
+| Endpoint | Description |
+|----------|-------------|
+| `POST /api/login` | Authenticate (returns session cookie) |
+| `POST /api/logout` | Clear session |
+| `GET /api/config` | List agents and active agent |
+| `GET /api/models` | List available models from the current provider |
+| `GET /api/chat/messages` | Get current session messages |
+| `POST /api/chat/send` | Send a prompt (returns SSE stream) |
+| `POST /api/chat/clear` | Clear current session |
+| `GET /api/sessions` | List sessions grouped by folder |
+| `POST /api/sessions/{name}/switch` | Switch to a session |
+| `GET /api/settings` | Get settings (tools, TTS config) |
+| `POST /api/tools/toggle` | Enable/disable tool calling |
+| `POST /api/tts` | Queue text for text-to-speech |
+
 ## Development
 
 ```sh
