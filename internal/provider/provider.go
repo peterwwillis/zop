@@ -47,11 +47,11 @@ type CompletionResponse struct {
 
 // ModelInfo contains basic information about an available model.
 type ModelInfo struct {
-	ID          string
-	Name        string
-	Created     int64
-	OwnedBy     string
-	Description string
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Created     int64  `json:"created"`
+	OwnedBy     string `json:"owned_by"`
+	Description string `json:"description"`
 }
 
 // Provider is the common interface that all AI backend implementations satisfy.

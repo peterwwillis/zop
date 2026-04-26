@@ -1,0 +1,14 @@
+{
+  "id": "ding-5a8485ab",
+  "title": "Fix speech recognition (STT) in web UI for Firefox",
+  "description": "The STT button uses webkitSpeechRecognition which may not work in Firefox. Need to check browser support, handle Firefox's SpeechRecognition API, and provide clear user feedback when unsupported.",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "assignee": "peterw",
+  "created_at": "2026-04-26T07:56:00.691424982Z",
+  "updated_at": "2026-04-26T08:06:10.817409767Z",
+  "closed_at": "2026-04-26T08:06:10.817409767Z",
+  "version": 3,
+  "hash": "3c734fe35f13e37f9a56a28f089cc74c0cdeae5e3bd793282eed1b4b4b214ac4"
+}

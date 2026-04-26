@@ -97,6 +97,8 @@ func (s *Server) setupRoutes() {
 	mux.HandleFunc("/api/settings", s.handleSettings)
 	mux.HandleFunc("/api/tools/toggle", s.handleToolsToggle)
 	mux.HandleFunc("/api/tts", s.handleTTS)
+	mux.HandleFunc("/api/config/full", s.handleConfigFull)
+	mux.HandleFunc("/api/config/save", s.handleConfigSave)
 
 	// Wrap with middleware
 	s.handler = recoverMiddleware(loggingMiddleware(s.authMiddleware(mux)))

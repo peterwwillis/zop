@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -148,6 +149,39 @@ func (c *Controller) SetProvider(p provider.Provider) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.prov = p
+}
+
+// Config returns the current configuration.
+func (c *Controller) Config() *config.Config {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cfg
+}
+
+// ProviderNames returns available provider names in sorted order.
+func (c *Controller) ProviderNames() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cfg == nil {
+		return nil
+	}
+	var names []string
+	for name := range c.cfg.Providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// CurrentProviderName returns the provider name for the active agent.
+func (c *Controller) CurrentProviderName() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	agent, err := c.cfg.GetAgent(c.agentName)
+	if err != nil {
+		return ""
+	}
+	return agent.Provider
 }
 
 // MissingAPIKeyWarning returns a warning string if the provider expects an API key.

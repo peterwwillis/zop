@@ -57,10 +57,14 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 	agents := uc.ctrl.AgentNames()
 	activeAgent := uc.ctrl.ActiveAgent()
+	providers := uc.ctrl.ProviderNames()
+	currentProvider := uc.ctrl.CurrentProviderName()
 
 	writeJSON(w, map[string]interface{}{
-		"agents":       agents,
-		"active_agent": activeAgent,
+		"agents":           agents,
+		"active_agent":     activeAgent,
+		"providers":        providers,
+		"current_provider": currentProvider,
 	})
 }
 

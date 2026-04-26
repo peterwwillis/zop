@@ -1,0 +1,14 @@
+{
+  "id": "ding-e3f770e5",
+  "title": "Build comprehensive settings page for all config sections",
+  "description": "Current settings modal only shows tools toggle and TTS status. Need a full settings page where users can view and edit all config sections: agents, providers, models, templates, tool_policy, tts, mcp_servers.",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "assignee": "peterw",
+  "created_at": "2026-04-26T07:55:59.13673695Z",
+  "updated_at": "2026-04-26T08:06:09.995666282Z",
+  "closed_at": "2026-04-26T08:06:09.995666282Z",
+  "version": 3,
+  "hash": "4902969cf9d7a43c9410509e4ea1e4d7086e9853acf1224c2b3111f05c006515"
+}

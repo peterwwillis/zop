@@ -41,6 +41,7 @@
       <button id="sidebar-toggle" class="mobile-only" title="Menu">&#9776;</button>
       <span id="chat-title">New chat</span>
       <div class="header-controls">
+        <span id="provider-label" class="provider-label" title="Provider"></span>
         <select id="agent-select" title="Agent"></select>
         <select id="model-select" title="Model"></select>
       </div>
@@ -67,21 +68,60 @@
 
 <!-- Settings Modal -->
 <div id="settings-modal" class="modal hidden">
-  <div class="modal-content">
+  <div class="modal-content settings-modal-content">
     <div class="modal-header">
       <h2>Settings</h2>
       <button class="modal-close">&times;</button>
     </div>
-    <div class="modal-body">
-      <div class="setting-row">
-        <label>
-          <input type="checkbox" id="tools-toggle">
-          Enable tools
-        </label>
+    <div class="settings-tabs">
+      <button class="settings-tab active" data-tab="tools">Tools</button>
+      <button class="settings-tab" data-tab="agents">Agents</button>
+      <button class="settings-tab" data-tab="providers">Providers</button>
+      <button class="settings-tab" data-tab="models">Models</button>
+      <button class="settings-tab" data-tab="templates">Templates</button>
+      <button class="settings-tab" data-tab="tts">TTS</button>
+      <button class="settings-tab" data-tab="mcp">MCP</button>
+      <button class="settings-tab" data-tab="toolpolicy">Tool Policy</button>
+    </div>
+    <div class="modal-body settings-body">
+      <div id="settings-tools" class="settings-panel active">
+        <div class="setting-row">
+          <label>
+            <input type="checkbox" id="tools-toggle">
+            Enable tools
+          </label>
+        </div>
       </div>
-      <div class="setting-row" id="tts-settings">
-        <h3>Text-to-Speech</h3>
+      <div id="settings-agents" class="settings-panel">
+        <p class="settings-help">Click an agent to expand and edit its fields.</p>
+        <div id="agents-editor"></div>
+      </div>
+      <div id="settings-providers" class="settings-panel">
+        <p class="settings-help">Click a provider to expand and edit its fields.</p>
+        <div id="providers-editor"></div>
+      </div>
+      <div id="settings-models" class="settings-panel">
+        <p class="settings-help">Click a model to expand and edit its fields.</p>
+        <div id="models-editor"></div>
+      </div>
+      <div id="settings-templates" class="settings-panel">
+        <p class="settings-help">Click a template to expand and edit its fields.</p>
+        <div id="templates-editor"></div>
+      </div>
+      <div id="settings-tts" class="settings-panel">
+        <div id="tts-editor"></div>
         <p id="tts-status">TTS not configured</p>
+      </div>
+      <div id="settings-mcp" class="settings-panel">
+        <p class="settings-help">Click an MCP server to expand and edit its fields.</p>
+        <div id="mcp-editor"></div>
+      </div>
+      <div id="settings-toolpolicy" class="settings-panel">
+        <div id="toolpolicy-editor"></div>
+      </div>
+      <div class="settings-actions">
+        <button id="settings-save" class="settings-save-btn">Save Config</button>
+        <span id="settings-save-status"></span>
       </div>
     </div>
   </div>

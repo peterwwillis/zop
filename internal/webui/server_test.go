@@ -134,10 +134,16 @@ func TestHandleConfig(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	require.Contains(t, resp, "agents")
 	require.Contains(t, resp, "active_agent")
+	require.Contains(t, resp, "providers")
+	require.Contains(t, resp, "current_provider")
 
 	agents, ok := resp["agents"].([]interface{})
 	require.True(t, ok)
 	require.NotEmpty(t, agents)
+
+	providers, ok := resp["providers"].([]interface{})
+	require.True(t, ok)
+	require.NotEmpty(t, providers)
 }
 
 func TestHandleConfigUnauthorized(t *testing.T) {
@@ -146,6 +152,54 @@ func TestHandleConfigUnauthorized(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestHandleConfigFull(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/config/full", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Contains(t, resp, "agents")
+	require.Contains(t, resp, "providers")
+	require.Contains(t, resp, "models")
+	require.Contains(t, resp, "templates")
+	require.Contains(t, resp, "tts")
+}
+
+func TestHandleConfigSave(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	payload := map[string]interface{}{
+		"agents": map[string]interface{}{
+			"test-agent": map[string]interface{}{
+				"provider": "openai",
+				"model":    "gpt4o",
+			},
+		},
+		"providers": map[string]interface{}{
+			"test-prov": map[string]interface{}{
+				"engine": "openai",
+			},
+		},
+	}
+	body, _ := json.Marshal(payload)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/config/save", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, "ok", resp["status"])
 }
 
 // ── Chat ──────────────────────────────────────────────────────────────
