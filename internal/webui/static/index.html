@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>zop</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<!-- Login Screen -->
+<div id="login-screen">
+  <div class="login-box">
+    <h1>zop</h1>
+    <form id="login-form">
+      <input type="text" id="login-user" placeholder="Username" autocomplete="username" required>
+      <input type="password" id="login-pass" placeholder="Password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </div>
+</div>
+
+<!-- App -->
+<div id="app" class="hidden">
+  <aside id="sidebar">
+    <div class="sidebar-header">
+      <h1>zop</h1>
+      <button id="new-chat-btn" title="New chat">+</button>
+    </div>
+    <div id="folder-list"></div>
+    <div class="sidebar-footer">
+      <button id="settings-btn" title="Settings">&#9881; Settings</button>
+      <button id="theme-btn" title="Toggle theme">&#9788;</button>
+      <button id="logout-btn" title="Logout">&#9094;</button>
+    </div>
+  </aside>
+
+  <main id="chat-area">
+    <div id="chat-header">
+      <button id="sidebar-toggle" class="mobile-only" title="Menu">&#9776;</button>
+      <span id="chat-title">New chat</span>
+      <div class="header-controls">
+        <select id="agent-select" title="Agent"></select>
+        <select id="model-select" title="Model"></select>
+      </div>
+    </div>
+
+    <div id="messages"></div>
+
+    <div id="input-area">
+      <div id="input-tools">
+        <button id="tools-btn" title="Tools">&#9881;</button>
+        <button id="stt-btn" title="Speech to text">&#127908;</button>
+        <div id="tools-dropdown" class="hidden">
+          <label>
+            <input type="checkbox" id="tools-dropdown-toggle">
+            Enable tools
+          </label>
+        </div>
+      </div>
+      <textarea id="message-input" rows="1" placeholder="Type a message..."></textarea>
+      <button id="send-btn">Send</button>
+    </div>
+  </main>
+</div>
+
+<!-- Settings Modal -->
+<div id="settings-modal" class="modal hidden">
+  <div class="modal-content">
+    <div class="modal-header">
+      <h2>Settings</h2>
+      <button class="modal-close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="setting-row">
+        <label>
+          <input type="checkbox" id="tools-toggle">
+          Enable tools
+        </label>
+      </div>
+      <div class="setting-row" id="tts-settings">
+        <h3>Text-to-Speech</h3>
+        <p id="tts-status">TTS not configured</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

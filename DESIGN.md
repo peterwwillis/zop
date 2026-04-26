@@ -17,7 +17,9 @@
 9. [MCP Integration](#9-mcp-integration)
 10. [Audio Features](#10-audio-features)
 11. [Mobile UI](#11-mobile-ui)
-12. [Build System](#12-build-system)
+12. [Web UI](#12-web-ui)
+13. [Build System](#13-build-system)
+14. [Models API](#14-models-api)
 
 ---
 
@@ -650,9 +652,155 @@ Uses shared `Controller` from `internal/app`:
 
 ---
 
-## 12. Build System
+## 12. Web UI
 
-### 12.1 Build Tags
+### 12.1 Overview
+
+The Web UI provides a ChatGPT-like browser interface for zop. It is a single-page application (SPA) served by an embedded Go HTTP server. The UI supports multiple concurrent users with per-user controller isolation, session management, real-time chat via Server-Sent Events (SSE), and optional text-to-speech.
+
+### 12.2 Architecture
+
+```
+Browser (SPA)
+    │
+    ▼
+HTTP Server (internal/webui/server.go)
+    ├── Static file handler (embedded HTML/CSS/JS)
+    ├── Auth middleware (cookie sessions)
+    ├── API handlers (JSON + SSE)
+    └── Per-user Controller map
+```
+
+**Key packages**:
+
+| File | Purpose |
+|------|---------|
+| `internal/webui/server.go` | HTTP server, middleware, SSE writer |
+| `internal/webui/auth.go` | UserStore with bcrypt + cookie sessions |
+| `internal/webui/chat.go` | Chat endpoints (messages, send, clear) |
+| `internal/webui/sessions.go` | Session/folder management |
+| `internal/webui/settings.go` | Settings, tools toggle, TTS endpoints |
+| `internal/cli/web.go` | `zop web` CLI subcommand |
+
+### 12.3 Authentication
+
+- **UserStore**: JSON file storing bcrypt-hashed passwords (`~/.config/zop/web_users.json`)
+- **Default user**: `admin` / `admin` created automatically if no users exist
+- **Sessions**: 32-byte random tokens stored in `HttpOnly` cookies with 2-week expiry
+- **Middleware**: Protects all `/api/*` routes except `/api/health`, `/api/login`, `/api/logout`
+
+### 12.4 Frontend
+
+A vanilla JavaScript SPA with no external build step:
+
+| File | Purpose |
+|------|---------|
+| `static/index.html` | Single-page markup |
+| `static/app.css` | CSS custom properties for dark/light mode |
+| `static/app.js` | Application logic |
+
+**Features**:
+- **Responsive layout**: Sidebar (260px) + chat area; sidebar slides on mobile
+- **Dark/light mode**: CSS `data-theme` attribute + `prefers-color-scheme` fallback
+- **Login screen**: Centered form, auto-redirects if session valid
+- **Chat interface**: Scrollable messages, auto-resizing textarea, Enter to send
+- **Session sidebar**: Sessions nested in folders, click to switch
+- **Settings modal**: Tools toggle, TTS status display
+- **Tools dropdown**: Quick tools toggle near input area
+- **Speech-to-text**: Web Speech API (`webkitSpeechRecognition`)
+- **Read aloud**: "Read aloud" button on each assistant message triggers server TTS
+
+### 12.5 API Endpoints
+
+| Method | Endpoint | Auth | Description |
+|--------|----------|------|-------------|
+| GET | `/api/health` | No | Health check |
+| POST | `/api/login` | No | Authenticate, set session cookie |
+| POST | `/api/logout` | No | Clear session cookie |
+| GET | `/api/config` | Yes | List agents, active agent |
+| POST | `/api/agent/switch` | Yes | Switch active agent |
+| GET | `/api/models` | Yes | List available models from provider |
+| GET | `/api/chat/messages` | Yes | Get current session messages |
+| POST | `/api/chat/clear` | Yes | Clear current session |
+| POST | `/api/chat/send` | Yes | Send prompt, returns SSE stream |
+| GET | `/api/sessions` | Yes | List sessions with folder grouping |
+| POST | `/api/sessions` | Yes | Create/switch to a session |
+| POST | `/api/sessions/{name}/switch` | Yes | Switch to existing session |
+| POST | `/api/sessions/{name}/rename` | Yes | Rename a session |
+| DELETE | `/api/sessions/{name}` | Yes | Delete a session |
+| GET | `/api/folders` | Yes | List folders |
+| POST | `/api/folders` | Yes | Create folder (placeholder) |
+| DELETE | `/api/folders/{name}` | Yes | Delete folder |
+| GET | `/api/settings` | Yes | Get settings (tools, TTS config) |
+| POST | `/api/tools/toggle` | Yes | Enable/disable tool calling |
+| POST | `/api/tts` | Yes | Queue text for text-to-speech |
+
+### 12.6 Chat Streaming
+
+**Protocol**: Server-Sent Events (SSE)
+
+**Request**:
+```http
+POST /api/chat/send
+Content-Type: application/json
+
+{"prompt": "Hello!"}
+```
+
+**Response** (streaming):
+```
+data: Hello
+
+data: there
+
+data: !
+
+data: [done]
+```
+
+Events:
+- `chunk` — Partial response text
+- `error` — Error message
+- `done` — Stream complete (empty payload)
+
+### 12.7 Session and Folder Management
+
+- **FolderStore**: JSON-backed mapping of session names to folder names (`~/.config/zop/web_folders.json`)
+- **Sessions API** returns sessions grouped by folder:
+  ```json
+  {
+    "sessions": ["sess1", "sess2"],
+    "current": "sess1",
+    "folders": [
+      {"name": "Work", "sessions": ["sess1"]},
+      {"name": "", "sessions": ["sess2"]}
+    ]
+  }
+  ```
+- **Per-user isolation**: Each user gets their own `app.Controller` instance keyed by session cookie
+
+### 12.8 Text-to-Speech Integration
+
+- Server-side TTS via `app.Controller.Speak()` (Sherpa-ONNX when built with `tts` tag)
+- Client triggers TTS asynchronously with `POST /api/tts`
+- Each assistant message has a "Read aloud" button
+- TTS status shown in settings modal (provider, speed)
+
+### 12.9 Running the Web UI
+
+```bash
+# Default: listen on :8080
+zop web
+
+# Custom address
+zop web --addr :3000
+```
+
+---
+
+## 13. Build System
+
+### 13.1 Build Tags
 
 | Tag | Purpose | Requirements |
 |-----|---------|--------------|
@@ -661,7 +809,7 @@ Uses shared `Controller` from `internal/app`:
 | `fyne` | Desktop UI | Fyne framework |
 | `android` | Mobile UI | Fyne framework |
 
-### 12.2 Makefile Targets
+### 13.2 Makefile Targets
 
 | Target | Description |
 |--------|-------------|
@@ -672,7 +820,7 @@ Uses shared `Controller` from `internal/app`:
 | `make build-bin` | Release binary |
 | `make android-apk` | Build Android APK |
 
-### 12.3 Dependencies
+### 13.3 Dependencies
 
 | Package | Purpose |
 |---------|---------|
@@ -686,11 +834,11 @@ Uses shared `Controller` from `internal/app`:
 
 ---
 
-## 13. Models API
+## 14. Models API
 
 This section documents how to query available models from each provider's API.
 
-### 13.1 Model Listing Endpoints
+### 14.1 Model Listing Endpoints
 
 | Provider | Endpoint | Auth Method | Documentation |
 |----------|----------|--------------|----------------|
@@ -700,7 +848,7 @@ This section documents how to query available models from each provider's API.
 | Ollama | `GET /api/tags` | None (local) | https://docs.ollama.com/api |
 | OpenRouter | No list endpoint | - | Uses specific model lookup only |
 
-### 13.2 OpenAI Models API
+### 14.2 OpenAI Models API
 
 **Endpoint**: `GET https://api.openai.com/v1/models`
 
@@ -724,7 +872,7 @@ Authorization: Bearer $OPENAI_API_KEY
 }
 ```
 
-### 13.3 Anthropic Models API
+### 14.3 Anthropic Models API
 
 **Endpoint**: `GET https://api.anthropic.com/v1/models`
 
@@ -752,7 +900,7 @@ anthropic-version: 2023-06-01
 }
 ```
 
-### 13.4 Google Gemini Models API
+### 14.4 Google Gemini Models API
 
 **Endpoint**: `GET https://generativelanguage.googleapis.com/v1beta/models`
 
@@ -782,7 +930,7 @@ Or query parameter: `?key=$GEMINI_API_KEY`
 }
 ```
 
-### 13.5 Ollama Models API
+### 14.5 Ollama Models API
 
 **Endpoint**: `GET http://localhost:11434/api/tags`
 
@@ -808,7 +956,7 @@ Or query parameter: `?key=$GEMINI_API_KEY`
 }
 ```
 
-### 13.6 Use Cases
+### 14.6 Use Cases
 
 - **Model discovery**: List available models to validate model IDs
 - **Dynamic model selection**: Match config `model_id` against available models

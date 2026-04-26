@@ -216,7 +216,7 @@ tts-clean:
 ##     make build-bin GOOS=linux GOARCH=amd64 CGO_ENABLED=1 BUILD_TAGS=whisper VERSION=v1.0.0
 ##     make build-bin GOOS=linux GOARCH=amd64 CGO_ENABLED=0 BINARY_SUFFIX=-nowhisper VERSION=v1.0.0
 ##     make build-bin BINARY=custom-name VERSION=v1.0.0
-build-bin:
+build-bin: $(_whisper_dep) $(_tts_dep)
 	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) GOARM=$(GOARM) \
 	go build \
 		$(_tag_args) \

@@ -1,0 +1,14 @@
+{
+  "id": "ding-6e9efe68",
+  "title": "Create web UI HTTP server scaffold and CLI subcommand",
+  "description": "Create a new internal/webui package and add a 'web' subcommand to the zop CLI. The server should use Go's standard net/http, listen on a configurable port (default 8080), and serve static assets. Include basic middleware for logging and recovery.",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "assignee": "peterw",
+  "created_at": "2026-04-26T06:39:53.063708617Z",
+  "updated_at": "2026-04-26T06:42:19.923306978Z",
+  "closed_at": "2026-04-26T06:42:19.923306978Z",
+  "version": 3,
+  "hash": "ecff2c24c4b2491c97f5031dd2f7bf3e72b574a55467e4780a4244f52f140f18"
+}

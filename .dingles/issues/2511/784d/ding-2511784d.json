@@ -1,0 +1,17 @@
+{
+  "id": "ding-2511784d",
+  "title": "Implement user authentication system with cookie sessions",
+  "description": "Add simple username/password login with bcrypt-hashed passwords stored in a JSON file. Use secure, httpOnly cookies with 2-week expiry. Implement middleware to protect API routes. Support a default admin user. No groups needed in MVP but keep the schema extensible.",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "assignee": "peterw",
+  "depends_on": [
+    "ding-6e9efe68"
+  ],
+  "created_at": "2026-04-26T06:39:54.478407762Z",
+  "updated_at": "2026-04-26T06:50:33.876176213Z",
+  "closed_at": "2026-04-26T06:50:33.876176213Z",
+  "version": 4,
+  "hash": "f2ee3110bbb6611663bc5bad85b1c2ab3cd44a85002ebd03e22b168f851df2b5"
+}

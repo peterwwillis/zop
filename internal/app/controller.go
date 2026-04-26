@@ -76,7 +76,8 @@ func NewController(configPath, sessionName, agentName string) (*Controller, erro
 
 	speaker, err := tts.NewSpeaker(cfg.TTS)
 	if err != nil {
-		return nil, fmt.Errorf("initializing TTS speaker: %w", err)
+		// TTS is optional; log the error and continue without voice output.
+		fmt.Fprintf(os.Stderr, "[zop] TTS initialization failed: %v\n", err)
 	}
 
 	ctrl := &Controller{
@@ -133,6 +134,13 @@ func (c *Controller) ActiveAgent() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.agentName
+}
+
+// Provider returns the current provider.
+func (c *Controller) Provider() provider.Provider {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.prov
 }
 
 // SetProvider overrides the current provider. (Primarily for testing)
@@ -214,7 +222,10 @@ func (c *Controller) ClearSession() error {
 
 	if c.sessionMgr != nil {
 		if err := c.sessionMgr.Delete(c.sessionNameLocked()); err != nil {
-			return err
+			// Ignore "does not exist" since the session may only be in memory.
+			if !strings.Contains(err.Error(), "does not exist") {
+				return err
+			}
 		}
 	}
 	return c.resetMessagesLocked()
@@ -268,7 +279,13 @@ func (c *Controller) DeleteSession(name string) error {
 	if c.sessionMgr == nil {
 		return fmt.Errorf("session manager not available")
 	}
-	return c.sessionMgr.Delete(name)
+	if err := c.sessionMgr.Delete(name); err != nil {
+		// Ignore "does not exist" since the session may only be in memory.
+		if !strings.Contains(err.Error(), "does not exist") {
+			return err
+		}
+	}
+	return nil
 }
 
 // CurrentSession returns the name of the current session.

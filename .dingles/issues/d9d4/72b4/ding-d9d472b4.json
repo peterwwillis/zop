@@ -1,0 +1,17 @@
+{
+  "id": "ding-d9d472b4",
+  "title": "Add speech-to-text and text-to-speech support in web UI",
+  "description": "Integrate browser Web Speech API for STT (microphone input) and TTS (voice output) in the web frontend. Add toggle buttons in the chat UI. Fallback gracefully if the browser doesn't support the Web Speech API.",
+  "type": "task",
+  "priority": 3,
+  "status": "closed",
+  "assignee": "peterw",
+  "depends_on": [
+    "ding-fcc0e9c0"
+  ],
+  "created_at": "2026-04-26T06:40:02.927493712Z",
+  "updated_at": "2026-04-26T07:04:40.917994522Z",
+  "closed_at": "2026-04-26T07:04:40.917994522Z",
+  "version": 4,
+  "hash": "02ff73b035822365ee6dd5975c912199b932320e590a7f315709a1ca8df04215"
+}

@@ -1,0 +1,17 @@
+{
+  "id": "ding-0f5a45a0",
+  "title": "Implement Settings menu for web UI configuration",
+  "description": "Create a Settings modal/page in the web UI that allows editing the zop config (TOML) without hand-editing files. Include fields for agents, providers, models, TTS, and tool policy. Save changes via API and trigger a config reload on the backend.",
+  "type": "task",
+  "priority": 2,
+  "status": "closed",
+  "assignee": "peterw",
+  "depends_on": [
+    "ding-fcc0e9c0"
+  ],
+  "created_at": "2026-04-26T06:40:01.669208172Z",
+  "updated_at": "2026-04-26T07:04:39.277210109Z",
+  "closed_at": "2026-04-26T07:04:39.277210109Z",
+  "version": 4,
+  "hash": "3f6cd78cf87b6a230782d6994336059963dec1c0306207033250c044a12c4562"
+}

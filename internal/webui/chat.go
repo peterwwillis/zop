@@ -1,0 +1,202 @@
+package webui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+
+	zopapp "github.com/peterwwillis/zop/internal/app"
+	"github.com/peterwwillis/zop/internal/provider"
+)
+
+// userController wraps a zopapp.Controller for a web session.
+type userController struct {
+	ctrl *zopapp.Controller
+}
+
+func (s *Server) getUserController(r *http.Request) (*userController, error) {
+	cookie, err := r.Cookie(cookieName)
+	if err != nil {
+		return nil, fmt.Errorf("no session cookie")
+	}
+	sess := s.userStore.GetSession(cookie.Value)
+	if sess == nil {
+		return nil, fmt.Errorf("invalid session")
+	}
+
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
+
+	uc, ok := s.controllers[cookie.Value]
+	if ok && uc.ctrl != nil {
+		return uc, nil
+	}
+
+	ctrl, err := zopapp.NewController(s.configPath, sess.Username, "")
+	if err != nil {
+		return nil, fmt.Errorf("creating controller: %w", err)
+	}
+	uc = &userController{ctrl: ctrl}
+	s.controllers[cookie.Value] = uc
+	return uc, nil
+}
+
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	agents := uc.ctrl.AgentNames()
+	activeAgent := uc.ctrl.ActiveAgent()
+
+	writeJSON(w, map[string]interface{}{
+		"agents":       agents,
+		"active_agent": activeAgent,
+	})
+}
+
+func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	msgs := uc.ctrl.Messages()
+	writeJSON(w, map[string]interface{}{"messages": msgs})
+}
+
+func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := uc.ctrl.ClearSession(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var req struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	req.Prompt = strings.TrimSpace(req.Prompt)
+	if req.Prompt == "" {
+		writeError(w, http.StatusBadRequest, "empty prompt")
+		return
+	}
+
+	sse, err := newSSEWriter(w)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "streaming not supported")
+		return
+	}
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	var mu sync.Mutex
+	var fullResponse string
+
+	streamFunc := func(chunk string) {
+		mu.Lock()
+		fullResponse += chunk
+		mu.Unlock()
+		_ = sse.WriteEvent("chunk", chunk)
+	}
+
+	resp, sendErr := uc.ctrl.SendPrompt(ctx, req.Prompt, streamFunc)
+	if sendErr != nil {
+		_ = sse.WriteEvent("error", sendErr.Error())
+		return
+	}
+
+	mu.Lock()
+	if fullResponse == "" && resp != "" {
+		_ = sse.WriteEvent("chunk", resp)
+	}
+	mu.Unlock()
+
+	_ = sse.WriteEvent("done", "")
+}
+
+func (s *Server) handleAgentSwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var req struct {
+		Agent string `json:"agent"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if err := uc.ctrl.SetAgent(req.Agent); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"status": "ok", "agent": uc.ctrl.ActiveAgent()})
+}
+
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	models, err := uc.ctrl.Provider().ListModels(r.Context())
+	if err != nil {
+		writeJSON(w, map[string]interface{}{
+			"models": []provider.ModelInfo{},
+			"error":  err.Error(),
+		})
+		return
+	}
+	writeJSON(w, map[string]interface{}{"models": models})
+}
