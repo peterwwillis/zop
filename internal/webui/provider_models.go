@@ -1,0 +1,78 @@
+package webui
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/peterwwillis/zop/internal/provider"
+)
+
+// ProviderModelsStore persists models discovered from provider APIs,
+// keyed by provider name.
+type ProviderModelsStore struct {
+	mu      sync.RWMutex
+	path    string
+	models  map[string][]provider.ModelInfo // provider name -> models
+	changed bool
+}
+
+// NewProviderModelsStore loads or creates a provider models store.
+func NewProviderModelsStore(path string) (*ProviderModelsStore, error) {
+	if path == "" {
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			configDir = "."
+		}
+		path = filepath.Join(configDir, "zop", "provider_models.json")
+	}
+
+	s := &ProviderModelsStore{
+		path:   path,
+		models: make(map[string][]provider.ModelInfo),
+	}
+
+	data, err := os.ReadFile(path)
+	if err == nil {
+		_ = json.Unmarshal(data, &s.models)
+	}
+	return s, nil
+}
+
+// Get returns discovered models for a provider.
+func (s *ProviderModelsStore) Get(provider string) []provider.ModelInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.models[provider]
+}
+
+// Set stores discovered models for a provider.
+func (s *ProviderModelsStore) Set(provider string, models []provider.ModelInfo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.models[provider] = models
+	s.changed = true
+}
+
+// Save persists the store to disk.
+func (s *ProviderModelsStore) Save() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.changed {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
+		return fmt.Errorf("creating provider models directory: %w", err)
+	}
+	data, err := json.MarshalIndent(s.models, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(s.path, data, 0600); err != nil {
+		return err
+	}
+	s.changed = false
+	return nil
+}

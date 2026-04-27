@@ -52,6 +52,7 @@ type ModelInfo struct {
 	Created     int64  `json:"created"`
 	OwnedBy     string `json:"owned_by"`
 	Description string `json:"description"`
+	Provider    string `json:"provider,omitempty"`
 }
 
 // Provider is the common interface that all AI backend implementations satisfy.

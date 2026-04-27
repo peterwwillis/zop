@@ -29,6 +29,9 @@
       <button id="new-chat-btn" title="New chat">+</button>
     </div>
     <div id="folder-list"></div>
+    <div class="sidebar-actions">
+      <button id="new-folder-btn" title="New folder">+ Folder</button>
+    </div>
     <div class="sidebar-footer">
       <button id="settings-btn" title="Settings">&#9881; Settings</button>
       <button id="theme-btn" title="Toggle theme">&#9788;</button>
@@ -46,7 +49,7 @@
     </div>
     <div id="chat-header">
       <button id="sidebar-toggle" class="mobile-only" title="Menu">&#9776;</button>
-      <span id="chat-title">New chat</span>
+      <input id="chat-title" value="New chat" title="Click to rename chat">
       <div class="header-controls">
         <select id="provider-select" title="Provider"></select>
         <select id="agent-select" title="Agent"></select>
@@ -60,6 +63,7 @@
       <div id="input-tools">
         <button id="tools-btn" title="Tools">&#9881;</button>
         <button id="stt-btn" title="Speech to text">&#127908;</button>
+        <button id="tts-auto-btn" title="Auto-read responses">&#128266;</button>
         <div id="tools-dropdown" class="hidden">
           <label>
             <input type="checkbox" id="tools-dropdown-toggle">
@@ -106,6 +110,7 @@
       </div>
       <div id="settings-providers" class="settings-panel">
         <p class="settings-help">Click a provider to expand and edit its fields.</p>
+        <button id="settings-load-models-btn" class="config-add-btn">Load models from provider</button>
         <div id="providers-editor"></div>
       </div>
       <div id="settings-models" class="settings-panel">

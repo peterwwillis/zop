@@ -28,15 +28,16 @@ type modelCacheEntry struct {
 
 // Server is the web UI HTTP server.
 type Server struct {
-	addr        string
-	configPath  string
-	userStore   *UserStore
-	folderStore *FolderStore
-	controllers map[string]*userController
-	ctrlMu      sync.Mutex
-	modelCache  map[string]modelCacheEntry
-	logManager  *LogManager
-	handler     http.Handler
+	addr               string
+	configPath         string
+	userStore          *UserStore
+	folderStore        *FolderStore
+	providerModelsStore *ProviderModelsStore
+	controllers        map[string]*userController
+	ctrlMu             sync.Mutex
+	modelCache         map[string]modelCacheEntry
+	logManager         *LogManager
+	handler            http.Handler
 }
 
 // NewServer creates a new web UI server.
@@ -52,14 +53,19 @@ func NewServer(addr string, controller *zopapp.Controller, logManager *LogManage
 	if err != nil {
 		return nil, err
 	}
+	providerModelsStore, err := NewProviderModelsStore("")
+	if err != nil {
+		return nil, err
+	}
 	s := &Server{
-		addr:        addr,
-		configPath:  controller.ConfigPath(),
-		userStore:   userStore,
-		folderStore: folderStore,
-		controllers: make(map[string]*userController),
-		modelCache:  make(map[string]modelCacheEntry),
-		logManager:  logManager,
+		addr:                addr,
+		configPath:          controller.ConfigPath(),
+		userStore:           userStore,
+		folderStore:         folderStore,
+		providerModelsStore: providerModelsStore,
+		controllers:         make(map[string]*userController),
+		modelCache:          make(map[string]modelCacheEntry),
+		logManager:          logManager,
 	}
 	s.setupRoutes()
 	return s, nil
@@ -106,6 +112,7 @@ func (s *Server) setupRoutes() {
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/sessions/{name}/switch", s.handleSessionSwitch)
 	mux.HandleFunc("/api/sessions/{name}/rename", s.handleSessionRename)
+	mux.HandleFunc("/api/sessions/{name}/move", s.handleSessionMove)
 	mux.HandleFunc("/api/sessions/{name}", s.handleSessionDelete)
 	mux.HandleFunc("/api/folders", s.handleFolders)
 	mux.HandleFunc("/api/folders/{name}", s.handleFolders)

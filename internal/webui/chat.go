@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -60,12 +61,14 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	activeAgent := uc.ctrl.ActiveAgent()
 	providers := uc.ctrl.ProviderNames()
 	currentProvider := uc.ctrl.CurrentProviderName()
+	currentModel := uc.ctrl.CurrentModelName()
 
 	writeJSON(w, map[string]interface{}{
 		"agents":           agents,
 		"active_agent":     activeAgent,
 		"providers":        providers,
 		"current_provider": currentProvider,
+		"current_model":    currentModel,
 	})
 }
 
@@ -235,10 +238,6 @@ func (s *Server) handleModelSwitch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
 	uc, err := s.getUserController(r)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -252,6 +251,17 @@ func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	switch r.Method {
+	case http.MethodGet:
+		s.handleProviderModelsGet(w, r, uc, name)
+	case http.MethodPost:
+		s.handleProviderModelsDiscover(w, r, uc, name)
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleProviderModelsGet(w http.ResponseWriter, r *http.Request, uc *userController, name string) {
 	// Check cache first
 	s.ctrlMu.Lock()
 	if s.modelCache == nil {
@@ -289,6 +299,53 @@ func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
 	s.ctrlMu.Unlock()
 
 	writeJSON(w, map[string]interface{}{"models": models})
+}
+
+func (s *Server) handleProviderModelsDiscover(w http.ResponseWriter, r *http.Request, uc *userController, name string) {
+	cfg := uc.ctrl.Config()
+	prov, err := provider.NewProvider(name, cfg)
+	if err != nil {
+		writeJSON(w, map[string]interface{}{
+			"models": []provider.ModelInfo{},
+			"error":  err.Error(),
+		})
+		return
+	}
+
+	models, err := prov.ListModels(r.Context())
+	if err != nil {
+		writeJSON(w, map[string]interface{}{
+			"models": []provider.ModelInfo{},
+			"error":  err.Error(),
+		})
+		return
+	}
+
+	// Mark each model with its provider origin
+	for i := range models {
+		models[i].Provider = name
+	}
+
+	// Save to persistent store
+	if s.providerModelsStore != nil {
+		s.providerModelsStore.Set(name, models)
+		if saveErr := s.providerModelsStore.Save(); saveErr != nil {
+			log.Printf("[webui] failed to save provider models: %v", saveErr)
+		}
+	}
+
+	// Update cache
+	s.ctrlMu.Lock()
+	if s.modelCache == nil {
+		s.modelCache = make(map[string]modelCacheEntry)
+	}
+	s.modelCache[name] = modelCacheEntry{models: models, time: time.Now()}
+	s.ctrlMu.Unlock()
+
+	writeJSON(w, map[string]interface{}{
+		"models":   models,
+		"discovered": len(models),
+	})
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,13 @@
+{
+  "id": "ding-3900a29d",
+  "title": "There is no longer a TTS button. There should be a button next to each response that the user can click to read it aloud. Also a button next to the chat input box that can be enabled/disabled to make the TTS default to on or off.",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "assignee": "peterw",
+  "created_at": "2026-04-27T04:21:00.254496646Z",
+  "updated_at": "2026-04-27T04:27:01.004033698Z",
+  "closed_at": "2026-04-27T04:27:01.004033698Z",
+  "version": 3,
+  "hash": "40369f5bc2094ea5d78f82d3e98d210ab9e09750894aecd797e69fdf45dc8230"
+}

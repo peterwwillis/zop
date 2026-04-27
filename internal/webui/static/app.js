@@ -28,6 +28,8 @@
   const toolsDropdownToggle = document.getElementById('tools-dropdown-toggle');
   const sttBtn = document.getElementById('stt-btn');
   const ttsBtn = document.getElementById('tts-btn');
+  const ttsAutoBtn = document.getElementById('tts-auto-btn');
+  const settingsLoadModelsBtn = document.getElementById('settings-load-models-btn');
   const toolsToggleInSettings = document.getElementById('tools-toggle');
   const ttsStatus = document.getElementById('tts-status');
   const statusBar = document.getElementById('status-bar');
@@ -43,6 +45,7 @@
   let fullConfig = {};
   let activeRec = null;
   let logPollInterval = null;
+  let ttsAutoEnabled = false;
 
   // Theme
   function applyTheme(theme) {
@@ -153,6 +156,7 @@
   function renderSessions(folders, current) {
     const list = document.getElementById('folder-list');
     list.innerHTML = '';
+    const allFolders = folders.map(f => f.name).filter(Boolean);
     folders.forEach(folder => {
       const folderEl = document.createElement('div');
       folderEl.className = 'folder';
@@ -165,14 +169,109 @@
       (folder.sessions || []).forEach(sess => {
         const item = document.createElement('div');
         item.className = 'chat-item' + (sess === current ? ' active' : '');
-        item.textContent = sess;
+        const label = document.createElement('span');
+        label.textContent = sess;
+        label.style.overflow = 'hidden';
+        label.style.textOverflow = 'ellipsis';
+        label.style.whiteSpace = 'nowrap';
+        label.style.flex = '1';
+        item.appendChild(label);
         item.title = sess;
         item.addEventListener('click', () => switchSession(sess));
+
+        const actions = document.createElement('div');
+        actions.className = 'session-actions';
+
+        const moveBtn = document.createElement('button');
+        moveBtn.textContent = 'Move';
+        moveBtn.title = 'Move to folder';
+        moveBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          moveSessionToFolder(sess, allFolders);
+        });
+        actions.appendChild(moveBtn);
+
+        const delBtn = document.createElement('button');
+        delBtn.textContent = 'Del';
+        delBtn.title = 'Delete session';
+        delBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (confirm('Delete "' + sess + '"?')) {
+            deleteSession(sess);
+          }
+        });
+        actions.appendChild(delBtn);
+
+        item.appendChild(actions);
         folderEl.appendChild(item);
       });
       list.appendChild(folderEl);
     });
   }
+
+  async function moveSessionToFolder(session, folders) {
+    const options = folders.map(f => `[${f}]`).join(' ') + ' [none] [new]';
+    const choice = prompt('Move "' + session + '" to folder: ' + options);
+    if (!choice) return;
+    const folder = choice.trim();
+    try {
+      if (folder === 'none' || folder === '') {
+        await fetch('/api/sessions/' + encodeURIComponent(session) + '/move', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ folder: '' })
+        });
+      } else {
+        await fetch('/api/folders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: folder })
+        });
+        await fetch('/api/sessions/' + encodeURIComponent(session) + '/move', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ folder })
+        });
+      }
+      loadSessions();
+    } catch (e) {
+      console.error('move session', e);
+      setStatus('Error moving session: ' + e.message, 'error');
+    }
+  }
+
+  async function deleteSession(name) {
+    try {
+      await fetch('/api/sessions/' + encodeURIComponent(name), {
+        method: 'DELETE'
+      });
+      loadSessions();
+      if (chatTitle.value === name) {
+        chatTitle.value = 'New chat';
+        messagesEl.innerHTML = '';
+      }
+    } catch (e) {
+      console.error('delete session', e);
+      setStatus('Error deleting session: ' + e.message, 'error');
+    }
+  }
+
+  // New folder button
+  document.getElementById('new-folder-btn').addEventListener('click', async () => {
+    const name = prompt('Folder name:');
+    if (!name) return;
+    try {
+      await fetch('/api/folders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name })
+      });
+      loadSessions();
+    } catch (e) {
+      console.error('new folder', e);
+      setStatus('Error creating folder: ' + e.message, 'error');
+    }
+  });
 
   async function switchSession(name) {
     try {
@@ -181,7 +280,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name })
       });
-      chatTitle.textContent = name;
+      chatTitle.value = name;
       loadMessages();
       loadSessions();
     } catch (e) {
@@ -554,23 +653,54 @@
       const data = await res.json();
       populateSelect(agentSelect, data.agents || [], data.active_agent);
       populateSelect(providerSelect, data.providers || [], data.current_provider);
-      loadModelsForProvider(providerSelect.value || data.current_provider);
+      // Do NOT auto-load models when provider changes - only on explicit button click
+      populateSelect(modelSelect, [], data.current_model || '');
     } catch (e) {
       console.error('loadConfig', e);
     }
   }
 
-  async function loadModelsForProvider(providerName) {
+  async function loadModelsForProvider(providerName, currentModel) {
     if (!providerName) return;
     try {
       const res = await fetch('/api/providers/' + encodeURIComponent(providerName) + '/models');
       if (!res.ok) return;
       const data = await res.json();
       const models = (data.models || []).map(m => m.id);
-      populateSelect(modelSelect, models, '');
+      populateSelect(modelSelect, models, currentModel || '');
     } catch (e) {
       console.error('loadModelsForProvider', e);
     }
+  }
+
+  // Load models from provider API on demand (from settings page)
+  if (settingsLoadModelsBtn) {
+    settingsLoadModelsBtn.addEventListener('click', async () => {
+      const providerName = providerSelect.value;
+      if (!providerName) {
+        setStatus('No provider selected', 'error');
+        return;
+      }
+      setStatus('Loading models from ' + providerName + '...', 'busy');
+      settingsLoadModelsBtn.disabled = true;
+      try {
+        const res = await fetch('/api/providers/' + encodeURIComponent(providerName) + '/models', {
+          method: 'POST'
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || 'Failed to load models');
+        }
+        const data = await res.json();
+        setStatus('Loaded ' + (data.discovered || 0) + ' models from ' + providerName, 'idle');
+        loadModelsForProvider(providerName, modelSelect.value);
+      } catch (e) {
+        console.error('loadModels', e);
+        setStatus('Error loading models: ' + e.message, 'error');
+      } finally {
+        settingsLoadModelsBtn.disabled = false;
+      }
+    });
   }
 
   function populateSelect(select, items, selected) {
@@ -607,7 +737,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ provider: providerSelect.value })
       });
-      loadModelsForProvider(providerSelect.value);
+      // Do NOT auto-load models - user must explicitly click "Load models from provider"
     } catch (e) {
       console.error('switch provider', e);
     }
@@ -646,18 +776,16 @@
       content.className = 'message-content';
       content.innerHTML = formatAssistantText(text);
       div.appendChild(content);
-      if (currentSettings.tts_available) {
-        const actions = document.createElement('div');
-        actions.className = 'message-actions';
-        const ttsBtnEl = document.createElement('button');
-        ttsBtnEl.textContent = 'Read aloud';
-        ttsBtnEl.addEventListener('click', () => {
-          const txt = div.querySelector('.message-content')?.innerText || text;
-          speak(txt);
-        });
-        actions.appendChild(ttsBtnEl);
-        div.appendChild(actions);
-      }
+      const actions = document.createElement('div');
+      actions.className = 'message-actions';
+      const ttsBtnEl = document.createElement('button');
+      ttsBtnEl.textContent = 'Read aloud';
+      ttsBtnEl.addEventListener('click', () => {
+        const txt = div.querySelector('.message-content')?.innerText || text;
+        speak(txt);
+      });
+      actions.appendChild(ttsBtnEl);
+      div.appendChild(actions);
     } else {
       div.textContent = text;
     }
@@ -772,6 +900,10 @@
         }
       }
       setStatus('Ready', 'idle');
+      if (ttsAutoEnabled && assistantMsg) {
+        const txt = assistantMsg.querySelector('.message-content')?.innerText || '';
+        if (txt) speak(txt);
+      }
     } catch (e) {
       assistantMsg.textContent = 'Error: ' + e.message;
       setStatus('Error: ' + e.message, 'error');
@@ -802,6 +934,13 @@
     speak(text);
   });
 
+  // TTS auto-read toggle
+  ttsAutoBtn.addEventListener('click', () => {
+    ttsAutoEnabled = !ttsAutoEnabled;
+    ttsAutoBtn.classList.toggle('active', ttsAutoEnabled);
+    ttsAutoBtn.title = ttsAutoEnabled ? 'Auto-read responses: ON' : 'Auto-read responses: OFF';
+  });
+
   sendBtn.addEventListener('click', sendMessage);
   messageInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -815,12 +954,50 @@
     messageInput.rows = rows;
   });
 
+  // Chat title rename
+  chatTitle.addEventListener('keydown', async (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      chatTitle.blur();
+    }
+  });
+  chatTitle.addEventListener('blur', async () => {
+    const newName = chatTitle.value.trim();
+    if (!newName || newName === 'New chat') return;
+    try {
+      const currentSessionRes = await fetch('/api/sessions');
+      const sessionData = await currentSessionRes.json();
+      const currentName = sessionData.current || 'New chat';
+      if (currentName === newName) return;
+      // If current is "New chat" (no saved session), just switch to new name
+      if (currentName === 'New chat' || currentName.startsWith('mobile-')) {
+        await fetch('/api/sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: newName })
+        });
+      } else {
+        // Rename existing session
+        await fetch('/api/sessions/' + encodeURIComponent(currentName) + '/rename', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ new_name: newName })
+        });
+      }
+      chatTitle.value = newName;
+      loadSessions();
+    } catch (e) {
+      console.error('rename chat', e);
+      setStatus('Error renaming chat: ' + e.message, 'error');
+    }
+  });
+
   // Sidebar
   sidebarToggle.addEventListener('click', () => sidebar.classList.toggle('open'));
   newChatBtn.addEventListener('click', async () => {
     await fetch('/api/chat/clear', { method: 'POST' });
     messagesEl.innerHTML = '';
-    chatTitle.textContent = 'New chat';
+    chatTitle.value = 'New chat';
   });
 
   // Speech-to-text via MediaRecorder + backend transcription
