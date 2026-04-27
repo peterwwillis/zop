@@ -200,11 +200,14 @@
       if (toolsToggleInSettings) toolsToggleInSettings.checked = enabled;
       if (ttsStatus && currentSettings.tts) {
         const tts = currentSettings.tts;
-        if (tts.provider) {
-          ttsStatus.textContent = `Provider: ${tts.provider}, Speed: ${tts.speed || 1}x`;
+        if (currentSettings.tts_available) {
+          ttsStatus.textContent = `Provider: ${tts.provider || 'default'}, Speed: ${tts.speed || 1}x`;
         } else {
-          ttsStatus.textContent = 'TTS not configured';
+          ttsStatus.textContent = 'TTS not available';
         }
+      }
+      if (ttsBtn) {
+        ttsBtn.style.display = currentSettings.tts_available ? '' : 'none';
       }
     } catch (e) {
       console.error('loadSettings', e);
@@ -643,16 +646,18 @@
       content.className = 'message-content';
       content.innerHTML = formatAssistantText(text);
       div.appendChild(content);
-      const actions = document.createElement('div');
-      actions.className = 'message-actions';
-      const ttsBtnEl = document.createElement('button');
-      ttsBtnEl.textContent = 'Read aloud';
-      ttsBtnEl.addEventListener('click', () => {
-        const txt = div.querySelector('.message-content')?.innerText || text;
-        speak(txt);
-      });
-      actions.appendChild(ttsBtnEl);
-      div.appendChild(actions);
+      if (currentSettings.tts_available) {
+        const actions = document.createElement('div');
+        actions.className = 'message-actions';
+        const ttsBtnEl = document.createElement('button');
+        ttsBtnEl.textContent = 'Read aloud';
+        ttsBtnEl.addEventListener('click', () => {
+          const txt = div.querySelector('.message-content')?.innerText || text;
+          speak(txt);
+        });
+        actions.appendChild(ttsBtnEl);
+        div.appendChild(actions);
+      }
     } else {
       div.textContent = text;
     }
@@ -669,26 +674,27 @@
   }
 
   async function speak(text) {
-    // Try backend TTS first
-    let backendOk = false;
-    try {
-      const res = await fetch('/api/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text })
-      });
-      if (res.ok) {
-        backendOk = true;
+    // Try backend TTS first if available
+    if (currentSettings.tts_available) {
+      try {
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text })
+        });
+        if (res.ok) {
+          return; // Backend TTS started successfully
+        }
+        // Backend returned an error - fall through to browser TTS
+        console.warn('Backend TTS failed, falling back to browser TTS');
+      } catch (e) {
+        console.warn('Backend TTS unavailable, falling back to browser TTS', e);
       }
-    } catch (e) {
-      // Backend TTS not available, fall through to browser TTS
     }
-
-    if (backendOk) return;
 
     // Fallback to browser-native speech synthesis
     if (!window.speechSynthesis) {
-      alert('Text-to-speech is not available. The backend TTS is not enabled (build with -tags tts), and your browser does not support speech synthesis.');
+      alert('Text-to-speech is not available. The backend TTS is not enabled, and your browser does not support speech synthesis.');
       return;
     }
 

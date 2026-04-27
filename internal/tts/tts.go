@@ -24,5 +24,8 @@ func NewSpeaker(cfg config.TTSConfig) (Speaker, error) {
 	return newSpeaker(cfg)
 }
 
+// IsBuiltIn reports whether TTS support was compiled into the binary.
+func IsBuiltIn() bool { return isBuiltIn() }
+
 // DownloadProgress is a callback for model download progress.
 type DownloadProgress func(string)

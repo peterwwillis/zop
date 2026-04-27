@@ -229,6 +229,8 @@ func (s *cgoSpeaker) Close() error {
 	return nil
 }
 
+func isBuiltIn() bool { return true }
+
 func defaultModelPath() string {
 	if p := os.Getenv("ZOP_TTS_MODEL"); p != "" {
 		return p

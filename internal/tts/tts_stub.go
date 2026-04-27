@@ -28,3 +28,5 @@ func (s *stubSpeaker) Close() error {
 func newSpeaker(cfg config.TTSConfig) (Speaker, error) {
 	return &stubSpeaker{}, nil
 }
+
+func isBuiltIn() bool { return false }

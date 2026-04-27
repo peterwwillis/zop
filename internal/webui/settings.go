@@ -21,6 +21,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]interface{}{
 		"tools_enabled": uc.ctrl.ToolsEnabled(),
 		"agent":         uc.ctrl.ActiveAgent(),
+		"tts_available": uc.ctrl.TTSAvailable(),
 		"tts": map[string]interface{}{
 			"provider":          ttsCfg.Provider,
 			"model_name":        ttsCfg.ModelName,
@@ -75,6 +76,10 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Text == "" {
 		writeError(w, http.StatusBadRequest, "text required")
+		return
+	}
+	if !uc.ctrl.TTSAvailable() {
+		writeError(w, http.StatusServiceUnavailable, "TTS is not available (build with -tags tts or check config)")
 		return
 	}
 
