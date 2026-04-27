@@ -11,6 +11,7 @@ import (
 	"time"
 
 	zopapp "github.com/peterwwillis/zop/internal/app"
+	"github.com/peterwwillis/zop/internal/config"
 	"github.com/peterwwillis/zop/internal/provider"
 )
 
@@ -209,6 +210,10 @@ func (s *Server) handleProviderSwitch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Persist provider change to config so it survives controller recreation.
+	if err := persistAgentField(uc.ctrl, "provider", req.Provider); err != nil {
+		log.Printf("[webui] warning: failed to persist provider change: %v", err)
+	}
 	writeJSON(w, map[string]string{"status": "ok", "provider": req.Provider})
 }
 
@@ -233,6 +238,10 @@ func (s *Server) handleModelSwitch(w http.ResponseWriter, r *http.Request) {
 	if err := uc.ctrl.SetModel(req.Model); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// Persist model change to config so it survives controller recreation.
+	if err := persistAgentField(uc.ctrl, "model", req.Model); err != nil {
+		log.Printf("[webui] warning: failed to persist model change: %v", err)
 	}
 	writeJSON(w, map[string]string{"status": "ok", "model": req.Model})
 }
@@ -368,4 +377,27 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]interface{}{"models": models})
+}
+
+// persistAgentField updates a single field for the active agent in the on-disk
+// config so that runtime provider/model changes survive controller recreation.
+func persistAgentField(ctrl *zopapp.Controller, field string, value string) error {
+	path := ctrl.ConfigPath()
+	raw, err := config.LoadRaw(path)
+	if err != nil {
+		return fmt.Errorf("loading raw config: %w", err)
+	}
+	agent := ctrl.ActiveAgent()
+	agents, ok := raw["agents"]
+	if !ok {
+		agents = make(map[string]map[string]interface{})
+		raw["agents"] = agents
+	}
+	acfg, ok := agents[agent]
+	if !ok {
+		acfg = make(map[string]interface{})
+		agents[agent] = acfg
+	}
+	acfg[field] = value
+	return config.WriteRaw(path, raw)
 }
