@@ -35,11 +35,12 @@ type Server struct {
 	controllers map[string]*userController
 	ctrlMu      sync.Mutex
 	modelCache  map[string]modelCacheEntry
+	logManager  *LogManager
 	handler     http.Handler
 }
 
 // NewServer creates a new web UI server.
-func NewServer(addr string, controller *zopapp.Controller) (*Server, error) {
+func NewServer(addr string, controller *zopapp.Controller, logManager *LogManager) (*Server, error) {
 	if addr == "" {
 		addr = ":8080"
 	}
@@ -58,6 +59,7 @@ func NewServer(addr string, controller *zopapp.Controller) (*Server, error) {
 		folderStore: folderStore,
 		controllers: make(map[string]*userController),
 		modelCache:  make(map[string]modelCacheEntry),
+		logManager:  logManager,
 	}
 	s.setupRoutes()
 	return s, nil
@@ -112,6 +114,7 @@ func (s *Server) setupRoutes() {
 	mux.HandleFunc("/api/tts", s.handleTTS)
 	mux.HandleFunc("/api/config/full", s.handleConfigFull)
 	mux.HandleFunc("/api/config/save", s.handleConfigSave)
+	mux.HandleFunc("/api/logs", s.handleLogs)
 
 	// Wrap with middleware
 	s.handler = recoverMiddleware(loggingMiddleware(s.authMiddleware(mux)))
@@ -188,4 +191,30 @@ func (s *sseWriter) WriteEvent(event, data string) error {
 	fmt.Fprint(s.w, "\n")
 	s.flusher.Flush()
 	return nil
+}
+
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.logManager == nil {
+		writeJSON(w, map[string]interface{}{
+			"lines":   "",
+			"hasFile": false,
+		})
+		return
+	}
+
+	var lines string
+	if s.logManager.HasLogFile() {
+		lines = s.logManager.ReadLogFileTail(1000)
+	} else {
+		lines = s.logManager.ReadBuffer()
+	}
+
+	writeJSON(w, map[string]interface{}{
+		"lines":   lines,
+		"hasFile": s.logManager.HasLogFile(),
+	})
 }

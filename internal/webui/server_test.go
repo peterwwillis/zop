@@ -29,7 +29,7 @@ func newTestServer(t *testing.T) *Server {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ctrl.Close() })
 
-	srv, err := NewServer(":0", ctrl)
+	srv, err := NewServer(":0", ctrl, nil)
 	require.NoError(t, err)
 	return srv
 }

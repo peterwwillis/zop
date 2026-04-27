@@ -409,6 +409,50 @@ html, body { height: 100%; font-family: system-ui, -apple-system, sans-serif; ba
   font-size: 0.8rem;
 }
 
+/* Status bar */
+#status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 16px;
+  background: var(--sidebar-bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.85rem;
+  cursor: pointer;
+  user-select: none;
+}
+#status-bar:hover { background: var(--hover); }
+#status-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#status-indicator {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+#status-indicator.idle { background: #22c55e; }
+#status-indicator.busy { background: #f59e0b; animation: pulse 1.5s infinite; }
+#status-indicator.error { background: #ef4444; }
+#status-indicator.recording { background: #ef4444; animation: pulse 1s infinite; }
+
+/* Log modal */
+.log-modal-content { max-width: 900px; }
+.log-modal-body { padding: 0; overflow: hidden; }
+#log-output {
+  margin: 0;
+  padding: 16px;
+  background: #0f0f0f;
+  color: #e5e5e5;
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-all;
+  height: 60vh;
+  overflow-y: auto;
+  resize: none;
+}
+
 /* STT status */
 #stt-btn.recording { background: #ef4444 !important; color: #fff !important; animation: pulse 1s infinite; }
 @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.6; } 100% { opacity: 1; } }

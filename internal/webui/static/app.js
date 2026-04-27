@@ -30,12 +30,19 @@
   const ttsBtn = document.getElementById('tts-btn');
   const toolsToggleInSettings = document.getElementById('tools-toggle');
   const ttsStatus = document.getElementById('tts-status');
+  const statusBar = document.getElementById('status-bar');
+  const statusText = document.getElementById('status-text');
+  const statusIndicator = document.getElementById('status-indicator');
+  const logModal = document.getElementById('log-modal');
+  const logModalClose = document.getElementById('log-modal-close');
+  const logOutput = document.getElementById('log-output');
 
   let currentTheme = 'auto';
   let isSending = false;
   let currentSettings = {};
   let fullConfig = {};
   let activeRec = null;
+  let logPollInterval = null;
 
   // Theme
   function applyTheme(theme) {
@@ -51,6 +58,47 @@
     const next = currentTheme === 'auto' ? 'dark' : currentTheme === 'dark' ? 'light' : 'auto';
     applyTheme(next);
     localStorage.setItem('zop-theme', next);
+  });
+
+  // Status bar
+  function setStatus(text, type) {
+    statusText.textContent = text;
+    statusIndicator.className = 'indicator ' + (type || 'idle');
+  }
+
+  // Log modal
+  async function loadLogs() {
+    try {
+      const res = await fetch('/api/logs');
+      if (!res.ok) return;
+      const data = await res.json();
+      logOutput.textContent = data.lines || '';
+      logOutput.scrollTop = logOutput.scrollHeight;
+    } catch (e) {
+      console.error('loadLogs', e);
+    }
+  }
+
+  function openLogModal() {
+    logModal.classList.remove('hidden');
+    loadLogs();
+    if (!logPollInterval) {
+      logPollInterval = setInterval(loadLogs, 2000);
+    }
+  }
+
+  function closeLogModal() {
+    logModal.classList.add('hidden');
+    if (logPollInterval) {
+      clearInterval(logPollInterval);
+      logPollInterval = null;
+    }
+  }
+
+  statusBar.addEventListener('click', openLogModal);
+  logModalClose.addEventListener('click', closeLogModal);
+  logModal.addEventListener('click', (e) => {
+    if (e.target === logModal) closeLogModal();
   });
 
   // Login
@@ -473,6 +521,7 @@
   settingsSaveBtn.addEventListener('click', async () => {
     settingsSaveStatus.textContent = '';
     settingsSaveStatus.className = '';
+    setStatus('Saving configuration...', 'busy');
     try {
       const payload = collectConfigFromEditors();
       const res = await fetch('/api/config/save', {
@@ -486,9 +535,11 @@
       }
       settingsSaveStatus.textContent = 'Saved successfully';
       settingsSaveStatus.className = 'success';
+      setStatus('Configuration saved', 'idle');
     } catch (e) {
       settingsSaveStatus.textContent = 'Error: ' + e.message;
       settingsSaveStatus.className = 'error';
+      setStatus('Error saving configuration: ' + e.message, 'error');
     }
   });
 
@@ -679,6 +730,7 @@
     appendMessage('user', text);
     messageInput.value = '';
     messageInput.rows = 1;
+    setStatus('Sending message to LLM...', 'busy');
 
     const assistantMsg = appendMessage('assistant', '');
     let fullText = '';
@@ -692,6 +744,7 @@
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         assistantMsg.textContent = 'Error: ' + (data.error || res.statusText);
+        setStatus('Error sending message', 'error');
         return;
       }
       const reader = res.body.getReader();
@@ -712,8 +765,10 @@
           processSSELine(line, assistantMsg, fullText);
         }
       }
+      setStatus('Ready', 'idle');
     } catch (e) {
       assistantMsg.textContent = 'Error: ' + e.message;
+      setStatus('Error: ' + e.message, 'error');
     } finally {
       isSending = false;
       sendBtn.disabled = false;
@@ -817,7 +872,11 @@
       stream.getTracks().forEach(t => t.stop());
       sttBtn.classList.remove('recording');
       sttBtn.title = 'Speech to text';
-      if (recordedChunks.length === 0) return;
+      if (recordedChunks.length === 0) {
+        setStatus('Ready', 'idle');
+        return;
+      }
+      setStatus('Transcribing audio...', 'busy');
       const blob = new Blob(recordedChunks, { type: mimeType });
       const formData = new FormData();
       formData.append('audio', blob, 'recording.webm');
@@ -834,20 +893,24 @@
         if (data.text) {
           messageInput.value += (messageInput.value ? ' ' : '') + data.text;
         }
+        setStatus('Ready', 'idle');
       } catch (e) {
         console.error('transcribe', e);
+        setStatus('Transcription failed: ' + e.message, 'error');
         alert('Transcription failed: ' + e.message);
       }
     };
 
     mediaRecorder.onerror = (e) => {
       console.error('MediaRecorder error:', e);
+      setStatus('Recording error: ' + e.message, 'error');
       alert('Recording error: ' + e.message);
       stopRecording();
     };
 
     sttBtn.classList.add('recording');
     sttBtn.title = 'Stop recording';
+    setStatus('Recording audio... click mic to stop', 'recording');
     mediaRecorder.start();
   });
 

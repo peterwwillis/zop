@@ -40,6 +40,10 @@
   </aside>
 
   <main id="chat-area">
+    <div id="status-bar" title="Click to view logs">
+      <span id="status-text">Ready</span>
+      <span id="status-indicator" class="indicator idle"></span>
+    </div>
     <div id="chat-header">
       <button id="sidebar-toggle" class="mobile-only" title="Menu">&#9776;</button>
       <span id="chat-title">New chat</span>
@@ -127,6 +131,19 @@
         <button id="settings-save" class="settings-save-btn">Save Config</button>
         <span id="settings-save-status"></span>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Log Viewer Modal -->
+<div id="log-modal" class="modal hidden">
+  <div class="modal-content log-modal-content">
+    <div class="modal-header">
+      <h2>Logs</h2>
+      <button class="modal-close" id="log-modal-close">&times;</button>
+    </div>
+    <div class="modal-body log-modal-body">
+      <pre id="log-output"></pre>
     </div>
   </div>
 </div>
