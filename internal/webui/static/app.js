@@ -29,6 +29,7 @@
   const sttBtn = document.getElementById('stt-btn');
   const ttsBtn = document.getElementById('tts-btn');
   const ttsAutoBtn = document.getElementById('tts-auto-btn');
+  const stopBtn = document.getElementById('stop-btn');
   const settingsLoadModelsBtn = document.getElementById('settings-load-models-btn');
   const toolsToggleInSettings = document.getElementById('tools-toggle');
   const ttsStatus = document.getElementById('tts-status');
@@ -46,6 +47,7 @@
   let activeRec = null;
   let logPollInterval = null;
   let ttsAutoEnabled = false;
+  let currentAbortCtrl = null;
 
   // Theme
   function applyTheme(theme) {
@@ -305,8 +307,13 @@
           ttsStatus.textContent = 'TTS not available';
         }
       }
+      // Show TTS buttons based on browser support, not backend availability
+      const browserTTS = !!window.speechSynthesis;
       if (ttsBtn) {
-        ttsBtn.style.display = currentSettings.tts_available ? '' : 'none';
+        ttsBtn.style.display = browserTTS ? '' : 'none';
+      }
+      if (ttsAutoBtn) {
+        ttsAutoBtn.style.display = browserTTS ? '' : 'none';
       }
     } catch (e) {
       console.error('loadSettings', e);
@@ -801,52 +808,30 @@
       .replace(/\n/g, '<br>');
   }
 
-  async function speak(text) {
-    // Try backend TTS first if available
-    if (currentSettings.tts_available) {
-      try {
-        const res = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text })
-        });
-        if (res.ok) {
-          return; // Backend TTS started successfully
-        }
-        // Backend returned an error - fall through to browser TTS
-        console.warn('Backend TTS failed, falling back to browser TTS');
-      } catch (e) {
-        console.warn('Backend TTS unavailable, falling back to browser TTS', e);
-      }
-    }
-
-    // Fallback to browser-native speech synthesis
+  function speak(text) {
     if (!window.speechSynthesis) {
-      alert('Text-to-speech is not available. The backend TTS is not enabled, and your browser does not support speech synthesis.');
+      alert('Text-to-speech is not available in this browser.');
       return;
     }
-
-    // Cancel any ongoing speech
     window.speechSynthesis.cancel();
-
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.rate = 1.0;
     utterance.pitch = 1.0;
-
-    // Try to find a good voice
     const voices = window.speechSynthesis.getVoices();
     if (voices.length > 0) {
-      // Prefer English voices
       const enVoice = voices.find(v => v.lang && v.lang.startsWith('en'));
       if (enVoice) utterance.voice = enVoice;
     }
-
     utterance.onerror = (e) => {
       console.error('Browser TTS error:', e);
-      alert('Browser text-to-speech failed: ' + e.error);
     };
-
     window.speechSynthesis.speak(utterance);
+  }
+
+  function stopSpeech() {
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
   }
 
   function escapeHtml(text) {
@@ -860,7 +845,8 @@
     const text = messageInput.value.trim();
     if (!text || isSending) return;
     isSending = true;
-    sendBtn.disabled = true;
+    sendBtn.classList.add('hidden');
+    stopBtn.classList.remove('hidden');
     appendMessage('user', text);
     messageInput.value = '';
     messageInput.rows = 1;
@@ -868,12 +854,14 @@
 
     const assistantMsg = appendMessage('assistant', '');
     let fullText = '';
+    currentAbortCtrl = new AbortController();
 
     try {
       const res = await fetch('/api/chat/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: text })
+        body: JSON.stringify({ prompt: text }),
+        signal: currentAbortCtrl.signal
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -905,11 +893,28 @@
         if (txt) speak(txt);
       }
     } catch (e) {
-      assistantMsg.textContent = 'Error: ' + e.message;
-      setStatus('Error: ' + e.message, 'error');
+      if (e.name === 'AbortError') {
+        assistantMsg.textContent += '\n[stopped]';
+        setStatus('Response stopped', 'idle');
+      } else {
+        assistantMsg.textContent = 'Error: ' + e.message;
+        setStatus('Error: ' + e.message, 'error');
+      }
     } finally {
       isSending = false;
-      sendBtn.disabled = false;
+      sendBtn.classList.remove('hidden');
+      stopBtn.classList.add('hidden');
+      currentAbortCtrl = null;
+    }
+  }
+
+  function stopGeneration() {
+    stopSpeech();
+    if (currentAbortCtrl) {
+      currentAbortCtrl.abort();
+    }
+    if (isSending) {
+      setStatus('Stopping...', 'idle');
     }
   }
 
@@ -942,6 +947,7 @@
   });
 
   sendBtn.addEventListener('click', sendMessage);
+  stopBtn.addEventListener('click', stopGeneration);
   messageInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -952,6 +958,13 @@
     messageInput.rows = 1;
     const rows = Math.min(5, Math.ceil(messageInput.scrollHeight / 24));
     messageInput.rows = rows;
+  });
+
+  // Global Escape key stops generation and speech
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      stopGeneration();
+    }
   });
 
   // Chat title rename

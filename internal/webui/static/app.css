@@ -280,6 +280,15 @@ html, body { height: 100%; font-family: system-ui, -apple-system, sans-serif; ba
   font-weight: 600;
 }
 #send-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+#stop-btn {
+  background: #dc2626;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 16px;
+  cursor: pointer;
+  font-weight: 600;
+}
 #tts-btn {
   background: transparent;
   border: 1px solid var(--border);

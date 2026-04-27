@@ -455,30 +455,6 @@ func TestHandleToolsToggle(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 }
 
-func TestHandleTTS(t *testing.T) {
-	srv := newTestServer(t)
-	cookie := login(t, srv)
-
-	body, _ := json.Marshal(map[string]string{"text": "hello world"})
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/tts", bytes.NewReader(body))
-	req.AddCookie(cookie)
-	srv.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-}
-
-func TestHandleTTSMissingText(t *testing.T) {
-	srv := newTestServer(t)
-	cookie := login(t, srv)
-
-	body, _ := json.Marshal(map[string]string{"text": ""})
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/tts", bytes.NewReader(body))
-	req.AddCookie(cookie)
-	srv.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-}
-
 // ── Static files ──────────────────────────────────────────────────────
 
 func TestStaticFiles(t *testing.T) {

@@ -118,7 +118,6 @@ func (s *Server) setupRoutes() {
 	mux.HandleFunc("/api/folders/{name}", s.handleFolders)
 	mux.HandleFunc("/api/settings", s.handleSettings)
 	mux.HandleFunc("/api/tools/toggle", s.handleToolsToggle)
-	mux.HandleFunc("/api/tts", s.handleTTS)
 	mux.HandleFunc("/api/config/full", s.handleConfigFull)
 	mux.HandleFunc("/api/config/save", s.handleConfigSave)
 	mux.HandleFunc("/api/logs", s.handleLogs)
@@ -147,12 +146,36 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, map[string]string{"error": msg})
 }
 
-// loggingMiddleware logs HTTP requests.
+// responseRecorder wraps an http.ResponseWriter to capture the status code.
+type responseRecorder struct {
+	http.ResponseWriter
+	status int
+	wrote  bool
+}
+
+func (rr *responseRecorder) WriteHeader(code int) {
+	if !rr.wrote {
+		rr.status = code
+		rr.wrote = true
+		rr.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (rr *responseRecorder) Write(p []byte) (int, error) {
+	if !rr.wrote {
+		rr.status = http.StatusOK
+		rr.wrote = true
+	}
+	return rr.ResponseWriter.Write(p)
+}
+
+// loggingMiddleware logs HTTP requests with method, path, status code, and duration.
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		next.ServeHTTP(w, r)
-		log.Printf("[webui] %s %s %s", r.Method, r.URL.Path, time.Since(start))
+		rr := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rr, r)
+		log.Printf("[webui] %s %s %d %s", r.Method, r.URL.Path, rr.status, time.Since(start))
 	})
 }
 
