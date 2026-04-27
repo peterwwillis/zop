@@ -185,7 +185,7 @@ func TestHandleConfigSave(t *testing.T) {
 			},
 		},
 		"providers": map[string]interface{}{
-			"test-prov": map[string]interface{}{
+			"openai": map[string]interface{}{
 				"engine": "openai",
 			},
 		},

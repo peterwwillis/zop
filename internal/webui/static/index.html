@@ -32,7 +32,10 @@
     <div class="sidebar-footer">
       <button id="settings-btn" title="Settings">&#9881; Settings</button>
       <button id="theme-btn" title="Toggle theme">&#9788;</button>
-      <button id="logout-btn" title="Logout">&#9094;</button>
+      <button id="logout-btn" title="Logout">
+        <span style="font-size:1.2rem">&#9094;</span>
+        <span style="display:block;font-size:0.7rem;margin-top:2px">Logout</span>
+      </button>
     </div>
   </aside>
 
@@ -41,7 +44,7 @@
       <button id="sidebar-toggle" class="mobile-only" title="Menu">&#9776;</button>
       <span id="chat-title">New chat</span>
       <div class="header-controls">
-        <span id="provider-label" class="provider-label" title="Provider"></span>
+        <select id="provider-select" title="Provider"></select>
         <select id="agent-select" title="Agent"></select>
         <select id="model-select" title="Model"></select>
       </div>
@@ -61,6 +64,7 @@
         </div>
       </div>
       <textarea id="message-input" rows="1" placeholder="Type a message..."></textarea>
+      <button id="tts-btn" title="Text to speech">&#128266;</button>
       <button id="send-btn">Send</button>
     </div>
   </main>

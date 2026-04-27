@@ -21,12 +21,13 @@
   const messagesEl = document.getElementById('messages');
   const agentSelect = document.getElementById('agent-select');
   const modelSelect = document.getElementById('model-select');
-  const providerLabel = document.getElementById('provider-label');
+  const providerSelect = document.getElementById('provider-select');
   const chatTitle = document.getElementById('chat-title');
   const toolsBtn = document.getElementById('tools-btn');
   const toolsDropdown = document.getElementById('tools-dropdown');
   const toolsDropdownToggle = document.getElementById('tools-dropdown-toggle');
   const sttBtn = document.getElementById('stt-btn');
+  const ttsBtn = document.getElementById('tts-btn');
   const toolsToggleInSettings = document.getElementById('tools-toggle');
   const ttsStatus = document.getElementById('tts-status');
 
@@ -498,25 +499,23 @@
       if (!res.ok) return;
       const data = await res.json();
       populateSelect(agentSelect, data.agents || [], data.active_agent);
-      if (providerLabel) {
-        providerLabel.textContent = data.current_provider || '';
-        providerLabel.title = 'Provider: ' + (data.current_provider || 'unknown');
-      }
-      loadModels();
+      populateSelect(providerSelect, data.providers || [], data.current_provider);
+      loadModelsForProvider(providerSelect.value || data.current_provider);
     } catch (e) {
       console.error('loadConfig', e);
     }
   }
 
-  async function loadModels() {
+  async function loadModelsForProvider(providerName) {
+    if (!providerName) return;
     try {
-      const res = await fetch('/api/models');
+      const res = await fetch('/api/providers/' + encodeURIComponent(providerName) + '/models');
       if (!res.ok) return;
       const data = await res.json();
       const models = (data.models || []).map(m => m.id);
       populateSelect(modelSelect, models, '');
     } catch (e) {
-      console.error('loadModels', e);
+      console.error('loadModelsForProvider', e);
     }
   }
 
@@ -542,9 +541,33 @@
       });
       loadConfig();
       loadMessages();
-      loadModels();
     } catch (e) {
       console.error('switch agent', e);
+    }
+  });
+
+  providerSelect.addEventListener('change', async () => {
+    try {
+      await fetch('/api/provider/switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: providerSelect.value })
+      });
+      loadModelsForProvider(providerSelect.value);
+    } catch (e) {
+      console.error('switch provider', e);
+    }
+  });
+
+  modelSelect.addEventListener('change', async () => {
+    try {
+      await fetch('/api/model/switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelSelect.value })
+      });
+    } catch (e) {
+      console.error('switch model', e);
     }
   });
 
@@ -595,19 +618,50 @@
   }
 
   async function speak(text) {
+    // Try backend TTS first
+    let backendOk = false;
     try {
       const res = await fetch('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text })
       });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        alert('TTS error: ' + (data.error || res.statusText));
+      if (res.ok) {
+        backendOk = true;
       }
     } catch (e) {
-      alert('TTS error: ' + e.message);
+      // Backend TTS not available, fall through to browser TTS
     }
+
+    if (backendOk) return;
+
+    // Fallback to browser-native speech synthesis
+    if (!window.speechSynthesis) {
+      alert('Text-to-speech is not available. The backend TTS is not enabled (build with -tags tts), and your browser does not support speech synthesis.');
+      return;
+    }
+
+    // Cancel any ongoing speech
+    window.speechSynthesis.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = 1.0;
+    utterance.pitch = 1.0;
+
+    // Try to find a good voice
+    const voices = window.speechSynthesis.getVoices();
+    if (voices.length > 0) {
+      // Prefer English voices
+      const enVoice = voices.find(v => v.lang && v.lang.startsWith('en'));
+      if (enVoice) utterance.voice = enVoice;
+    }
+
+    utterance.onerror = (e) => {
+      console.error('Browser TTS error:', e);
+      alert('Browser text-to-speech failed: ' + e.error);
+    };
+
+    window.speechSynthesis.speak(utterance);
   }
 
   function escapeHtml(text) {
@@ -680,6 +734,13 @@
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
+  // TTS button - read the current input text aloud
+  ttsBtn.addEventListener('click', () => {
+    const text = messageInput.value.trim();
+    if (!text) return;
+    speak(text);
+  });
+
   sendBtn.addEventListener('click', sendMessage);
   messageInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -701,80 +762,93 @@
     chatTitle.textContent = 'New chat';
   });
 
-  // Speech-to-text
-  function getSpeechRecognition() {
-    return window.SpeechRecognition || window.webkitSpeechRecognition || window.mozSpeechRecognition;
-  }
+  // Speech-to-text via MediaRecorder + backend transcription
+  let mediaRecorder = null;
+  let recordedChunks = [];
 
   function stopRecording() {
-    if (activeRec) {
-      try { activeRec.stop(); } catch (e) {}
-      activeRec = null;
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+      try { mediaRecorder.stop(); } catch (e) {}
     }
+    mediaRecorder = null;
     sttBtn.classList.remove('recording');
     sttBtn.title = 'Speech to text';
   }
 
-  sttBtn.addEventListener('click', () => {
-    if (activeRec) {
+  sttBtn.addEventListener('click', async () => {
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
       stopRecording();
       return;
     }
 
-    const SpeechRecognition = getSpeechRecognition();
-    if (!SpeechRecognition) {
-      alert('Speech recognition is not supported in this browser. Firefox 140+ is required for Web Speech API support.');
-      return;
-    }
-
-    // Check for secure context (required by SpeechRecognition in some browsers)
     if (!window.isSecureContext) {
       alert('Speech recognition requires a secure context (HTTPS or localhost).');
       return;
     }
 
-    const rec = new SpeechRecognition();
-    activeRec = rec;
-    rec.lang = 'en-US';
-    rec.interimResults = false;
-    rec.maxAlternatives = 1;
-
-    rec.onstart = () => {
-      sttBtn.classList.add('recording');
-      sttBtn.title = 'Stop recording';
-    };
-
-    rec.onresult = (e) => {
-      const transcript = e.results[0][0].transcript;
-      messageInput.value += (messageInput.value ? ' ' : '') + transcript;
-    };
-
-    rec.onerror = (e) => {
-      console.error('Speech recognition error:', e.error);
-      let msg = 'Speech recognition error: ' + e.error;
-      if (e.error === 'not-allowed') {
-        msg = 'Microphone access denied. Please allow microphone permission in your browser settings.';
-      } else if (e.error === 'no-speech') {
-        msg = 'No speech detected. Please try again.';
-      } else if (e.error === 'network') {
-        msg = 'Network error during speech recognition. Check your internet connection.';
-      } else if (e.error === 'aborted') {
-        msg = 'Speech recognition was aborted.';
-      }
-      alert(msg);
-      stopRecording();
-    };
-
-    rec.onend = () => {
-      stopRecording();
-    };
-
-    try {
-      rec.start();
-    } catch (e) {
-      alert('Failed to start speech recognition: ' + e.message);
-      stopRecording();
+    if (!navigator.mediaDevices || !window.MediaRecorder) {
+      alert('Your browser does not support audio recording. Please use a modern browser like Chrome, Firefox, or Edge.');
+      return;
     }
+
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      alert('Microphone access denied. Please allow microphone permission in your browser settings.');
+      return;
+    }
+
+    recordedChunks = [];
+    const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' :
+                     MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' :
+                     MediaRecorder.isTypeSupported('audio/ogg') ? 'audio/ogg' : '';
+    if (!mimeType) {
+      alert('No supported audio MIME type found for recording.');
+      stream.getTracks().forEach(t => t.stop());
+      return;
+    }
+
+    mediaRecorder = new MediaRecorder(stream, { mimeType });
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data.size > 0) recordedChunks.push(e.data);
+    };
+    mediaRecorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      sttBtn.classList.remove('recording');
+      sttBtn.title = 'Speech to text';
+      if (recordedChunks.length === 0) return;
+      const blob = new Blob(recordedChunks, { type: mimeType });
+      const formData = new FormData();
+      formData.append('audio', blob, 'recording.webm');
+      try {
+        const res = await fetch('/api/transcribe', {
+          method: 'POST',
+          body: formData
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || 'Transcription failed');
+        }
+        const data = await res.json();
+        if (data.text) {
+          messageInput.value += (messageInput.value ? ' ' : '') + data.text;
+        }
+      } catch (e) {
+        console.error('transcribe', e);
+        alert('Transcription failed: ' + e.message);
+      }
+    };
+
+    mediaRecorder.onerror = (e) => {
+      console.error('MediaRecorder error:', e);
+      alert('Recording error: ' + e.message);
+      stopRecording();
+    };
+
+    sttBtn.classList.add('recording');
+    sttBtn.title = 'Stop recording';
+    mediaRecorder.start();
   });
 
   // Check if already logged in (by trying config endpoint)

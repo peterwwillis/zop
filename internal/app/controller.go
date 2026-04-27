@@ -151,6 +151,57 @@ func (c *Controller) SetProvider(p provider.Provider) {
 	c.prov = p
 }
 
+// SetProviderByName switches the active provider by name and reloads the provider instance.
+func (c *Controller) SetProviderByName(name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	prov, err := provider.NewProvider(name, c.cfg)
+	if err != nil {
+		return err
+	}
+	provCfg, err := c.cfg.GetProvider(name)
+	if err != nil {
+		return err
+	}
+
+	c.prov = prov
+	c.providerConfig = provCfg
+	return nil
+}
+
+// SetModel overrides the current model configuration.
+func (c *Controller) SetModel(modelName string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	availableModels, err := c.prov.ListModels(context.Background())
+	if err != nil {
+		// If we can't list models, just use the name as the model ID
+		c.modelConfig = config.ModelConfig{ModelID: modelName}
+		return nil
+	}
+	var modelIDs []string
+	for _, m := range availableModels {
+		modelIDs = append(modelIDs, m.ID)
+	}
+	modelCfg, err := c.cfg.ResolveModel(modelName, modelIDs)
+	if err != nil {
+		// Fall back to using the model name as the literal model ID
+		c.modelConfig = config.ModelConfig{ModelID: modelName}
+		return nil
+	}
+	c.modelConfig = modelCfg
+	return nil
+}
+
+// CurrentModelName returns the current model ID.
+func (c *Controller) CurrentModelName() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.modelConfig.ModelID
+}
+
 // Config returns the current configuration.
 func (c *Controller) Config() *config.Config {
 	c.mu.Lock()

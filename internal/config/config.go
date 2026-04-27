@@ -184,11 +184,33 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config %q: %w", path, err)
 	}
 
-	// If the file contains an [agents] section, we clear the default agents.
+	// If the file contains sections, clear the corresponding defaults so that
+	// deletions in the user's file are respected.
 	var raw map[string]interface{}
 	if _, err := toml.Decode(string(data), &raw); err == nil {
-		if _, hasAgents := raw["agents"]; hasAgents {
+		if _, ok := raw["agents"]; ok {
 			cfg.Agents = make(map[string]AgentConfig)
+		}
+		if _, ok := raw["providers"]; ok {
+			cfg.Providers = make(map[string]ProviderConfig)
+		}
+		if _, ok := raw["models"]; ok {
+			cfg.Models = make(map[string]ModelConfig)
+		}
+		if _, ok := raw["templates"]; ok {
+			cfg.Templates = make(map[string]TemplateConfig)
+		}
+		if _, ok := raw["mcp_servers"]; ok {
+			cfg.MCPServers = make(map[string]MCPServerConfig)
+		}
+		if _, ok := raw["tool_policy"]; ok {
+			cfg.ToolPolicy = ToolPolicy{}
+		}
+		if _, ok := raw["tts"]; ok {
+			cfg.TTS = TTSConfig{}
+		}
+		if _, ok := raw["disable_tools"]; ok {
+			cfg.DisableTools = false
 		}
 	}
 

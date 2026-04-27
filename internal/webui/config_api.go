@@ -1,9 +1,14 @@
 package webui
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 
+	"github.com/BurntSushi/toml"
 	"github.com/peterwwillis/zop/internal/config"
 )
 
@@ -129,34 +134,76 @@ func (s *Server) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Decode JSON preserving number types so integers are not forced to float64.
+	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
 	var raw map[string]interface{}
-	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+	if err := dec.Decode(&raw); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 
-	// Convert flat map to RawConfig structure
-	rawConfig := make(config.RawConfig)
-	for section, entries := range raw {
-		entriesMap, ok := entries.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		sectionMap := make(map[string]map[string]interface{})
-		for name, fields := range entriesMap {
-			fieldsMap, ok := fields.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			sectionMap[name] = fieldsMap
-		}
-		rawConfig[section] = sectionMap
-	}
+	// Convert json.Number values to the appropriate Go numeric types.
+	raw = convertNumbers(raw).(map[string]interface{})
 
 	configPath := uc.ctrl.ConfigPath()
-	if err := config.WriteRaw(configPath, rawConfig); err != nil {
+	if err := writeConfigMap(configPath, raw); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+
+	// Invalidate the cached controller so the next request creates a fresh one
+	// with the updated configuration.
+	cookie, _ := r.Cookie(cookieName)
+	if cookie != nil {
+		s.ctrlMu.Lock()
+		delete(s.controllers, cookie.Value)
+		s.ctrlMu.Unlock()
+	}
+
 	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+// convertNumbers recursively walks a value decoded with json.Decoder.UseNumber
+// and converts json.Number to int64 when possible, otherwise float64.
+func convertNumbers(v interface{}) interface{} {
+	switch x := v.(type) {
+	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			return i
+		}
+		if f, err := x.Float64(); err == nil {
+			return f
+		}
+		return x.String()
+	case map[string]interface{}:
+		for k, v := range x {
+			x[k] = convertNumbers(v)
+		}
+		return x
+	case []interface{}:
+		for i, v := range x {
+			x[i] = convertNumbers(v)
+		}
+		return x
+	default:
+		return x
+	}
+}
+
+// writeConfigMap writes a generic map as TOML to the given path.
+func writeConfigMap(path string, raw map[string]interface{}) error {
+	if path == "" {
+		path = config.DefaultConfigPath()
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return fmt.Errorf("creating config dir: %w", err)
+	}
+
+	var buf bytes.Buffer
+	enc := toml.NewEncoder(&buf)
+	if err := enc.Encode(raw); err != nil {
+		return fmt.Errorf("encoding config: %w", err)
+	}
+	return os.WriteFile(path, buf.Bytes(), 0600)
 }

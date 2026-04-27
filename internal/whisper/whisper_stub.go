@@ -27,3 +27,9 @@ func RecordAndTranscribeWithProgress(_ func(string)) (string, error) {
 func RecordAndTranscribeManualWithProgress(_ func(string)) (string, error) {
 	return "", ErrNotBuiltIn
 }
+
+// TranscribePCM transcribes pre-recorded PCM audio using Whisper.
+// This stub always returns ErrNotBuiltIn.
+func TranscribePCM(_ []float32) (string, error) {
+	return "", ErrNotBuiltIn
+}

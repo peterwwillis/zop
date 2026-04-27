@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	zopapp "github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/provider"
@@ -181,6 +182,113 @@ func (s *Server) handleAgentSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok", "agent": uc.ctrl.ActiveAgent()})
+}
+
+func (s *Server) handleProviderSwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var req struct {
+		Provider string `json:"provider"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if err := uc.ctrl.SetProviderByName(req.Provider); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"status": "ok", "provider": req.Provider})
+}
+
+func (s *Server) handleModelSwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var req struct {
+		Model string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if err := uc.ctrl.SetModel(req.Model); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"status": "ok", "model": req.Model})
+}
+
+func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	name := strings.TrimPrefix(r.URL.Path, "/api/providers/")
+	name = strings.TrimSuffix(name, "/models")
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "missing provider name")
+		return
+	}
+
+	// Check cache first
+	s.ctrlMu.Lock()
+	if s.modelCache == nil {
+		s.modelCache = make(map[string]modelCacheEntry)
+	}
+	entry, ok := s.modelCache[name]
+	s.ctrlMu.Unlock()
+	if ok && time.Since(entry.time) < 5*time.Minute {
+		writeJSON(w, map[string]interface{}{"models": entry.models})
+		return
+	}
+
+	cfg := uc.ctrl.Config()
+	prov, err := provider.NewProvider(name, cfg)
+	if err != nil {
+		writeJSON(w, map[string]interface{}{
+			"models": []provider.ModelInfo{},
+			"error":  err.Error(),
+		})
+		return
+	}
+
+	models, err := prov.ListModels(r.Context())
+	if err != nil {
+		writeJSON(w, map[string]interface{}{
+			"models": []provider.ModelInfo{},
+			"error":  err.Error(),
+		})
+		return
+	}
+
+	// Update cache
+	s.ctrlMu.Lock()
+	s.modelCache[name] = modelCacheEntry{models: models, time: time.Now()}
+	s.ctrlMu.Unlock()
+
+	writeJSON(w, map[string]interface{}{"models": models})
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {

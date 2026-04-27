@@ -14,10 +14,17 @@ import (
 	"time"
 
 	zopapp "github.com/peterwwillis/zop/internal/app"
+	"github.com/peterwwillis/zop/internal/provider"
 )
 
 //go:embed static
 var staticFS embed.FS
+
+// modelCacheEntry holds cached model list for a provider.
+type modelCacheEntry struct {
+	models []provider.ModelInfo
+	time   time.Time
+}
 
 // Server is the web UI HTTP server.
 type Server struct {
@@ -27,6 +34,7 @@ type Server struct {
 	folderStore *FolderStore
 	controllers map[string]*userController
 	ctrlMu      sync.Mutex
+	modelCache  map[string]modelCacheEntry
 	handler     http.Handler
 }
 
@@ -49,6 +57,7 @@ func NewServer(addr string, controller *zopapp.Controller) (*Server, error) {
 		userStore:   userStore,
 		folderStore: folderStore,
 		controllers: make(map[string]*userController),
+		modelCache:  make(map[string]modelCacheEntry),
 	}
 	s.setupRoutes()
 	return s, nil
@@ -87,7 +96,11 @@ func (s *Server) setupRoutes() {
 	mux.HandleFunc("/api/chat/clear", s.handleChatClear)
 	mux.HandleFunc("/api/chat/send", s.handleChatSend)
 	mux.HandleFunc("/api/agent/switch", s.handleAgentSwitch)
+	mux.HandleFunc("/api/provider/switch", s.handleProviderSwitch)
+	mux.HandleFunc("/api/model/switch", s.handleModelSwitch)
 	mux.HandleFunc("/api/models", s.handleModels)
+	mux.HandleFunc("/api/providers/", s.handleProviderModels)
+	mux.HandleFunc("/api/transcribe", s.handleTranscribe)
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/sessions/{name}/switch", s.handleSessionSwitch)
 	mux.HandleFunc("/api/sessions/{name}/rename", s.handleSessionRename)
