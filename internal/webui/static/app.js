@@ -30,7 +30,6 @@
   const ttsBtn = document.getElementById('tts-btn');
   const ttsAutoBtn = document.getElementById('tts-auto-btn');
   const stopBtn = document.getElementById('stop-btn');
-  const settingsLoadModelsBtn = document.getElementById('settings-load-models-btn');
   const toolsToggleInSettings = document.getElementById('tools-toggle');
   const ttsStatus = document.getElementById('tts-status');
   const statusBar = document.getElementById('status-bar');
@@ -428,6 +427,19 @@
       const header = document.createElement('div');
       header.className = 'config-section-header';
       header.innerHTML = `<span>${escapeHtml(name)}</span>`;
+
+      if (containerId === 'providers-editor') {
+        const loadBtn = document.createElement('button');
+        loadBtn.className = 'config-load-btn';
+        loadBtn.textContent = 'Load models';
+        loadBtn.title = 'Discover models from this provider';
+        loadBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          loadModelsFromProvider(name, loadBtn);
+        });
+        header.appendChild(loadBtn);
+      }
+
       const delBtn = document.createElement('button');
       delBtn.className = 'config-delete-btn';
       delBtn.textContent = 'Delete';
@@ -680,34 +692,29 @@
     }
   }
 
-  // Load models from provider API on demand (from settings page)
-  if (settingsLoadModelsBtn) {
-    settingsLoadModelsBtn.addEventListener('click', async () => {
-      const providerName = providerSelect.value;
-      if (!providerName) {
-        setStatus('No provider selected', 'error');
-        return;
+  async function loadModelsFromProvider(providerName, btn) {
+    if (!providerName) return;
+    setStatus('Loading models from ' + providerName + '...', 'busy');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/providers/' + encodeURIComponent(providerName) + '/models', {
+        method: 'POST'
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Failed to load models');
       }
-      setStatus('Loading models from ' + providerName + '...', 'busy');
-      settingsLoadModelsBtn.disabled = true;
-      try {
-        const res = await fetch('/api/providers/' + encodeURIComponent(providerName) + '/models', {
-          method: 'POST'
-        });
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          throw new Error(data.error || 'Failed to load models');
-        }
-        const data = await res.json();
-        setStatus('Loaded ' + (data.discovered || 0) + ' models from ' + providerName, 'idle');
+      const data = await res.json();
+      setStatus('Loaded ' + (data.discovered || 0) + ' models from ' + providerName, 'idle');
+      if (providerSelect.value === providerName) {
         loadModelsForProvider(providerName, modelSelect.value);
-      } catch (e) {
-        console.error('loadModels', e);
-        setStatus('Error loading models: ' + e.message, 'error');
-      } finally {
-        settingsLoadModelsBtn.disabled = false;
       }
-    });
+    } catch (e) {
+      console.error('loadModelsFromProvider', e);
+      setStatus('Error loading models: ' + e.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   function populateSelect(select, items, selected) {

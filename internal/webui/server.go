@@ -169,6 +169,12 @@ func (rr *responseRecorder) Write(p []byte) (int, error) {
 	return rr.ResponseWriter.Write(p)
 }
 
+func (rr *responseRecorder) Flush() {
+	if f, ok := rr.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 // loggingMiddleware logs HTTP requests with method, path, status code, and duration.
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

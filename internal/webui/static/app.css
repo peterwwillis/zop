@@ -464,6 +464,17 @@ html, body { height: 100%; font-family: system-ui, -apple-system, sans-serif; ba
   cursor: pointer;
   font-size: 0.8rem;
 }
+.config-load-btn {
+  background: transparent;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+  font-size: 0.8rem;
+  margin-right: 4px;
+}
+.config-load-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* Status bar */
 #status-bar {

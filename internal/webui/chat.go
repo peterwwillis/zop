@@ -98,7 +98,7 @@ func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := uc.ctrl.ClearSession(); err != nil {
+	if err := uc.ctrl.ResetSession(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

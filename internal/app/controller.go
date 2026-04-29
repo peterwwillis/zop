@@ -366,11 +366,45 @@ func (c *Controller) SwitchSession(name string) error {
 	if c.sessionMgr == nil {
 		return fmt.Errorf("session manager not available")
 	}
-	if err := c.sessionMgr.Delete(c.sessionNameLocked()); err != nil {
-		// Ignore errors from deleting current session if it doesn't exist
-	}
 	c.sessionBase = name
 	return c.loadHistoryLocked()
+}
+
+// ResetSession resets the controller to a fresh default session without
+// deleting any existing session files. Used for "New chat".
+func (c *Controller) ResetSession() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.sessionBase = defaultSessionName
+	return c.resetMessagesLocked()
+}
+
+// RenameSession renames a session file from old to new.
+func (c *Controller) RenameSession(old, new string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.sessionMgr == nil {
+		return fmt.Errorf("session manager not available")
+	}
+	msgs, err := c.sessionMgr.Get(old)
+	if err != nil {
+		return err
+	}
+	if err := c.sessionMgr.Save(new, msgs); err != nil {
+		return err
+	}
+	if err := c.sessionMgr.Delete(old); err != nil {
+		// Ignore "does not exist" since the session may only be in memory.
+		if !strings.Contains(err.Error(), "does not exist") {
+			return err
+		}
+	}
+	if c.sessionNameLocked() == old {
+		c.sessionBase = new
+	}
+	return nil
 }
 
 // DeleteSession deletes a specific session by name.
@@ -646,7 +680,11 @@ func (c *Controller) sessionNameLocked() string {
 	if c.agentName == "" {
 		return base
 	}
-	candidate := fmt.Sprintf("%s-%s", base, c.agentName)
+	suffix := "-" + c.agentName
+	if strings.HasSuffix(base, suffix) {
+		return base
+	}
+	candidate := base + suffix
 	if chat.ValidateName(candidate) != nil {
 		return base
 	}

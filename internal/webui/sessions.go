@@ -296,24 +296,10 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "names required")
 		return
 	}
-	// Switch to old, get messages, save to new, delete old
-	if err := uc.ctrl.SwitchSession(oldName); err != nil {
+	if err := uc.ctrl.RenameSession(oldName, req.NewName); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// Save to new via controller by switching
-	if err := uc.ctrl.SwitchSession(req.NewName); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	// Need to manually save messages to new session since SwitchSession clears
-	// For simplicity, we rely on the session manager directly
-	uc2, _ := s.getUserController(r)
-	if uc2 != nil && uc2.ctrl != nil {
-		// This is a workaround - we'd need better session manipulation
-		_ = uc2.ctrl.ClearSession()
-	}
-	_ = uc.ctrl.DeleteSession(oldName)
 	folder := s.folderStore.GetFolder(oldName)
 	if folder != "" {
 		_ = s.folderStore.SetFolder(oldName, "")
