@@ -38,7 +38,7 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 		return uc, nil
 	}
 
-	ctrl, err := zopapp.NewController(s.configPath, sess.Username, "")
+	ctrl, err := zopapp.NewController(s.configPath, sess.Username, "", zopapp.WithTTS(false))
 	if err != nil {
 		return nil, fmt.Errorf("creating controller: %w", err)
 	}
@@ -343,6 +343,41 @@ func (s *Server) handleProviderModelsDiscover(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	// Add discovered models to config's models section.
+	// Remove previously auto-loaded models for this provider first,
+	// so models removed from the provider are cleaned up.
+	if cfg.Models == nil {
+		cfg.Models = make(map[string]config.ModelConfig)
+	}
+	for mName, mCfg := range cfg.Models {
+		if mCfg.AutoLoaded && mCfg.Provider == name {
+			delete(cfg.Models, mName)
+		}
+	}
+	for _, m := range models {
+		modelName := m.ID
+		if modelName == "" {
+			modelName = m.Name
+		}
+		if modelName == "" {
+			continue
+		}
+		// Only add if not already present (manually configured models take precedence)
+		if _, exists := cfg.Models[modelName]; !exists {
+			cfg.Models[modelName] = config.ModelConfig{
+				ModelID:       modelName,
+				MatchMode:     "glob",
+				MaxTokens:     4096,
+				Temperature:   1.0,
+				TopP:          1.0,
+				TopK:          0,
+				RepeatPenalty: 0,
+				AutoLoaded:    true,
+				Provider:      name,
+			}
+		}
+	}
+
 	// Update cache
 	s.ctrlMu.Lock()
 	if s.modelCache == nil {
@@ -352,7 +387,7 @@ func (s *Server) handleProviderModelsDiscover(w http.ResponseWriter, r *http.Req
 	s.ctrlMu.Unlock()
 
 	writeJSON(w, map[string]interface{}{
-		"models":   models,
+		"models":     models,
 		"discovered": len(models),
 	})
 }

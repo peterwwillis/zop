@@ -298,13 +298,9 @@
       const enabled = !!currentSettings.tools_enabled;
       toolsDropdownToggle.checked = enabled;
       if (toolsToggleInSettings) toolsToggleInSettings.checked = enabled;
-      if (ttsStatus && currentSettings.tts) {
-        const tts = currentSettings.tts;
-        if (currentSettings.tts_available) {
-          ttsStatus.textContent = `Provider: ${tts.provider || 'default'}, Speed: ${tts.speed || 1}x`;
-        } else {
-          ttsStatus.textContent = 'TTS not available';
-        }
+      if (ttsStatus) {
+        const browserTTS = !!window.speechSynthesis;
+        ttsStatus.textContent = browserTTS ? 'Browser TTS available' : 'Browser TTS not available';
       }
       // Show TTS buttons based on browser support, not backend availability
       const browserTTS = !!window.speechSynthesis;
@@ -393,7 +389,8 @@
     renderMapEditor('models-editor', fullConfig.models || {}, {
       model_id: '', match_mode: 'glob', max_tokens: 4096, temperature: 1.0,
       top_p: 1.0, top_k: 0, repeat_penalty: 0, system_prompt: '',
-      system_prompt_file: '', system_prompt_template: ''
+      system_prompt_file: '', system_prompt_template: '',
+      auto_loaded: false, provider: ''
     });
     renderMapEditor('templates-editor', fullConfig.templates || {}, {
       system_prompt: '', system_prompt_file: '', prompt: '', prompt_file: '', aliases: []
@@ -813,6 +810,18 @@
       .replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>')
       .replace(/`([^`]+)`/g, '<code>$1</code>')
       .replace(/\n/g, '<br>');
+  }
+
+  let ttsVoices = [];
+  function loadTTSVoices() {
+    if (!window.speechSynthesis) return;
+    ttsVoices = window.speechSynthesis.getVoices() || [];
+  }
+  if (window.speechSynthesis) {
+    loadTTSVoices();
+    if (window.speechSynthesis.onvoiceschanged !== undefined) {
+      window.speechSynthesis.onvoiceschanged = loadTTSVoices;
+    }
   }
 
   function speak(text) {

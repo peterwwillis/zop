@@ -69,6 +69,11 @@ type ModelConfig struct {
 	SystemPrompt         string `toml:"system_prompt"`
 	SystemPromptFile     string `toml:"system_prompt_file"`
 	SystemPromptTemplate string `toml:"system_prompt_template"`
+	// AutoLoaded indicates this model was discovered and added automatically
+	// from a provider's model list.
+	AutoLoaded bool `toml:"auto_loaded"`
+	// Provider is the name of the provider this model was auto-loaded from.
+	Provider string `toml:"provider"`
 }
 
 // TemplateConfig defines a reusable prompt template.

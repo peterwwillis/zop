@@ -38,10 +38,21 @@ type Controller struct {
 	speaker        tts.Speaker
 	toolRegistry   *tool.Registry
 	toolsEnabled   bool
+	ttsEnabled     bool
+}
+
+// ControllerOption configures a Controller during creation.
+type ControllerOption func(*Controller)
+
+// WithTTS controls whether the controller initializes text-to-speech.
+func WithTTS(enabled bool) ControllerOption {
+	return func(c *Controller) {
+		c.ttsEnabled = enabled
+	}
 }
 
 // NewController loads configuration and prepares a provider instance.
-func NewController(configPath, sessionName, agentName string) (*Controller, error) {
+func NewController(configPath, sessionName, agentName string, opts ...ControllerOption) (*Controller, error) {
 	if configPath == "" {
 		configPath = config.DefaultConfigPath()
 	}
@@ -75,19 +86,26 @@ func NewController(configPath, sessionName, agentName string) (*Controller, erro
 		agentName = defaultAgentName(cfg)
 	}
 
-	speaker, err := tts.NewSpeaker(cfg.TTS)
-	if err != nil {
-		// TTS is optional; log the error and continue without voice output.
-		fmt.Fprintf(os.Stderr, "[zop] TTS initialization failed: %v\n", err)
-	}
-
 	ctrl := &Controller{
 		cfg:          cfg,
 		configPath:   configPath,
 		agentName:    agentName,
 		sessionBase:  sessionName,
-		speaker:      speaker,
 		toolRegistry: tool.NewRegistry(),
+	}
+
+	// Apply options before initialization so TTS can be disabled.
+	for _, opt := range opts {
+		opt(ctrl)
+	}
+
+	if ctrl.ttsEnabled {
+		speaker, err := tts.NewSpeaker(cfg.TTS)
+		if err != nil {
+			// TTS is optional; log the error and continue without voice output.
+			fmt.Fprintf(os.Stderr, "[zop] TTS initialization failed: %v\n", err)
+		}
+		ctrl.speaker = speaker
 	}
 
 	// Register built-in tools

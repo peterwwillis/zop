@@ -64,6 +64,8 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 			"system_prompt":          m.SystemPrompt,
 			"system_prompt_file":     m.SystemPromptFile,
 			"system_prompt_template": m.SystemPromptTemplate,
+			"auto_loaded":            m.AutoLoaded,
+			"provider":               m.Provider,
 		}
 	}
 

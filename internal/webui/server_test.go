@@ -427,7 +427,6 @@ func TestHandleSettings(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	require.Contains(t, resp, "tools_enabled")
 	require.Contains(t, resp, "agent")
-	require.Contains(t, resp, "tts")
 }
 
 func TestHandleToolsToggle(t *testing.T) {
