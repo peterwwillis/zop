@@ -5,49 +5,50 @@
 #   docker run --rm --device /dev/snd --group-add audio zop-test
 
 # ==============================================================
-# Stage 1: whisper.cpp builder
+# Stage 1: Build whisper.cpp from source
 # ==============================================================
 FROM debian:bookworm-slim AS whisper-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git cmake build-essential \
-    && rm -rf /var/lib/apt/lists/*
+    git cmake build-essential ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && update-ca-certificates
 
-ARG WHISPER_CPP_VERSION=v1.8.3
-ARG WHISPER_CPP_DIR=/whisper.cpp
+COPY internal/whisper/whisper.cpp /build/internal/whisper/whisper.cpp
 
-RUN git clone --depth 1 --branch ${WHISPER_CPP_VERSION} \
-    https://github.com/ggerganov/whisper.cpp ${WHISPER_CPP_DIR}
-
-RUN cmake \
-    -S ${WHISPER_CPP_DIR} \
-    -B ${WHISPER_CPP_DIR}/build \
+RUN rm -rf /build/internal/whisper/whisper.cpp/build && \
+    cmake \
+    -S /build/internal/whisper/whisper.cpp \
+    -B /build/internal/whisper/whisper.cpp/build \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF \
     -DWHISPER_BUILD_TESTS=OFF \
     -DWHISPER_BUILD_EXAMPLES=OFF \
     -DWHISPER_BUILD_SERVER=OFF
 
-RUN cmake --build ${WHISPER_CPP_DIR}/build --target whisper
+RUN cmake --build /build/internal/whisper/whisper.cpp/build --target whisper
 
 # ==============================================================
-# Stage 2: sherpa-onnx builder
+# Stage 2: Build sherpa-onnx from source
 # ==============================================================
 FROM debian:bookworm-slim AS sherpa-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git cmake build-essential \
-    && rm -rf /var/lib/apt/lists/*
+    git cmake build-essential ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && update-ca-certificates
 
-ARG SHERPA_ONNX_VERSION=v1.10.43
-ARG SHERPA_ONNX_DIR=/sherpa-onnx
+COPY internal/tts/_lib/sherpa-onnx /build/sherpa-onnx
 
-RUN git clone --depth 1 --branch ${SHERPA_ONNX_VERSION} \
-    https://github.com/k2-fsa/sherpa-onnx ${SHERPA_ONNX_DIR}
-
-RUN cmake \
-    -S ${SHERPA_ONNX_DIR} \
-    -B ${SHERPA_ONNX_DIR}/build \
+RUN rm -rf /build/sherpa-onnx/build && \
+    mkdir -p /build/sherpa-onnx/sherpa-onnx && \
+    ln -s /build/sherpa-onnx/csrc /build/sherpa-onnx/sherpa-onnx/csrc && \
+    ln -s /build/sherpa-onnx/python /build/sherpa-onnx/sherpa-onnx/python && \
+    ln -s /build/sherpa-onnx/scripts /build/sherpa-onnx/sherpa-onnx/scripts && \
+    ln -s /build/sherpa-onnx/cmake /build/sherpa-onnx/sherpa-onnx/cmake && \
+    cmake \
+    -S /build/sherpa-onnx \
+    -B /build/sherpa-onnx/build \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF \
     -DSHERPA_ONNX_ENABLE_PYTHON=OFF \
@@ -60,16 +61,12 @@ RUN cmake \
     -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF \
     -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF \
     -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF \
-    -DSHERPA_ONNX_BUILD_C_API_EXAMPLES=OFF
+    -DCMAKE_CXX_FLAGS="-I/build/sherpa-onnx/build/_deps/onnxruntime-src/include"
 
-RUN cmake --build ${SHERPA_ONNX_DIR}/build --target sherpa-onnx-c-api
-
-RUN mkdir -p ${SHERPA_ONNX_DIR}/include ${SHERPA_ONNX_DIR}/build/lib && \
-    cp ${SHERPA_ONNX_DIR}/sherpa-onnx/c-api/c-api.h ${SHERPA_ONNX_DIR}/include/ && \
-    find ${SHERPA_ONNX_DIR}/build -name "*.a" -exec cp {} ${SHERPA_ONNX_DIR}/build/lib/ \;
+RUN cmake --build /build/sherpa-onnx/build --target sherpa-onnx-c-api
 
 # ==============================================================
-# Stage 3: Go builder (downloads modules, builds binary)
+# Stage 3: Go builder (compiles the zop binary)
 # ==============================================================
 FROM golang:bookworm AS go-builder
 
@@ -79,29 +76,26 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /build
 
-# Copy Go module files first for layer caching
 COPY go.mod go.sum ./
+COPY .fyne-fork .fyne-fork
 RUN go mod download
 
-# Copy C libraries from previous stages
-ARG WHISPER_CPP_DIR=/whisper.cpp
-ARG SHERPA_ONNX_DIR=/sherpa-onnx
+COPY internal/whisper/whisper.cpp /build/internal/whisper/whisper.cpp
+COPY internal/tts/_lib /build/internal/tts/_lib
 
-COPY --from=whisper-builder ${WHISPER_CPP_DIR} ${WHISPER_CPP_DIR}
-COPY --from=sherpa-builder ${SHERPA_ONNX_DIR} ${SHERPA_ONNX_DIR}
+COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/build/src/libwhisper.a /build/internal/whisper/whisper.cpp/build/src/
+COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/include /build/internal/whisper/whisper.cpp/include
 
-# Set environment for CGO to find the libraries
+COPY --from=sherpa-builder /build/sherpa-onnx/build/lib/*.a /build/internal/tts/_lib/build/lib/
+COPY --from=sherpa-builder /build/sherpa-onnx/sherpa-onnx/c-api/c-api.h /build/internal/tts/_lib/include/
+
 ENV CGO_ENABLED=1
 ENV BUILD_TAGS="whisper tts"
-ENV WHISPER_CPP_DIR=${WHISPER_CPP_DIR}
-ENV SHERPA_ONNX_DIR=${SHERPA_ONNX_DIR}
-ENV CGO_CFLAGS="-I${WHISPER_CPP_DIR}/include -I${SHERPA_ONNX_DIR}/include"
-ENV CGO_LDFLAGS="-L${WHISPER_CPP_DIR}/build/src -L${SHERPA_ONNX_DIR}/build/lib"
+ENV CGO_CFLAGS="-I/build/internal/whisper/whisper.cpp/include -I/build/internal/tts/_lib/include"
+ENV CGO_LDFLAGS="-L/build/internal/whisper/whisper.cpp/build/src -L/build/internal/tts/_lib/build/lib"
 
-# Copy source code
 COPY . .
 
-# Build the zop binary
 RUN go build \
     -tags "${BUILD_TAGS}" \
     -ldflags="-s -w" \
@@ -119,45 +113,36 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /test
 
-# Copy Go module files
 COPY go.mod go.sum ./
+COPY .fyne-fork .fyne-fork
 RUN go mod download
 
-# Copy C libraries and headers
-ARG WHISPER_CPP_DIR=/whisper.cpp
-ARG SHERPA_ONNX_DIR=/sherpa-onnx
+COPY internal/whisper/whisper.cpp /test/internal/whisper/whisper.cpp
+COPY internal/tts/_lib /test/internal/tts/_lib
 
-COPY --from=whisper-builder ${WHISPER_CPP_DIR}/build/src/libwhisper.a ${WHISPER_CPP_DIR}/build/src/
-COPY --from=whisper-builder ${WHISPER_CPP_DIR}/include ${WHISPER_CPP_DIR}/include
-COPY --from=sherpa-builder ${SHERPA_ONNX_DIR}/build/lib/*.a ${SHERPA_ONNX_DIR}/build/lib/
-COPY --from=sherpa-builder ${SHERPA_ONNX_DIR}/include ${SHERPA_ONNX_DIR}/include
+COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/build/src/libwhisper.a /test/internal/whisper/whisper.cpp/build/src/
+COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/include /test/internal/whisper/whisper.cpp/include
+COPY --from=sherpa-builder /build/sherpa-onnx/build/lib/*.a /test/internal/tts/_lib/build/lib/
+COPY --from=sherpa-builder /build/sherpa-onnx/sherpa-onnx/c-api/c-api.h /test/internal/tts/_lib/include/
 
-# Set environment for CGO to find the libraries
 ENV CGO_ENABLED=1
 ENV BUILD_TAGS="whisper tts"
-ENV WHISPER_CPP_DIR=${WHISPER_CPP_DIR}
-ENV SHERPA_ONNX_DIR=${SHERPA_ONNX_DIR}
-ENV CGO_CFLAGS="-I${WHISPER_CPP_DIR}/include -I${SHERPA_ONNX_DIR}/include"
-ENV CGO_LDFLAGS="-L${WHISPER_CPP_DIR}/build/src -L${SHERPA_ONNX_DIR}/build/lib"
+ENV CGO_CFLAGS="-I/test/internal/whisper/whisper.cpp/include -I/test/internal/tts/_lib/include"
+ENV CGO_LDFLAGS="-L/test/internal/whisper/whisper.cpp/build/src -L/test/internal/tts/_lib/build/lib"
 
-# Copy built binary
 COPY --from=go-builder /build/zop /usr/local/bin/zop
 
-# Copy source + test scripts
 COPY . .
 COPY playwright-tests /playwright-tests
 
-# Install Playwright test runner (connects to remote browser server)
 RUN cd /playwright-tests && npm init -y >/dev/null 2>&1 && npm install @playwright/test@1.58.2 >/dev/null 2>&1
 
-# Copy test orchestration scripts
 RUN mkdir -p /playwright
 COPY playwright-tests/run.sh /playwright/run.sh
 RUN chmod +x /playwright/run.sh
 COPY scripts/test-all.sh /test/test-all.sh
 RUN chmod +x /test/test-all.sh
 
-# Default: run unit tests
 CMD ["go", "test", "-tags", "whisper tts", "./..."]
 
 # ==============================================================
