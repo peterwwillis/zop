@@ -114,7 +114,7 @@ RUN go build \
 FROM golang:bookworm AS test
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libasound2-dev ffmpeg pkg-config curl \
+    libasound2-dev ffmpeg pkg-config curl nodejs npm \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /test
@@ -146,6 +146,9 @@ COPY --from=go-builder /build/zop /usr/local/bin/zop
 # Copy source + test scripts
 COPY . .
 COPY playwright-tests /playwright-tests
+
+# Install Playwright test runner (connects to remote browser server)
+RUN cd /playwright-tests && npm init -y >/dev/null 2>&1 && npm install @playwright/test@1.58.2 >/dev/null 2>&1
 
 # Copy test orchestration scripts
 RUN mkdir -p /playwright

@@ -5,7 +5,7 @@ This document defines how all features of `zop` are tested. Every feature listed
 ## Philosophy
 
 1. **All features must have tests.** No exceptions.
-2. **Tests run exclusively in Docker.** The host filesystem is never touched by tests.
+2. **All tests run in Docker.** The test scripts build a Docker image and execute tests inside containers.
 3. **Fast unit tests first, then integration, then E2E.** Simpler bugs are caught quicker.
 4. **Mock backends for speed, real LLM backends for validation.**
 5. **Deterministic tests.** No flakiness.
@@ -15,22 +15,59 @@ This document defines how all features of `zop` are tested. Every feature listed
 
 ## Test Architecture
 
-### Single Multi-Stage Dockerfile
+### Docker-Based Test Execution
 
-The project uses **one** multi-stage `Dockerfile` that:
+The project uses a **multi-stage `Dockerfile`** that compiles C++ libraries (`whisper.cpp`, `sherpa-onnx`). Test scripts build the image and run containers with the project source code mounted as a volume.
 
-1. **Compiles C++ libraries** (`whisper.cpp`, `sherpa-onnx`) in early stages
-2. **Builds the `zop` binary** in a build stage (copies compiled libraries)
-3. **Runs all tests** in a test stage (copies compiled libraries + binary + source)
+```
+┌─────────────────────────────────────────┐
+│  Docker Host                            │
+│  - test scripts (bash)                  │
+│  - source code mounted into containers  │
+└─────────────────────────────────────────┘
+            │ docker run -v $(pwd):/test
+            ▼
+┌─────────────────────────────────────────┐
+│  zop Test Container                     │
+│  - whisper.cpp + sherpa-onnx libs       │
+│  - Go toolchain                         │
+│  - Node.js + @playwright/test           │
+│  - source code mounted at /test         │
+│  - runs go test / npx playwright test   │
+└─────────────────────────────────────────┘
+```
 
 This means:
 - Libraries are compiled **once** per image build, not per test run
-- The same compiled artifacts are reused for build and test stages
+- Tests execute against the **mounted source code** inside the container
 - CI/CD can cache the library-compilation layers
+- The host filesystem is never modified by tests (temp dirs are inside the container)
+
+### Configuration
+
+All test configuration lives in `.env` (committed defaults) and `.env.local` (your overrides, gitignored):
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `ZOP_DOCKER_CONTEXT` | Docker context for all commands | `default` |
+| `ZOP_DOCKER_NETWORK` | Docker network for test services | `ai-agent-lab` |
+| `ZOP_WEB_PORT` | Host port for zop web UI during E2E | `18580` |
+| `ZOP_TEST_LLM_URL` | LLM endpoint for integration tests | `http://localhost:11400/v1` |
+| `ZOP_TEST_MODEL` | Default model for integration tests | `unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL` |
+| `PLAYWRIGHT_WS_URI` | Playwright browser server WebSocket | `http://localhost:3000/ws` |
+
+Copy `.env` to `.env.local` and customize:
+
+```bash
+cp .env .env.local
+# edit .env.local
+```
+
+Scripts automatically source `.env` and `.env.local` if present.
 
 ### Audio Hardware in Docker
 
-For voice I/O tests, the test container is started with:
+For voice I/O tests, the test container can be started with:
 
 ```bash
 docker run --device /dev/snd --group-add audio ...
@@ -52,21 +89,21 @@ Tests are organized into **three passes**, run sequentially:
 | Pass | Name | Duration | What Runs |
 |------|------|----------|-----------|
 | 1 | **Unit Tests** | ~30–60 sec | All Go `*_test.go` with mock providers. No network. No Docker services. |
-| 2 | **Integration Tests** | ~2–5 min | Tests against real LLM backend (if `ZOP_TEST_LLM_URL` is set). |
+| 2 | **Integration Tests** | ~2–5 min | Tests against real LLM backend (if `ZOP_TEST_LLM_URL` is reachable). |
 | 3 | **E2E Tests** | ~1–2 min | Playwright browser tests against running Web UI. |
 
 Run all three passes with:
 
 ```bash
-make test-docker
+make test
 ```
 
 Run individual passes with:
 
 ```bash
-make test-docker-unit        # Pass 1 only
-make test-docker-integration # Pass 2 only
-make test-docker-e2e         # Pass 3 only
+bash scripts/test-unit.sh        # Pass 1 only
+bash scripts/test-integration.sh # Pass 2 only
+bash scripts/test-e2e.sh         # Pass 3 only
 ```
 
 ---
@@ -104,11 +141,7 @@ The mock server is defined in `internal/provider/mock_test.go` and used by provi
 ### Running Unit Tests
 
 ```bash
-# On host (not recommended — may touch host filesystem)
-go test ./...
-
-# In Docker (recommended)
-make test-docker-unit
+bash scripts/test-unit.sh
 ```
 
 ---
@@ -119,13 +152,7 @@ Integration tests validate that `zop` works with **real** AI providers. They req
 
 ### Test LLM Endpoint
 
-```
-URL:     http://localhost:11400/v1
-Models:  unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL
-         library_qwen2.5_1.5b
-```
-
-The test suite checks for the `ZOP_TEST_LLM_URL` environment variable. If it is **not set**, Pass 2 prints a skip message and exits cleanly.
+The test suite checks for the `ZOP_TEST_LLM_URL` environment variable. If the endpoint is **not reachable**, Pass 2 prints a skip message and exits cleanly.
 
 ### Integration Test Scenarios
 
@@ -139,11 +166,11 @@ The test suite checks for the `ZOP_TEST_LLM_URL` environment variable. If it is 
 ### Running Integration Tests
 
 ```bash
-# Set the endpoint URL
+# Ensure ZOP_TEST_LLM_URL is set in .env.local or exported
 export ZOP_TEST_LLM_URL="http://localhost:11400/v1"
 export ZOP_TEST_MODEL="unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL"
 
-make test-docker-integration
+bash scripts/test-integration.sh
 ```
 
 ---
@@ -156,36 +183,27 @@ End-to-end tests verify the **web UI** through a real browser using Playwright.
 
 ```
 ┌─────────────────────────────────────────┐
-│  Playwright Container                   │
-│  mcr.microsoft.com/playwright:v1.58.2   │
-│  (user-managed, remote WebSocket)       │
+│  Playwright Browser Server (remote)     │
+│  (user-managed, exposed via WebSocket)  │
 └────────────┬────────────────────────────┘
              │ remote WebSocket connection
              ▼
 ┌─────────────────────────────────────────┐
 │  zop Test Container                     │
-│  - zop web UI server running            │
-│  - Playwright test runner connects      │
-│    via remote WS to browser             │
+│  - @playwright/test test runner         │
+│  - connects via WS to browser server    │
+│  - tests run inside container           │
+└─────────────────────────────────────────┘
+             │ HTTP
+             ▼
+┌─────────────────────────────────────────┐
+│  zop Web Server (Docker)                │
+│  - started by test-e2e.sh               │
+│  - exposed on host port (ZOP_WEB_PORT)  │
 └─────────────────────────────────────────┘
 ```
 
-### Playwright Container Setup
-
-The user provides a running Playwright container with an exposed WebSocket endpoint:
-
-```bash
-docker run -d --name zop-playwright \
-  -p 9222:9222 \
-  mcr.microsoft.com/playwright:v1.58.2-noble \
-  npx playwright launch-server chromium --port=9222 --ws-path=/ws
-```
-
-The test runner prompts for the WebSocket URI if it is not set:
-
-```bash
-export PLAYWRIGHT_WS_URI="ws://localhost:9222/ws"
-```
+The Playwright browser server is provided externally. The test container only needs the `@playwright/test` npm package (the test runner), not the browser binaries.
 
 ### Playwright Test Scenarios
 
@@ -205,29 +223,13 @@ export PLAYWRIGHT_WS_URI="ws://localhost:9222/ws"
 ### Running E2E Tests
 
 ```bash
-# Start Playwright container first
-docker run -d --name zop-playwright \
-  -p 9222:9222 \
-  mcr.microsoft.com/playwright:v1.58.2-noble \
-  npx playwright launch-server chromium --port=9222 --ws-path=/ws
+# Ensure PLAYWRIGHT_WS_URI points to your running browser server
+export PLAYWRIGHT_WS_URI="http://localhost:3000/ws"
 
-# Set the WebSocket URI
-export PLAYWRIGHT_WS_URI="ws://localhost:9222/ws"
-
-# Run E2E tests
-make test-docker-e2e
+bash scripts/test-e2e.sh
 ```
 
-If the Playwright container is not running, the test script prints:
-
-```
-ERROR: Playwright container not found.
-Please start it with:
-  docker run -d --name zop-playwright -p 9222:9222 \
-    mcr.microsoft.com/playwright:v1.58.2-noble \
-    npx playwright launch-server chromium --port=9222 --ws-path=/ws
-Then set PLAYWRIGHT_WS_URI=ws://localhost:9222/ws
-```
+If the Playwright browser server is not reachable, the test script exits with an error.
 
 ---
 
@@ -260,12 +262,10 @@ These tests run inside the Docker container against a temporary config directory
 
 | Target | Description |
 |--------|-------------|
-| `make test-docker` | Run all three test passes in Docker |
-| `make test-docker-unit` | Run Pass 1 (unit tests) |
-| `make test-docker-integration` | Run Pass 2 (integration tests) |
-| `make test-docker-e2e` | Run Pass 3 (Playwright E2E tests) |
+| `make test` | Run all three test passes via `scripts/test-all.sh` |
+| `make test-host` | Run Go tests directly on the host (requires whisper.cpp + sherpa-onnx built) |
+| `make test-cli` | Run CLI functional tests |
 | `make test-image-build` | Build the Docker test image |
-| `make test` | Run Go tests on host (legacy; uses `go test ./...`) |
 
 ---
 
@@ -312,19 +312,17 @@ jobs:
       - name: Build test image
         run: make test-image-build
       - name: Run unit tests
-        run: make test-docker-unit
+        run: bash scripts/test-unit.sh
       - name: Start test LLM (if available)
         run: docker run -d --name llm -p 11400:11400 my-llm-image
       - name: Run integration tests
-        run: make test-docker-integration
+        run: bash scripts/test-integration.sh
         env:
           ZOP_TEST_LLM_URL: http://host.docker.internal:11400/v1
-      - name: Start Playwright container
-        run: docker run -d --name playwright -p 9222:9222 mcr.microsoft.com/playwright:v1.58.2-noble npx playwright launch-server chromium --port=9222 --ws-path=/ws
       - name: Run E2E tests
-        run: make test-docker-e2e
+        run: bash scripts/test-e2e.sh
         env:
-          PLAYWRIGHT_WS_URI: ws://host.docker.internal:9222/ws
+          PLAYWRIGHT_WS_URI: http://host.docker.internal:3000/ws
 ```
 
 ### Caching
@@ -343,7 +341,7 @@ When adding a new feature:
 2. **Add mock tests** if the feature calls external APIs.
 3. **Add integration tests** if the feature interacts with real backends.
 4. **Add E2E tests** if the feature has a web UI component.
-5. **Run `make test-docker`** to verify everything passes.
+5. **Run `make test`** to verify everything passes.
 6. **Update this document** if the test architecture changes.
 
 ---
@@ -354,13 +352,13 @@ When adding a new feature:
 
 ```bash
 # Run tests with verbose output
-make test-docker-unit TEST_ARGS="-v"
+bash scripts/test-unit.sh  # add -v flag in script if needed
 
 # Run a specific test
-make test-docker-unit TEST_ARGS="-v -run TestProviderOpenAI"
+bash scripts/test-unit.sh  # add -run TestProviderOpenAI in script if needed
 
 # Enter the test container for debugging
-make test-docker-shell
+docker run -it --rm -v $(pwd):/test -w /test zop-test bash
 ```
 
 ### Common Failures
@@ -369,8 +367,8 @@ make test-docker-shell
 |---------|-------|-----|
 | `whisper.cpp not found` | Missing C++ library compilation | Ensure `BUILD_TAGS` includes `whisper` and `make whisper-fetch` ran |
 | `audio device not found` | No `/dev/snd` in container | Expected — tests skip automatically |
-| `Playwright WS connection refused` | Playwright container not running | Start container per instructions above |
-| `LLM connection refused` | Test LLM not running | Start LLM at `http://localhost:11400/v1` or skip Pass 2 |
+| `Playwright WS connection refused` | Playwright browser server not running | Verify `PLAYWRIGHT_WS_URI` is correct |
+| `LLM connection refused` | Test LLM not running | Start LLM or set `ZOP_TEST_LLM_URL` correctly |
 
 ---
 
@@ -384,4 +382,4 @@ Tests never:
 
 ---
 
-*Last updated: 2026-05-04*
+*Last updated: 2026-05-11*

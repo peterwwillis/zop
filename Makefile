@@ -138,7 +138,7 @@ test-cli:
 
 ## test-image-build: Build the Docker test image
 test-image-build:
-	docker --context $(DOCKER_CONTEXT) build --target test -t zop-test .
+	bash -c 'source .env 2>/dev/null; docker --context $${ZOP_DOCKER_CONTEXT:-default} build --target test -t zop-test .'
 
 # ==============================================================
 # Whisper.cpp support

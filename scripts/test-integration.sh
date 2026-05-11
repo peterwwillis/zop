@@ -1,28 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# test-integration.sh — Run integration tests against a real LLM
+# test-integration.sh — Run integration tests against a real LLM in Docker
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-IMAGE="zop-test"
+
+# Load .env if present
+if [ -f "${PROJECT_DIR}/.env" ]; then
+  set -a
+  source "${PROJECT_DIR}/.env"
+  set +a
+fi
+# Allow .env.local overrides
+if [ -f "${PROJECT_DIR}/.env.local" ]; then
+  set -a
+  source "${PROJECT_DIR}/.env.local"
+  set +a
+fi
+
+IMAGE="${ZOP_TEST_IMAGE:-zop-test}"
 NETWORK="${ZOP_DOCKER_NETWORK:-ai-agent-lab}"
-CONTEXT="${ZOP_DOCKER_CONTEXT:-colima-ai-agent-1}"
+CONTEXT="${ZOP_DOCKER_CONTEXT:-default}"
+LLM_URL="${ZOP_TEST_LLM_URL:-}"
+TEST_MODEL="${ZOP_TEST_MODEL:-unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL}"
+
+if [ -z "${LLM_URL}" ]; then
+  LLM_URL="http://localhost:11400/v1"
+fi
 
 DOCKER="docker"
 [ "${CONTEXT}" != "default" ] && DOCKER="docker --context ${CONTEXT}"
-
-IN_DOCKER=false
-[ -f /.dockerenv ] || grep -q docker /proc/1/cgroup 2>/dev/null && IN_DOCKER=true
-
-LLM_URL="${ZOP_TEST_LLM_URL:-}"
-if [ -z "${LLM_URL}" ]; then
-  if $IN_DOCKER; then
-    LLM_URL="http://host.docker.internal:11400/v1"
-  else
-    LLM_URL="http://localhost:11400/v1"
-  fi
-fi
-TEST_MODEL="${ZOP_TEST_MODEL:-unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL}"
 
 echo "=== Integration Tests ==="
 
@@ -41,7 +48,7 @@ echo "Model: ${TEST_MODEL}"
 # Build Docker image (provides whisper/sherpa libs for CGO)
 $DOCKER build --target test -t "${IMAGE}" "${PROJECT_DIR}"
 
-# Run on host, with Docker networking to reach LLM
+# Run integration tests in Docker
 $DOCKER run --rm \
   --network "${NETWORK}" \
   --add-host=host.docker.internal:host-gateway \

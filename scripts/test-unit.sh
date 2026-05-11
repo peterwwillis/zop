@@ -1,21 +1,33 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# test-unit.sh — Run unit tests on the host (builds Docker image for whisper/tts libs)
+# test-unit.sh — Run unit tests in Docker
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-IMAGE="zop-test"
-CONTEXT="${ZOP_DOCKER_CONTEXT:-colima-ai-agent-1}"
+
+# Load .env if present
+if [ -f "${PROJECT_DIR}/.env" ]; then
+  set -a
+  source "${PROJECT_DIR}/.env"
+  set +a
+fi
+# Allow .env.local overrides
+if [ -f "${PROJECT_DIR}/.env.local" ]; then
+  set -a
+  source "${PROJECT_DIR}/.env.local"
+  set +a
+fi
+
+IMAGE="${ZOP_TEST_IMAGE:-zop-test}"
+CONTEXT="${ZOP_DOCKER_CONTEXT:-default}"
 
 DOCKER="docker"
 [ "${CONTEXT}" != "default" ] && DOCKER="docker --context ${CONTEXT}"
 
 echo "=== Unit Tests ==="
 
-# Build Docker image (provides whisper/sherpa libs for CGO)
 $DOCKER build --target test -t "${IMAGE}" "${PROJECT_DIR}"
 
-# Run tests on the host using the Docker-built environment
 $DOCKER run --rm \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -v "${PROJECT_DIR}:/test" \

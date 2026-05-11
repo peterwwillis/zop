@@ -1,34 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# test-all.sh — Run all zop tests on the host (with Docker providing build env)
+# test-all.sh — Run all zop tests in Docker, three passes
 # Pass 1: Unit tests (fast, no network)
 # Pass 2: Integration tests (requires LLM, skips if unavailable)
 # Pass 3: E2E tests (requires Playwright, skips if unavailable)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-IMAGE="zop-test"
+
+# Load .env if present
+if [ -f "${PROJECT_DIR}/.env" ]; then
+  set -a
+  source "${PROJECT_DIR}/.env"
+  set +a
+fi
+# Allow .env.local overrides
+if [ -f "${PROJECT_DIR}/.env.local" ]; then
+  set -a
+  source "${PROJECT_DIR}/.env.local"
+  set +a
+fi
+
+IMAGE="${ZOP_TEST_IMAGE:-zop-test}"
 NETWORK="${ZOP_DOCKER_NETWORK:-ai-agent-lab}"
-CONTEXT="${ZOP_DOCKER_CONTEXT:-colima-ai-agent-1}"
+CONTEXT="${ZOP_DOCKER_CONTEXT:-default}"
 HOST_PORT="${ZOP_WEB_PORT:-18580}"
+LLM_URL="${ZOP_TEST_LLM_URL:-http://localhost:11400/v1}"
+PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI:-http://localhost:3000/ws}"
+TEST_MODEL="${ZOP_TEST_MODEL:-unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL}"
 
 DOCKER="docker"
 if [ -n "${CONTEXT}" ] && [ "${CONTEXT}" != "default" ]; then
   DOCKER="docker --context ${CONTEXT}"
 fi
-
-IN_DOCKER=false
-[ -f /.dockerenv ] || grep -q docker /proc/1/cgroup 2>/dev/null && IN_DOCKER=true
-
-if $IN_DOCKER; then
-  LLM_URL="http://host.docker.internal:11400/v1"
-  PLAYWRIGHT_WS="http://playwright:3000/ws"
-else
-  LLM_URL="${ZOP_TEST_LLM_URL:-http://localhost:11400/v1}"
-  PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI:-http://localhost:3000/ws}"
-fi
-
-TEST_MODEL="${ZOP_TEST_MODEL:-unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL}"
 
 PASSED=0
 FAILED=0
@@ -121,18 +125,19 @@ if $PLAYWRIGHT_AVAILABLE; then
     sleep 1
   done
 
-  # Run Playwright tests from the host, targeting remote WS
-  PLAYWRIGHT_WS_URI="${PLAYWRIGHT_WS}" \
-    bash "${SCRIPT_DIR}/../playwright-tests/run.sh" \
-    "http://localhost:${HOST_PORT}" 2>&1 || true
+  # Run Playwright tests inside Docker, targeting remote WS
+  $DOCKER run --rm \
+    --network "${NETWORK}" \
+    -e PLAYWRIGHT_WS_URI="${PLAYWRIGHT_WS}" \
+    -e ZOP_WEB_URL="http://localhost:${HOST_PORT}" \
+    "${IMAGE}" \
+    bash /playwright/run.sh "http://localhost:${HOST_PORT}" 2>&1 || true
 
   $DOCKER stop zop-e2e-server 2>/dev/null || true
   check_pass "E2E tests (attempted)"
 else
   echo "Playwright not available at ${PLAYWRIGHT_WS} — skipping E2E tests."
-  echo "  Start with: docker run -d --name playwright --network ${NETWORK} -p 3000:3000 \\"
-  echo "    mcr.microsoft.com/playwright:v1.58.2-noble \\"
-  echo "    npx playwright launch-server chromium --port=3000 --ws-path=/ws"
+  echo "  Set PLAYWRIGHT_WS_URI to the correct WebSocket endpoint."
 fi
 echo ""
 
