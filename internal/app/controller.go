@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -579,6 +580,45 @@ func (c *Controller) Speak(ctx context.Context, text string) error {
 		return fmt.Errorf("voice output is not enabled")
 	}
 	return speaker.Speak(ctx, text)
+}
+
+// StreamAudio synthesizes text and streams raw PCM audio to w.
+// It returns the sample rate (Hz) of the audio.
+func (c *Controller) StreamAudio(ctx context.Context, text string, w io.Writer) (int, error) {
+	c.mu.Lock()
+	speaker := c.speaker
+	c.mu.Unlock()
+
+	if speaker == nil {
+		return 0, fmt.Errorf("voice output is not enabled")
+	}
+	streamer, ok := speaker.(tts.AudioStreamer)
+	if !ok {
+		return 0, fmt.Errorf("speaker does not support streaming")
+	}
+	return streamer.StreamAudio(ctx, text, w)
+}
+
+// TTSStatus returns availability and configuration of the TTS engine.
+func (c *Controller) TTSStatus() (available bool, modelName string, speed float32, prebufferMS int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.speaker != nil {
+		available = true
+	}
+	speed = 1.0
+	if c.cfg != nil {
+		speed = c.cfg.TTS.Speed
+		if speed <= 0 {
+			speed = 1.0
+		}
+		prebufferMS = c.cfg.TTS.PrebufferMS
+		modelName = c.cfg.TTS.ModelName
+		if modelName == "" {
+			modelName = c.cfg.TTS.PiperModel
+		}
+	}
+	return
 }
 
 // WaitSpeaker waits for voice output to finish.

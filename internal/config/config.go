@@ -95,6 +95,7 @@ type TTSConfig struct {
 	SanitizeMarkdown bool    `toml:"sanitize_markdown"`
 	Speed            float32 `toml:"speed"`
 	SafetyDelayMS    int     `toml:"safety_delay_ms"`
+	PrebufferMS      int     `toml:"prebuffer_ms"`
 }
 
 // Config is the top-level configuration structure.

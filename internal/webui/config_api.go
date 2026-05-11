@@ -121,6 +121,7 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 			"sanitize_markdown":  cfg.TTS.SanitizeMarkdown,
 			"speed":              cfg.TTS.Speed,
 			"safety_delay_ms":    cfg.TTS.SafetyDelayMS,
+			"prebuffer_ms":       cfg.TTS.PrebufferMS,
 		},
 	})
 }

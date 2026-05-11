@@ -2,6 +2,7 @@ package tts
 
 import (
 	"context"
+	"io"
 
 	"github.com/peterwwillis/zop/internal/config"
 )
@@ -16,6 +17,16 @@ type Speaker interface {
 	Wait() error
 	// Close releases resources.
 	Close() error
+}
+
+// AudioStreamer is an optional interface implemented by Speakers that
+// support streaming raw audio to an io.Writer instead of playing locally.
+type AudioStreamer interface {
+	// StreamAudio synthesizes text and writes raw little-endian float32 PCM
+	// samples to w. It returns the sample rate (Hz) of the audio. The caller
+	// is responsible for handling the audio data (e.g., encoding, streaming).
+	// If w also implements http.Flusher, chunks are flushed promptly.
+	StreamAudio(ctx context.Context, text string, w io.Writer) (sampleRate int, err error)
 }
 
 // NewSpeaker returns a new Speaker instance if the "tts" build tag is set.

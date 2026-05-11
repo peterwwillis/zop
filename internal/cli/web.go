@@ -25,7 +25,7 @@ func newWebCmd(gf *globalFlags) *cobra.Command {
 				defer logManager.Close()
 			}
 
-			controller, err := zopapp.NewController(gf.configFile, "web", gf.agent, zopapp.WithTTS(false))
+			controller, err := zopapp.NewController(gf.configFile, "web", gf.agent, zopapp.WithTTS(true))
 			if err != nil {
 				return fmt.Errorf("initializing controller: %w", err)
 			}

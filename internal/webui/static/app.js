@@ -48,6 +48,21 @@
   let ttsAutoEnabled = false;
   let currentAbortCtrl = null;
 
+  // Server-side TTS state
+  let ttsAvailable = false;
+  let ttsModelName = '';
+  let ttsSpeed = 1.0;
+  let ttsPrebufferMS = 500;
+  let ttsCtx = null;
+  let ttsProcessor = null;
+  let ttsQueue = [];
+  let ttsBytesPending = new Uint8Array(0);
+  let ttsAbortCtrl = null;
+  let ttsStartedPlayback = false;
+  let ttsCurrentAudio = null;
+  let ttsSampleRate = 22050;
+  let ttsTestBtn = null;
+
   // Theme
   function applyTheme(theme) {
     currentTheme = theme;
@@ -298,21 +313,41 @@
       const enabled = !!currentSettings.tools_enabled;
       toolsDropdownToggle.checked = enabled;
       if (toolsToggleInSettings) toolsToggleInSettings.checked = enabled;
-      if (ttsStatus) {
-        const browserTTS = !!window.speechSynthesis;
-        ttsStatus.textContent = browserTTS ? 'Browser TTS available' : 'Browser TTS not available';
-      }
-      // Show TTS buttons based on browser support, not backend availability
-      const browserTTS = !!window.speechSynthesis;
-      if (ttsBtn) {
-        ttsBtn.style.display = browserTTS ? '' : 'none';
-      }
-      if (ttsAutoBtn) {
-        ttsAutoBtn.style.display = browserTTS ? '' : 'none';
-      }
     } catch (e) {
       console.error('loadSettings', e);
     }
+
+    // Check server TTS availability
+    ttsAvailable = false;
+    try {
+      const res = await fetch('/api/tts/status');
+      if (res.ok) {
+        const data = await res.json();
+        ttsAvailable = data.available;
+        ttsModelName = data.model_name || '';
+        ttsSpeed = data.speed || 1.0;
+        ttsPrebufferMS = data.prebuffer_ms || 500;
+      }
+    } catch (e) {
+      console.warn('TTS status check failed:', e);
+    }
+    updateTTSUI();
+  }
+
+  function updateTTSUI() {
+    if (ttsStatus) {
+      if (ttsAvailable) {
+        const name = ttsModelName || 'unknown';
+        ttsStatus.textContent = `TTS: ${name} (${ttsSpeed}x)`;
+      } else {
+        ttsStatus.textContent = 'TTS unavailable (server not compiled with -tags tts)';
+      }
+    }
+    const display = ttsAvailable ? '' : 'none';
+    if (ttsBtn) ttsBtn.style.display = display;
+    if (ttsAutoBtn) ttsAutoBtn.style.display = display;
+    // Also toggle test voice button if it exists
+    if (ttsTestBtn) ttsTestBtn.style.display = display;
   }
 
   async function setToolsEnabled(enabled) {
@@ -500,10 +535,11 @@
     if (!container) return;
     const tts = fullConfig.tts || {};
     container.innerHTML = '';
+
     const fields = [
       ['model_url', ''], ['model_name', ''], ['piper_model', ''],
       ['provider', ''], ['chunk_size', 100], ['sanitize_markdown', false],
-      ['speed', 1.0], ['safety_delay_ms', 0]
+      ['speed', 1.0], ['safety_delay_ms', 0], ['prebuffer_ms', 500]
     ];
     fields.forEach(([field, defaultVal]) => {
       const val = tts[field];
@@ -531,6 +567,45 @@
       fieldEl.appendChild(input);
       container.appendChild(fieldEl);
     });
+
+    // Test Voice button
+    const testRow = document.createElement('div');
+    testRow.className = 'config-field';
+    const testLabel = document.createElement('label');
+    testLabel.textContent = 'Test voice';
+    testRow.appendChild(testLabel);
+    const testBtn = document.createElement('button');
+    testBtn.type = 'button';
+    testBtn.textContent = 'Test Voice';
+    testBtn.style.marginLeft = '8px';
+    ttsTestBtn = testBtn;
+    testBtn.addEventListener('click', () => {
+      speak('This is a test of the text to speech system.');
+    });
+    if (!ttsAvailable) testBtn.style.display = 'none';
+    testRow.appendChild(testBtn);
+    container.appendChild(testRow);
+
+    // Overlay if TTS not available
+    if (!ttsAvailable) {
+      const overlay = document.createElement('div');
+      overlay.style.position = 'absolute';
+      overlay.style.top = '0';
+      overlay.style.left = '0';
+      overlay.style.right = '0';
+      overlay.style.bottom = '0';
+      overlay.style.background = 'rgba(0,0,0,0.5)';
+      overlay.style.display = 'flex';
+      overlay.style.alignItems = 'center';
+      overlay.style.justifyContent = 'center';
+      overlay.style.color = '#fff';
+      overlay.style.fontSize = '0.9em';
+      overlay.style.textAlign = 'center';
+      overlay.style.padding = '16px';
+      overlay.textContent = 'TTS unavailable. Server must be built with -tags tts.';
+      container.style.position = 'relative';
+      container.appendChild(overlay);
+    }
   }
 
   function renderMCPEditor() {
@@ -654,6 +729,8 @@
       settingsSaveStatus.textContent = 'Saved successfully';
       settingsSaveStatus.className = 'success';
       setStatus('Configuration saved', 'idle');
+      // Reload TTS status in case config changed
+      await loadSettings();
     } catch (e) {
       settingsSaveStatus.textContent = 'Error: ' + e.message;
       settingsSaveStatus.className = 'error';
@@ -669,7 +746,6 @@
       const data = await res.json();
       populateSelect(agentSelect, data.agents || [], data.active_agent);
       populateSelect(providerSelect, data.providers || [], data.current_provider);
-      // Do NOT auto-load models when provider changes - only on explicit button click
       populateSelect(modelSelect, [], data.current_model || '');
     } catch (e) {
       console.error('loadConfig', e);
@@ -748,7 +824,6 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ provider: providerSelect.value })
       });
-      // Do NOT auto-load models - user must explicitly click "Load models from provider"
     } catch (e) {
       console.error('switch provider', e);
     }
@@ -812,42 +887,159 @@
       .replace(/\n/g, '<br>');
   }
 
-  let ttsVoices = [];
-  function loadTTSVoices() {
-    if (!window.speechSynthesis) return;
-    ttsVoices = window.speechSynthesis.getVoices() || [];
+  // Server-side TTS: initialize AudioContext if needed
+  function initAudioContext(sampleRate) {
+    if (ttsCtx && ttsCtx.sampleRate === sampleRate) return;
+    stopSpeech();
+    ttsCtx = new AudioContext({ sampleRate });
+    const bufferSize = 4096;
+    ttsProcessor = ttsCtx.createScriptProcessor(bufferSize, 0, 1);
+    ttsProcessor.onaudioprocess = function(e) {
+      const output = e.outputBuffer.getChannelData(0);
+      fillOutputBuffer(output);
+    };
+    ttsProcessor.connect(ttsCtx.destination);
   }
-  if (window.speechSynthesis) {
-    loadTTSVoices();
-    if (window.speechSynthesis.onvoiceschanged !== undefined) {
-      window.speechSynthesis.onvoiceschanged = loadTTSVoices;
+
+  // Convert pending bytes to float32 samples, advancing the queue
+  function dequeueFloat32Samples(numSamples) {
+    const bytesNeeded = numSamples * 4;
+    const result = new Float32Array(numSamples);
+    let offset = 0;
+
+    while (offset < numSamples && ttsBytesPending.length > 0) {
+      if (ttsBytesPending.length >= 4) {
+        const view = new DataView(ttsBytesPending.buffer, ttsBytesPending.byteOffset, ttsBytesPending.length);
+        result[offset] = view.getFloat32(0, true); // little-endian
+        ttsBytesPending = ttsBytesPending.slice(4);
+        offset++;
+      } else {
+        break;
+      }
+    }
+    return result;
+  }
+
+  function fillOutputBuffer(output) {
+    const numSamples = output.length;
+    if (ttsQueue.length === 0) {
+      output.fill(0);
+      return;
+    }
+
+    for (let i = 0; i < numSamples; i++) {
+      if (ttsQueue.length === 0) {
+        output[i] = 0;
+        continue;
+      }
+      const chunk = ttsQueue[0];
+      if (chunk.offset < chunk.data.length) {
+        output[i] = chunk.data[chunk.offset];
+        chunk.offset++;
+        if (chunk.offset >= chunk.data.length) {
+          ttsQueue.shift();
+        }
+      } else {
+        output[i] = 0;
+      }
     }
   }
 
-  function speak(text) {
-    if (!window.speechSynthesis) {
-      alert('Text-to-speech is not available in this browser.');
+  // Start TTS playback once enough bytes are buffered
+  function checkStartPlayback() {
+    if (ttsStartedPlayback || !ttsCtx) return;
+    const bytesNeeded = Math.ceil(ttsSampleRate * (ttsPrebufferMS / 1000) * 4);
+    if (ttsBytesPending.length >= bytesNeeded) {
+      ttsStartedPlayback = true;
+    }
+  }
+
+  async function speak(text) {
+    stopSpeech();
+    if (!ttsAvailable) {
+      console.warn('TTS not available');
       return;
     }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 1.0;
-    utterance.pitch = 1.0;
-    const voices = window.speechSynthesis.getVoices();
-    if (voices.length > 0) {
-      const enVoice = voices.find(v => v.lang && v.lang.startsWith('en'));
-      if (enVoice) utterance.voice = enVoice;
+    if (!text) return;
+
+    ttsAbortCtrl = new AbortController();
+    ttsBytesPending = new Uint8Array(0);
+    ttsQueue = [];
+    ttsStartedPlayback = false;
+
+    try {
+      const res = await fetch('/api/tts/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+        signal: ttsAbortCtrl.signal
+      });
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        console.error('TTS stream failed:', data.error || res.status);
+        return;
+      }
+
+      const sampleRate = parseInt(res.headers.get('X-TTS-Sample-Rate')) || 22050;
+      ttsSampleRate = sampleRate;
+      initAudioContext(sampleRate);
+
+      const reader = res.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.length > 0) {
+          const oldLen = ttsBytesPending.length;
+          const newPending = new Uint8Array(oldLen + value.length);
+          newPending.set(ttsBytesPending, 0);
+          newPending.set(value, oldLen);
+          ttsBytesPending = newPending;
+          checkStartPlayback();
+
+          // Convert completed float32s from pending into chunks for the queue
+          while (ttsBytesPending.length >= 4) {
+            const view = new DataView(ttsBytesPending.buffer, ttsBytesPending.byteOffset, ttsBytesPending.length);
+            const sample = view.getFloat32(0, true);
+            ttsBytesPending = ttsBytesPending.slice(4);
+            if (ttsQueue.length === 0) {
+              ttsQueue.push({ data: new Float32Array([sample]), offset: 0 });
+            } else {
+              const last = ttsQueue[ttsQueue.length - 1];
+              const newData = new Float32Array(last.data.length + 1);
+              newData.set(last.data);
+              newData[last.data.length] = sample;
+              ttsQueue[ttsQueue.length - 1] = { data: newData, offset: 0 };
+            }
+          }
+        }
+      }
+
+      // Drain any remaining bytes
+      // (sherpa-onnx writes complete chunks so there shouldn't be leftovers)
+    } catch (e) {
+      if (e.name !== 'AbortError') {
+        console.error('TTS error:', e);
+      }
     }
-    utterance.onerror = (e) => {
-      console.error('Browser TTS error:', e);
-    };
-    window.speechSynthesis.speak(utterance);
   }
 
   function stopSpeech() {
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
+    if (ttsAbortCtrl) {
+      ttsAbortCtrl.abort();
+      ttsAbortCtrl = null;
     }
+    if (ttsProcessor) {
+      ttsProcessor.disconnect();
+      ttsProcessor = null;
+    }
+    if (ttsCtx) {
+      ttsCtx.close();
+      ttsCtx = null;
+    }
+    ttsBytesPending = new Uint8Array(0);
+    ttsQueue = [];
+    ttsStartedPlayback = false;
   }
 
   function escapeHtml(text) {
@@ -998,7 +1190,6 @@
       const sessionData = await currentSessionRes.json();
       const currentName = sessionData.current || 'New chat';
       if (currentName === newName) return;
-      // If current is "New chat" (no saved session), just switch to new name
       if (currentName === 'New chat' || currentName.startsWith('mobile-')) {
         await fetch('/api/sessions', {
           method: 'POST',
@@ -1006,7 +1197,6 @@
           body: JSON.stringify({ name: newName })
         });
       } else {
-        // Rename existing session
         await fetch('/api/sessions/' + encodeURIComponent(currentName) + '/rename', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

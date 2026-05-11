@@ -109,6 +109,8 @@ func (s *Server) setupRoutes() {
 	mux.HandleFunc("/api/models", s.handleModels)
 	mux.HandleFunc("/api/providers/", s.handleProviderModels)
 	mux.HandleFunc("/api/transcribe", s.handleTranscribe)
+	mux.HandleFunc("/api/tts/stream", s.handleTTSStream)
+	mux.HandleFunc("/api/tts/status", s.handleTTSStatus)
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/sessions/{name}/switch", s.handleSessionSwitch)
 	mux.HandleFunc("/api/sessions/{name}/rename", s.handleSessionRename)

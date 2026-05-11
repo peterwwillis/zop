@@ -38,7 +38,7 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 		return uc, nil
 	}
 
-	ctrl, err := zopapp.NewController(s.configPath, sess.Username, "", zopapp.WithTTS(false))
+	ctrl, err := zopapp.NewController(s.configPath, sess.Username, "", zopapp.WithTTS(true))
 	if err != nil {
 		return nil, fmt.Errorf("creating controller: %w", err)
 	}
