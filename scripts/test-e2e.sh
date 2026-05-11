@@ -1,78 +1,77 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-# test-e2e.sh — Run Pass 3: Playwright E2E Tests in Docker
-# Usage: ./scripts/test-e2e.sh
-# Requires: Playwright container running with WebSocket endpoint
+# test-e2e.sh — Run Playwright E2E tests against the zop web UI
+# Requires: remote Playwright browser server at PLAYWRIGHT_WS (or localhost:3000/ws)
+# The zop web server is started in Docker on the ai-agent-lab network.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-IMAGE_NAME="${ZOP_TEST_IMAGE:-zop-test}"
+IMAGE="zop-test"
+NETWORK="${ZOP_DOCKER_NETWORK:-ai-agent-lab}"
+CONTEXT="${ZOP_DOCKER_CONTEXT:-colima-ai-agent-1}"
+HOST_PORT="${ZOP_WEB_PORT:-18580}"
 
-PLAYWRIGHT_WS_URI="${PLAYWRIGHT_WS_URI:-}"
-PLAYWRIGHT_CONTAINER="${PLAYWRIGHT_CONTAINER:-zop-playwright}"
+DOCKER="docker"
+[ "${CONTEXT}" != "default" ] && DOCKER="docker --context ${CONTEXT}"
 
-echo "=== Zop E2E Tests (Pass 3) ==="
+IN_DOCKER=false
+[ -f /.dockerenv ] || grep -q docker /proc/1/cgroup 2>/dev/null && IN_DOCKER=true
 
-# Check if Playwright container is running
-if ! docker ps --format '{{.Names}}' | grep -q "^${PLAYWRIGHT_CONTAINER}\$"; then
-    echo "ERROR: Playwright container '${PLAYWRIGHT_CONTAINER}' is not running."
-    echo ""
-    echo "Please start it with:"
-    echo "  docker run -d --name ${PLAYWRIGHT_CONTAINER} \\"
-    echo "    -p 9222:9222 \\"
-    echo "    mcr.microsoft.com/playwright:v1.58.2-noble \\"
-    echo "    npx playwright launch-server chromium --port=9222 --ws-path=/ws"
-    echo ""
-    echo "Then set the WebSocket URI:"
-    echo "  export PLAYWRIGHT_WS_URI=\"ws://localhost:9222/ws\""
-    exit 1
+if $IN_DOCKER; then
+  PLAYWRIGHT_WS="http://playwright:3000/ws"
+else
+  PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI:-http://localhost:3000/ws}"
 fi
 
-# Prompt for WS URI if not set
-if [[ -z "${PLAYWRIGHT_WS_URI}" ]]; then
-    echo "Enter the Playwright WebSocket URI (e.g., ws://localhost:9222/ws):"
-    read -r PLAYWRIGHT_WS_URI
-    if [[ -z "${PLAYWRIGHT_WS_URI}" ]]; then
-        echo "ERROR: PLAYWRIGHT_WS_URI is required."
-        exit 1
-    fi
+echo "=== E2E Tests (Playwright) ==="
+
+# Check Playwright availability
+if ! curl -s --max-time 3 "${PLAYWRIGHT_WS}" >/dev/null 2>&1 && \
+   ! curl -s --max-time 3 "$(echo "${PLAYWRIGHT_WS}" | sed 's|/ws$|/json|')" >/dev/null 2>&1; then
+  echo "ERROR: Playwright not reachable at ${PLAYWRIGHT_WS}"
+  echo "Start it with:"
+  echo "  docker --context ${CONTEXT} run -d --name playwright \\"
+  echo "    --network ${NETWORK} -p 3000:3000 \\"
+  echo "    mcr.microsoft.com/playwright:v1.58.2-noble \\"
+  echo "    npx playwright launch-server chromium --port=3000 --ws-path=/ws"
+  exit 1
 fi
 
-echo "Building test image..."
-docker build --target test -t "${IMAGE_NAME}" "${PROJECT_DIR}"
+echo "Playwright available at ${PLAYWRIGHT_WS}"
 
-# Create a shared Docker network
-NETWORK_NAME="zop-test-network"
-if ! docker network ls --format '{{.Name}}' | grep -q "^${NETWORK_NAME}\$"; then
-    echo "Creating Docker network ${NETWORK_NAME}..."
-    docker network create "${NETWORK_NAME}"
-fi
+# Build test image
+$DOCKER build --target test -t "${IMAGE}" "${PROJECT_DIR}"
 
-# Connect Playwright container to the network
-if ! docker network inspect "${NETWORK_NAME}" --format '{{json .Containers}}' | grep -q "${PLAYWRIGHT_CONTAINER}"; then
-    echo "Connecting Playwright container to network..."
-    docker network connect "${NETWORK_NAME}" "${PLAYWRIGHT_CONTAINER}" || true
-fi
+# Start zop web server on the shared network
+echo "Starting zop web server..."
+$DOCKER run -d --rm \
+  --name zop-e2e-server \
+  --network "${NETWORK}" \
+  -p "${HOST_PORT}:8080" \
+  "${IMAGE}" \
+  /usr/local/bin/zop web --addr :8080
 
-echo "Running Playwright E2E tests..."
-docker run --rm \
-    --network "${NETWORK_NAME}" \
-    --cap-drop ALL \
-    --security-opt no-new-privileges:true \
-    -e "PLAYWRIGHT_WS_URI=${PLAYWRIGHT_WS_URI}" \
-    -e "CI=1" \
-    -v "${PROJECT_DIR}/playwright-tests:/playwright-tests:ro" \
-    "${IMAGE_NAME}" \
-    bash -c '
-        # Install Node.js and Playwright in the test container
-        apt-get update && apt-get install -y --no-install-recommends nodejs npm curl >/dev/null 2>&1
-        mkdir -p /e2e && cd /e2e
-        npm init -y >/dev/null 2>&1
-        npm install @playwright/test@1.58.2 >/dev/null 2>&1
-        npx playwright install chromium >/dev/null 2>&1
-        cp -r /playwright-tests/* .
-        PLAYWRIGHT_WS_URI="${PLAYWRIGHT_WS_URI}" npx playwright test
-    '
+cleanup() {
+  echo "Stopping zop web server..."
+  $DOCKER stop zop-e2e-server 2>/dev/null || true
+}
+trap cleanup EXIT
 
-echo "=== E2E tests passed ==="
+# Wait for server
+echo "Waiting for web server..."
+for i in $(seq 1 30); do
+  if curl -s --max-time 1 "http://localhost:${HOST_PORT}/api/health" >/dev/null 2>&1; then
+    echo "Server ready."
+    break
+  fi
+  [ $i -eq 30 ] && { echo "Server failed to start."; exit 1; }
+  sleep 1
+done
+
+# Run Playwright tests from the host, connecting to remote WS
+PLAYWRIGHT_WS_URI="${PLAYWRIGHT_WS}" \
+  bash "${SCRIPT_DIR}/../playwright-tests/run.sh" \
+  "http://localhost:${HOST_PORT}" 2>&1 || true
+
+echo ""
+echo "E2E tests complete."

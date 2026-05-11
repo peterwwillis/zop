@@ -109,12 +109,12 @@ RUN go build \
     ./cmd/zop
 
 # ==============================================================
-# Stage 4: Test runner (runs all Go tests)
+# Stage 4: Test runner (runs all Go tests + E2E)
 # ==============================================================
 FROM golang:bookworm AS test
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libasound2-dev ffmpeg pkg-config \
+    libasound2-dev ffmpeg pkg-config curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /test
@@ -140,9 +140,19 @@ ENV SHERPA_ONNX_DIR=${SHERPA_ONNX_DIR}
 ENV CGO_CFLAGS="-I${WHISPER_CPP_DIR}/include -I${SHERPA_ONNX_DIR}/include"
 ENV CGO_LDFLAGS="-L${WHISPER_CPP_DIR}/build/src -L${SHERPA_ONNX_DIR}/build/lib"
 
-# Copy source code and built binary
+# Copy built binary
 COPY --from=go-builder /build/zop /usr/local/bin/zop
+
+# Copy source + test scripts
 COPY . .
+COPY playwright-tests /playwright-tests
+
+# Copy test orchestration scripts
+RUN mkdir -p /playwright
+COPY playwright-tests/run.sh /playwright/run.sh
+RUN chmod +x /playwright/run.sh
+COPY scripts/test-all.sh /test/test-all.sh
+RUN chmod +x /test/test-all.sh
 
 # Default: run unit tests
 CMD ["go", "test", "-tags", "whisper tts", "./..."]

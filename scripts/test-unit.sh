@@ -1,22 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-# test-unit.sh — Run Pass 1: Unit Tests in Docker
-# Usage: ./scripts/test-unit.sh [TEST_ARGS]
+# test-unit.sh — Run unit tests on the host (builds Docker image for whisper/tts libs)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-IMAGE_NAME="${ZOP_TEST_IMAGE:-zop-test}"
+IMAGE="zop-test"
+CONTEXT="${ZOP_DOCKER_CONTEXT:-colima-ai-agent-1}"
 
-echo "=== Zop Unit Tests (Pass 1) ==="
-echo "Building test image..."
-docker build --target test -t "${IMAGE_NAME}" "${PROJECT_DIR}"
+DOCKER="docker"
+[ "${CONTEXT}" != "default" ] && DOCKER="docker --context ${CONTEXT}"
 
-echo "Running unit tests..."
-docker run --rm \
-    --cap-drop ALL \
-    --security-opt no-new-privileges:true \
-    "${IMAGE_NAME}" \
-    go test -tags "whisper tts" -count=1 "${@:-./...}"
+echo "=== Unit Tests ==="
 
-echo "=== Unit tests passed ==="
+# Build Docker image (provides whisper/sherpa libs for CGO)
+$DOCKER build --target test -t "${IMAGE}" "${PROJECT_DIR}"
+
+# Run tests on the host using the Docker-built environment
+$DOCKER run --rm \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  -v "${PROJECT_DIR}:/test" \
+  -w /test \
+  "${IMAGE}" \
+  go test -tags "whisper tts" -count=1 ./...
+
+echo ""
+echo "Unit tests complete."

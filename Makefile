@@ -95,7 +95,8 @@ _tts_dep     = $(if $(filter tts,$(BUILD_TAGS)),tts-fetch,)
 # Phony targets
 # ==============================================================
 
-.PHONY: all deps vet build clean test \
+.PHONY: all deps vet build clean test test-host \
+         test-cli test-image-build \
          whisper-fetch whisper-clean \
          tts-fetch tts-clean \
          vet-whisper build-whisper test-whisper \
@@ -123,10 +124,21 @@ vet: $(_whisper_dep) $(_tts_dep)
 build: $(_whisper_dep) $(_tts_dep)
 	CGO_ENABLED=$(CGO_ENABLED) go build $(_tag_args) ./...
 
-## test: Run tests (respects BUILD_TAGS and TEST_ARGS; fetches whisper.cpp when BUILD_TAGS=whisper)
-##   Example: make test TEST_ARGS="-race -coverprofile=coverage.out"
-test: $(_whisper_dep) $(_tts_dep)
+## test: Run all tests (unit → integration → e2e) via scripts/test-all.sh
+test:
+	bash scripts/test-all.sh
+
+## test-host: Run Go tests directly on the host (requires whisper.cpp + sherpa-onnx built)
+test-host: $(_whisper_dep) $(_tts_dep)
 	CGO_ENABLED=$(CGO_ENABLED) go test $(_tag_args) $(TEST_ARGS) ./...
+
+## test-cli: Run CLI functional tests (builds binary, runs commands)
+test-cli:
+	bash scripts/test-cli.sh
+
+## test-image-build: Build the Docker test image
+test-image-build:
+	docker --context $(DOCKER_CONTEXT) build --target test -t zop-test .
 
 # ==============================================================
 # Whisper.cpp support
