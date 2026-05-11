@@ -260,12 +260,18 @@ These tests run inside the Docker container against a temporary config directory
 
 ## Makefile Targets
 
-| Target | Description |
-|--------|-------------|
-| `make test` | Run all three test passes via `scripts/test-all.sh` |
-| `make test-host` | Run Go tests directly on the host (requires whisper.cpp + sherpa-onnx built) |
-| `make test-cli` | Run CLI functional tests |
-| `make test-image-build` | Build the Docker test image |
+The Makefile does not invoke Docker directly. Every target delegates to a script in `scripts/`.
+
+| Target | Description | Script |
+|--------|-------------|--------|
+| `make build-bin` | Build the zop binary in Docker and copy to local directory | `scripts/build.sh` |
+| `make test` | Run all three test passes | `scripts/test-all.sh` |
+| `make test-unit` | Run unit tests only | `scripts/test-unit.sh` |
+| `make test-integration` | Run integration tests only | `scripts/test-integration.sh` |
+| `make test-e2e` | Run E2E tests only | `scripts/test-e2e.sh` |
+| `make test-host` | Run Go tests directly on the host (requires whisper.cpp + sherpa-onnx built) | — |
+| `make test-cli` | Run CLI functional tests | `scripts/test-cli.sh` |
+| `make test-image-build` | Build the Docker test image | `scripts/build-test-image.sh` |
 
 ---
 
@@ -312,15 +318,13 @@ jobs:
       - name: Build test image
         run: make test-image-build
       - name: Run unit tests
-        run: bash scripts/test-unit.sh
-      - name: Start test LLM (if available)
-        run: docker run -d --name llm -p 11400:11400 my-llm-image
+        run: make test-unit
       - name: Run integration tests
-        run: bash scripts/test-integration.sh
+        run: make test-integration
         env:
           ZOP_TEST_LLM_URL: http://host.docker.internal:11400/v1
       - name: Run E2E tests
-        run: bash scripts/test-e2e.sh
+        run: make test-e2e
         env:
           PLAYWRIGHT_WS_URI: http://host.docker.internal:3000/ws
 ```
@@ -343,6 +347,18 @@ When adding a new feature:
 4. **Add E2E tests** if the feature has a web UI component.
 5. **Run `make test`** to verify everything passes.
 6. **Update this document** if the test architecture changes.
+
+## Scripts Reference
+
+| Script | Purpose |
+|--------|---------|
+| `scripts/build.sh` | Build the zop binary in Docker and copy to local directory |
+| `scripts/build-test-image.sh` | Build the Docker test image |
+| `scripts/test-all.sh` | Run all three test passes |
+| `scripts/test-unit.sh` | Run unit tests in Docker |
+| `scripts/test-integration.sh` | Run integration tests in Docker |
+| `scripts/test-e2e.sh` | Run Playwright E2E tests in Docker |
+| `scripts/test-cli.sh` | Run CLI functional tests |
 
 ---
 
