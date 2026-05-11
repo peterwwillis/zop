@@ -1,0 +1,15 @@
+{
+  "id": "ding-fbbfbb02",
+  "title": "Run go test ./... and go build ./... to verify code compiles",
+  "description": "Run go test ./... and go build ./... locally (outside Docker) to verify all Go code compiles and tests pass after changes.",
+  "type": "task",
+  "priority": 1,
+  "status": "open",
+  "depends_on": [
+    "ding-778223b4"
+  ],
+  "created_at": "2026-05-11T22:48:00.219552681Z",
+  "updated_at": "2026-05-11T22:48:00.219552681Z",
+  "version": 1,
+  "hash": "37110c8ad38a1a9e7d1367b5c9ebaba368d3c3d7cb29129cbef96044b110725b"
+}

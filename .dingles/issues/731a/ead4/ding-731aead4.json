@@ -1,0 +1,12 @@
+{
+  "id": "ding-731aead4",
+  "title": "Fix onnxruntime headers not found during Docker sherpa-onnx build",
+  "description": "When building sherpa-onnx inside Docker, compilation fails with: /build/sherpa-onnx/sherpa-onnx/csrc/cat.h:9:10: fatal error: onnxruntime_cxx_api.h: No such file or directory. 58 .h files in csrc/ include this header. Root cause: Docker layer cache prevents cmake flag changes from taking effect. Fix requires: (1) Invalidate Docker cache on sherpa-builder cmake step, (2) Copy onnxruntime headers into csrc/ after cmake configure but before cmake build, OR use SHERPA_ONNXRUNTIME_INCLUDE_DIR env var.",
+  "type": "task",
+  "priority": 0,
+  "status": "open",
+  "created_at": "2026-05-11T22:47:49.838422117Z",
+  "updated_at": "2026-05-11T22:47:49.838422117Z",
+  "version": 1,
+  "hash": "00a7388b8d94a1a48419076721b6f14f60f1387798f57b3b3497f392d854b98c"
+}
