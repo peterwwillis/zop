@@ -60,8 +60,7 @@ RUN rm -rf /build/sherpa-onnx/build && \
     -DSHERPA_ONNX_ENABLE_GPU=OFF \
     -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF \
     -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF \
-    -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF \
-    -DCMAKE_CXX_FLAGS="-I/build/sherpa-onnx/build/_deps/onnxruntime-src/include"
+    -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF
 
 RUN cmake --build /build/sherpa-onnx/build --target sherpa-onnx-c-api
 

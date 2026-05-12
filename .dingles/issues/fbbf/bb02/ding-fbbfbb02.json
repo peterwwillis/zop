@@ -6,10 +6,10 @@
   "priority": 1,
   "status": "open",
   "depends_on": [
-    "ding-778223b4"
+    "ding-c572c239"
   ],
   "created_at": "2026-05-11T22:48:00.219552681Z",
-  "updated_at": "2026-05-11T22:48:00.219552681Z",
-  "version": 1,
-  "hash": "37110c8ad38a1a9e7d1367b5c9ebaba368d3c3d7cb29129cbef96044b110725b"
+  "updated_at": "2026-05-11T23:32:41.888963619Z",
+  "version": 3,
+  "hash": "550a69394798ea61e49fbc72db4f49ba60c013414a4db30db21f0940aa6d3565"
 }
