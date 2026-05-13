@@ -155,10 +155,10 @@ CMD ["go", "test", "-tags", "whisper tts", "./..."]
 # ==============================================================
 # Stage 5: Final runtime image (minimal, for distribution)
 # ==============================================================
-FROM debian:bookworm-slim AS runtime
+FROM debian:unstable-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libasound2 ffmpeg \
+    libasound2t64 ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=go-builder /build/zop /usr/local/bin/zop
