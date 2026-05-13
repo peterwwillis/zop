@@ -7,7 +7,7 @@
 # ==============================================================
 # Stage 1: Build whisper.cpp from source
 # ==============================================================
-FROM debian:bookworm-slim AS whisper-builder
+FROM debian:unstable-slim AS whisper-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git cmake build-essential ca-certificates \
@@ -31,14 +31,17 @@ RUN cmake --build /build/internal/whisper/whisper.cpp/build --target whisper
 # ==============================================================
 # Stage 2: Build sherpa-onnx from source
 # ==============================================================
-FROM debian:bookworm-slim AS sherpa-builder
+FROM debian:unstable-slim AS sherpa-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git cmake build-essential ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && update-ca-certificates
 
-COPY internal/tts/_lib/sherpa-onnx /build/sherpa-onnx
+ARG SHERPA_ONNX_VERSION=v1.10.43
+
+RUN git clone --depth 1 --branch ${SHERPA_ONNX_VERSION} \
+    https://github.com/k2-fsa/sherpa-onnx /build/sherpa-onnx
 
 RUN rm -rf /build/sherpa-onnx/build && \
     mkdir -p /build/sherpa-onnx/sherpa-onnx && \
@@ -50,6 +53,7 @@ RUN rm -rf /build/sherpa-onnx/build && \
     -S /build/sherpa-onnx \
     -B /build/sherpa-onnx/build \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DBUILD_SHARED_LIBS=OFF \
     -DSHERPA_ONNX_ENABLE_PYTHON=OFF \
     -DSHERPA_ONNX_ENABLE_TESTS=OFF \
@@ -67,11 +71,13 @@ RUN cmake --build /build/sherpa-onnx/build --target sherpa-onnx-c-api
 # ==============================================================
 # Stage 3: Go builder (compiles the zop binary)
 # ==============================================================
-FROM golang:bookworm AS go-builder
+FROM debian:unstable-slim AS go-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    cmake build-essential libasound2-dev ffmpeg pkg-config \
+    cmake build-essential libasound2-dev ffmpeg pkg-config curl ca-certificates golang-go \
     && rm -rf /var/lib/apt/lists/*
+ENV GOPATH=/go
+ENV GO111MODULE=on
 
 WORKDIR /build
 
@@ -104,11 +110,13 @@ RUN go build \
 # ==============================================================
 # Stage 4: Test runner (runs all Go tests + E2E)
 # ==============================================================
-FROM golang:bookworm AS test
+FROM debian:unstable-slim AS test
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libasound2-dev ffmpeg pkg-config curl nodejs npm \
+    libasound2-dev ffmpeg pkg-config curl nodejs npm ca-certificates golang-go \
     && rm -rf /var/lib/apt/lists/*
+ENV GOPATH=/go
+ENV GO111MODULE=on
 
 WORKDIR /test
 
