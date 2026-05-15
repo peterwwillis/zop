@@ -1,0 +1,12 @@
+{
+  "id": "ding-abd8322a",
+  "title": "\"Web UI bug: sessions not updated on the fly\"",
+  "description": "    When I open the web UI, connect a model, and start chatting, none of my chat is entered into a session the way it is in interactive chat in the CLI.\n\n    Both web UI and CLI features should mimic each other. Make web UI chat/interactive/sessions work like CLI.",
+  "type": "task",
+  "priority": 1,
+  "status": "open",
+  "created_at": "2026-05-15T06:13:30.240396428Z",
+  "updated_at": "2026-05-15T06:13:30.240396428Z",
+  "version": 1,
+  "hash": "51e3a430adc1438c728ac95417df83287a201d048143f2e15526388c398f1c65"
+}
