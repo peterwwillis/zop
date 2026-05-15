@@ -184,15 +184,24 @@ html, body { height: 100%; font-family: system-ui, -apple-system, sans-serif; ba
   border-bottom: 1px solid var(--border);
 }
 #chat-title { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.header-controls { display: flex; gap: 8px; align-items: center; }
-.provider-label {
-  font-size: 0.85rem;
-  color: #888;
-  padding: 4px 8px;
-  background: var(--sidebar-bg);
+.header-controls { display: flex; gap: 8px; align-items: flex-end; }
+.header-control-group { display: flex; flex-direction: column; gap: 2px; }
+.dropdown-label { font-size: 0.7rem; color: #888; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
+.mode-toggle {
+  font-size: 0.65rem;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
   border-radius: 4px;
+  background: var(--sidebar-bg);
+  color: var(--fg);
+  cursor: pointer;
   white-space: nowrap;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
 }
+.mode-toggle:hover { background: var(--hover); }
+.mode-toggle.manual { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 .header-controls select {
   background: var(--input-bg);
   color: var(--fg);

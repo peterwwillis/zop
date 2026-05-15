@@ -4,9 +4,10 @@
   "description": "    When I open the web UI, connect a model, and start chatting, none of my chat is entered into a session the way it is in interactive chat in the CLI.\n\n    Both web UI and CLI features should mimic each other. Make web UI chat/interactive/sessions work like CLI.",
   "type": "task",
   "priority": 1,
-  "status": "open",
+  "status": "closed",
   "created_at": "2026-05-15T06:13:30.240396428Z",
-  "updated_at": "2026-05-15T06:13:30.240396428Z",
-  "version": 1,
-  "hash": "51e3a430adc1438c728ac95417df83287a201d048143f2e15526388c398f1c65"
+  "updated_at": "2026-05-15T06:52:58.944687215Z",
+  "closed_at": "2026-05-15T06:52:58.944687215Z",
+  "version": 2,
+  "hash": "d33c8478227000baa7bb07efe7543bf8a5e6fbc5242dc41e2cbce8dd0505c438"
 }

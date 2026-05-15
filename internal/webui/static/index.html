@@ -51,9 +51,19 @@
       <button id="sidebar-toggle" class="mobile-only" title="Menu">&#9776;</button>
       <input id="chat-title" value="New chat" title="Click to rename chat">
       <div class="header-controls">
-        <select id="provider-select" title="Provider"></select>
-        <select id="agent-select" title="Agent"></select>
-        <select id="model-select" title="Model"></select>
+        <button id="mode-toggle" title="Toggle between Agent and Manual mode" class="mode-toggle">Agent</button>
+        <div class="header-control-group" id="agent-controls">
+          <label class="dropdown-label" for="agent-select">Agent</label>
+          <select id="agent-select" title="Agent"></select>
+        </div>
+        <div class="header-control-group" id="manual-controls" style="display:none">
+          <label class="dropdown-label" for="provider-select">Provider</label>
+          <select id="provider-select" title="Provider"></select>
+        </div>
+        <div class="header-control-group" id="manual-controls-model" style="display:none">
+          <label class="dropdown-label" for="model-select">Model</label>
+          <select id="model-select" title="Model"></select>
+        </div>
       </div>
     </div>
 

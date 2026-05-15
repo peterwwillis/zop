@@ -3,10 +3,10 @@ package webui
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 
-	"github.com/peterwwillis/zop/internal/tts"
 )
 
 func (s *Server) handleTTSStream(w http.ResponseWriter, r *http.Request) {
@@ -34,19 +34,17 @@ func (s *Server) handleTTSStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Set headers BEFORE streaming to ensure Content-Type is sent
+	w.Header().Set("Content-Type", "audio/pcm")
+
 	sampleRate, err := uc.ctrl.StreamAudio(r.Context(), req.Text, w)
 	if err != nil {
-		if !ttsAvailableHeaderWritten(w) {
-			if tts.IsBuiltIn() {
-				writeError(w, http.StatusServiceUnavailable, "TTS error: "+err.Error())
-			} else {
-				writeError(w, http.StatusServiceUnavailable, "TTS not compiled in (rebuild with -tags tts)")
-			}
-		}
+		log.Printf("[webui] TTS stream error: %v", err)
 		return
 	}
 
-	w.Header().Set("Content-Type", "audio/pcm")
+	// These headers may be no-ops if body was already written,
+	// but the frontend has fallback defaults (e.g. sampleRate to 22050)
 	w.Header().Set("X-TTS-Sample-Rate", fmt.Sprintf("%d", sampleRate))
 	w.Header().Set("X-TTS-Channels", "1")
 	w.Header().Set("X-TTS-Format", "float32")
@@ -73,9 +71,4 @@ func (s *Server) handleTTSStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ttsAvailableHeaderWritten checks whether the response has already
-// begun writing its body (meaning headers have been flushed/sent).
-func ttsAvailableHeaderWritten(w http.ResponseWriter) bool {
-	_, ok := w.(http.Hijacker)
-	return ok
-}
+

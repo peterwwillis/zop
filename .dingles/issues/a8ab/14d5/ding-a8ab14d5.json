@@ -1,0 +1,16 @@
+{
+  "id": "ding-a8ab14d5",
+  "title": "Bug 4: Save loaded models to config as autoloaded models",
+  "description": "Loading models in the provider settings should add those loaded models to the config file in a special section like 'autoloaded models'. Both the web UI and CLI should fall back to these if the regular models section is empty or if the provider or agent doesn't have a model configured for it yet.",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "depends_on": [
+    "ding-33afa6e3"
+  ],
+  "created_at": "2026-05-15T06:33:03.131041484Z",
+  "updated_at": "2026-05-15T06:52:53.763470229Z",
+  "closed_at": "2026-05-15T06:52:53.763470229Z",
+  "version": 2,
+  "hash": "1898e97a46455b4b448508c7af368854a07b54c4fb6ed023fb0194cb4152b0ac"
+}

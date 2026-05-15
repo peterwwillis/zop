@@ -1,0 +1,16 @@
+{
+  "id": "ding-dd3c9d51",
+  "title": "Bug 2: Dropdowns need labels/titles",
+  "description": "The three dropdowns on the right don't tell the user what they are. There needs to be some kind of title above these dropdowns so the user knows what they are selecting (Agent, Provider, Model).",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "depends_on": [
+    "ding-33afa6e3"
+  ],
+  "created_at": "2026-05-15T06:33:00.824632124Z",
+  "updated_at": "2026-05-15T06:52:52.519368791Z",
+  "closed_at": "2026-05-15T06:52:52.519368791Z",
+  "version": 2,
+  "hash": "a9e1ac97348ffc538babb49e8a5e2ad487da0400f32a0909811b6b0afc0ac305"
+}

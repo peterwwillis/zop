@@ -63,6 +63,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	providers := uc.ctrl.ProviderNames()
 	currentProvider := uc.ctrl.CurrentProviderName()
 	currentModel := uc.ctrl.CurrentModelName()
+	models := uc.ctrl.ModelNames()
 
 	writeJSON(w, map[string]interface{}{
 		"agents":           agents,
@@ -70,6 +71,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"providers":        providers,
 		"current_provider": currentProvider,
 		"current_model":    currentModel,
+		"models":           models,
 	})
 }
 
@@ -378,6 +380,11 @@ func (s *Server) handleProviderModelsDiscover(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	// Persist autoloaded models to config file
+	if err := persistAutoloadedModels(uc.ctrl, name, models); err != nil {
+		log.Printf("[webui] failed to persist autoloaded models: %v", err)
+	}
+
 	// Update cache
 	s.ctrlMu.Lock()
 	if s.modelCache == nil {
@@ -434,5 +441,53 @@ func persistAgentField(ctrl *zopapp.Controller, field string, value string) erro
 		agents[agent] = acfg
 	}
 	acfg[field] = value
+	return config.WriteRaw(path, raw)
+}
+
+// persistAutoloadedModels saves autoloaded models for a provider to the config file.
+func persistAutoloadedModels(ctrl *zopapp.Controller, providerName string, models []provider.ModelInfo) error {
+	path := ctrl.ConfigPath()
+	raw, err := config.LoadRaw(path)
+	if err != nil {
+		return fmt.Errorf("loading raw config: %w", err)
+	}
+
+	if raw["models"] == nil {
+		raw["models"] = make(map[string]map[string]interface{})
+	}
+
+	// Remove previously auto-loaded models for this provider
+	for mName, mCfg := range raw["models"] {
+		if auto, ok := mCfg["auto_loaded"]; ok && auto == true {
+			if prov, ok := mCfg["provider"]; ok && prov == providerName {
+				delete(raw["models"], mName)
+			}
+		}
+	}
+
+	// Add new models
+	for _, m := range models {
+		modelName := m.ID
+		if modelName == "" {
+			modelName = m.Name
+		}
+		if modelName == "" {
+			continue
+		}
+		if _, exists := raw["models"][modelName]; !exists {
+			raw["models"][modelName] = map[string]interface{}{
+				"model_id":       modelName,
+				"match_mode":     "glob",
+				"max_tokens":     4096,
+				"temperature":    1.0,
+				"top_p":          1.0,
+				"top_k":          0,
+				"repeat_penalty": 0,
+				"auto_loaded":    true,
+				"provider":       providerName,
+			}
+		}
+	}
+
 	return config.WriteRaw(path, raw)
 }

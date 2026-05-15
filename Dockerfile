@@ -113,7 +113,7 @@ RUN go build \
 FROM debian:unstable-slim AS test
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libasound2-dev ffmpeg pkg-config curl nodejs npm ca-certificates golang-go \
+    build-essential libasound2-dev ffmpeg pkg-config curl nodejs npm ca-certificates golang-go \
     && rm -rf /var/lib/apt/lists/*
 ENV GOPATH=/go
 ENV GO111MODULE=on

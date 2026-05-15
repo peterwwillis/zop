@@ -4,12 +4,13 @@
   "description": "After fixing the sherpa-onnx build, run make test to verify the Docker image builds and all tests pass.",
   "type": "task",
   "priority": 0,
-  "status": "open",
+  "status": "closed",
   "depends_on": [
     "ding-c572c239"
   ],
   "created_at": "2026-05-11T22:47:54.656307851Z",
-  "updated_at": "2026-05-11T23:30:57.171256508Z",
-  "version": 3,
-  "hash": "d256006895ccef7e28023d643aa364fc43256806b7f06e14e3a8b1342b993b54"
+  "updated_at": "2026-05-15T06:53:00.139844342Z",
+  "closed_at": "2026-05-15T06:53:00.139844342Z",
+  "version": 4,
+  "hash": "c05ca088a197ced8c64e02885412b63312e64534d4b4e605cd59a565dee7ce9c"
 }

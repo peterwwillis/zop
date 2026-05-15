@@ -19,9 +19,13 @@
   const messageInput = document.getElementById('message-input');
   const sendBtn = document.getElementById('send-btn');
   const messagesEl = document.getElementById('messages');
-  const agentSelect = document.getElementById('agent-select');
-  const modelSelect = document.getElementById('model-select');
-  const providerSelect = document.getElementById('provider-select');
+const agentSelect = document.getElementById('agent-select');
+const modelSelect = document.getElementById('model-select');
+const providerSelect = document.getElementById('provider-select');
+const modeToggle = document.getElementById('mode-toggle');
+const agentControls = document.getElementById('agent-controls');
+const manualControls = document.getElementById('manual-controls');
+const manualControlsModel = document.getElementById('manual-controls-model');
   const chatTitle = document.getElementById('chat-title');
   const toolsBtn = document.getElementById('tools-btn');
   const toolsDropdown = document.getElementById('tools-dropdown');
@@ -151,6 +155,7 @@
   function showApp() {
     loginScreen.classList.add('hidden');
     app.classList.remove('hidden');
+    setMode('agent');
     loadConfig();
     loadMessages();
     loadSessions();
@@ -739,6 +744,19 @@
   });
 
   // Config
+  async function loadCurrentSessionName() {
+    try {
+      const res = await fetch('/api/sessions');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.current && data.current !== 'mobile' && data.current !== 'New chat') {
+        chatTitle.value = data.current;
+      }
+    } catch (e) {
+      console.error('loadCurrentSessionName', e);
+    }
+  }
+
   async function loadConfig() {
     try {
       const res = await fetch('/api/config');
@@ -746,7 +764,7 @@
       const data = await res.json();
       populateSelect(agentSelect, data.agents || [], data.active_agent);
       populateSelect(providerSelect, data.providers || [], data.current_provider);
-      populateSelect(modelSelect, [], data.current_model || '');
+      populateSelect(modelSelect, data.models || [], data.current_model || '');
     } catch (e) {
       console.error('loadConfig', e);
     }
@@ -790,6 +808,32 @@
     }
   }
 
+  let mode = 'agent'; // 'agent' or 'manual'
+
+  function setMode(newMode) {
+    mode = newMode;
+    if (mode === 'agent') {
+      agentControls.style.display = '';
+      manualControls.style.display = 'none';
+      manualControlsModel.style.display = 'none';
+      modeToggle.textContent = 'Agent';
+      modeToggle.classList.remove('manual');
+    } else {
+      agentControls.style.display = 'none';
+      manualControls.style.display = '';
+      manualControlsModel.style.display = '';
+      modeToggle.textContent = 'Manual';
+      modeToggle.classList.add('manual');
+    }
+  }
+
+  modeToggle.addEventListener('click', () => {
+    setMode(mode === 'agent' ? 'manual' : 'agent');
+    // Reload dropdowns for the new mode
+    loadConfig();
+    loadMessages();
+  });
+
   function populateSelect(select, items, selected) {
     const old = select.value;
     select.innerHTML = '';
@@ -818,12 +862,15 @@
   });
 
   providerSelect.addEventListener('change', async () => {
+    const providerName = providerSelect.value;
+    if (!providerName) return;
     try {
       await fetch('/api/provider/switch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider: providerSelect.value })
+        body: JSON.stringify({ provider: providerName })
       });
+      loadModelsForProvider(providerName, modelSelect.value);
     } catch (e) {
       console.error('switch provider', e);
     }
@@ -1096,6 +1143,9 @@
         }
       }
       setStatus('Ready', 'idle');
+      // Refresh session list and update title so sessions appear in sidebar
+      loadSessions();
+      loadCurrentSessionName();
       if (ttsAutoEnabled && assistantMsg) {
         const txt = assistantMsg.querySelector('.message-content')?.innerText || '';
         if (txt) speak(txt);

@@ -252,6 +252,21 @@ func (c *Controller) ProviderNames() []string {
 	return names
 }
 
+// ModelNames returns available model names from config in sorted order.
+func (c *Controller) ModelNames() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cfg == nil {
+		return nil
+	}
+	var names []string
+	for name := range c.cfg.Models {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // CurrentProviderName returns the provider name for the active agent.
 func (c *Controller) CurrentProviderName() string {
 	c.mu.Lock()
