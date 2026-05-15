@@ -94,7 +94,7 @@ _tts_dep     = $(if $(filter tts,$(BUILD_TAGS)),tts-fetch,)
 # ==============================================================
 
 .PHONY: all deps vet build clean test test-host test-unit test-integration test-e2e \
-         test-cli test-image-build build-bin build-static \
+         test-cli test-image-build build-image build-bin build-static \
          whisper-fetch whisper-clean \
          tts-fetch tts-clean \
          vet-whisper build-whisper test-whisper \
@@ -165,6 +165,10 @@ test-cli:
 ## test-image-build: Build the Docker test image via scripts/build-test-image.sh
 test-image-build:
 	bash scripts/build-test-image.sh
+
+## build-image: Build the Docker runtime image via scripts/build-runtime-image.sh
+build-image:
+	bash scripts/build-runtime-image.sh
 
 # ==============================================================
 # Whisper.cpp support
