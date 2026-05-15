@@ -61,16 +61,25 @@ func NewController(configPath, sessionName, agentName string, opts ...Controller
 		sessionName = defaultSessionName
 	}
 
-	// For portability (e.g. on Android), set model paths relative to config directory
+	// For portability (e.g. on Android), set model paths relative to cache directory
 	// if they are not already overridden by environment variables.
 	if configPath != "" {
-		baseDir := filepath.Dir(configPath)
+		var cacheDir string
+		if d, err := os.UserCacheDir(); err == nil {
+			cacheDir = d
+		} else if h, err := os.UserHomeDir(); err == nil {
+			cacheDir = filepath.Join(h, ".cache")
+		} else {
+			cacheDir = "."
+		}
 		if _, ok := os.LookupEnv("ZOP_WHISPER_MODEL"); !ok {
-			whisperPath := filepath.Join(baseDir, "whisper", defaultWhisperModelFilename)
+			_ = os.MkdirAll(filepath.Join(cacheDir, "zop", "whisper"), 0700)
+			whisperPath := filepath.Join(cacheDir, "zop", "whisper", defaultWhisperModelFilename)
 			_ = os.Setenv("ZOP_WHISPER_MODEL", whisperPath)
 		}
 		if _, ok := os.LookupEnv("ZOP_TTS_MODEL"); !ok {
-			ttsPath := filepath.Join(baseDir, "tts")
+			_ = os.MkdirAll(filepath.Join(cacheDir, "zop", "tts"), 0700)
+			ttsPath := filepath.Join(cacheDir, "zop", "tts")
 			_ = os.Setenv("ZOP_TTS_MODEL", ttsPath)
 		}
 	}

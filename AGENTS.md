@@ -7,6 +7,14 @@
 3. **Always build the binary**: `go build ./...`
 4. **Verify the changes work** by testing the specific functionality that was modified
 
+## Testing and Development
+
+- **Do NOT run tests on the host machine** - even during development, run tests in Docker
+- **Do NOT write temporary files to `/tmp/`** - use `mktemp -d .tmp.XXXXXXXXXX` in the project directory instead
+- **Use Docker for building binaries**: `make build-bin` (uses the Dockerfile which has all build dependencies)
+
+See the Makefile for available test targets (`test-unit`, `test-integration`, `test-e2e`, `test`, `test-host`). Prefer `test-host` only if whisper.cpp and sherpa-onnx are already built locally.
+
 
 <!-- BEGIN DINGLES INTEGRATION -->
 
