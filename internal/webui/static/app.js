@@ -937,8 +937,15 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   // Server-side TTS: initialize AudioContext if needed
   function initAudioContext(sampleRate) {
     if (ttsCtx && ttsCtx.sampleRate === sampleRate) return;
-    stopSpeech();
+    if (ttsCtx) {
+      if (ttsProcessor) { ttsProcessor.disconnect(); ttsProcessor = null; }
+      ttsCtx.close();
+      ttsCtx = null;
+    }
     ttsCtx = new AudioContext({ sampleRate });
+    ttsCtx.resume().catch(function(e) {
+      console.warn('AudioContext resume failed:', e);
+    });
     const bufferSize = 4096;
     ttsProcessor = ttsCtx.createScriptProcessor(bufferSize, 0, 1);
     ttsProcessor.onaudioprocess = function(e) {
@@ -1014,6 +1021,8 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     ttsQueue = [];
     ttsStartedPlayback = false;
 
+    console.log('[TTS] starting stream, text length:', text.length);
+
     try {
       const res = await fetch('/api/tts/stream', {
         method: 'POST',
@@ -1024,19 +1033,23 @@ const manualControlsModel = document.getElementById('manual-controls-model');
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        console.error('TTS stream failed:', data.error || res.status);
+        console.error('[TTS] stream fetch failed:', data.error || res.status);
         return;
       }
 
       const sampleRate = parseInt(res.headers.get('X-TTS-Sample-Rate')) || 22050;
+      console.log('[TTS] response ok, sample rate:', sampleRate,
+        'content-type:', res.headers.get('Content-Type'));
       ttsSampleRate = sampleRate;
       initAudioContext(sampleRate);
 
+      let totalBytes = 0;
       const reader = res.body.getReader();
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         if (value && value.length > 0) {
+          totalBytes += value.length;
           const oldLen = ttsBytesPending.length;
           const newPending = new Uint8Array(oldLen + value.length);
           newPending.set(ttsBytesPending, 0);
@@ -1064,6 +1077,7 @@ const manualControlsModel = document.getElementById('manual-controls-model');
 
       // Drain any remaining bytes
       // (sherpa-onnx writes complete chunks so there shouldn't be leftovers)
+      console.log('[TTS] stream complete, received', totalBytes, 'bytes');
     } catch (e) {
       if (e.name !== 'AbortError') {
         console.error('TTS error:', e);

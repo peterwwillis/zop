@@ -2,7 +2,6 @@ package webui
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -34,20 +33,20 @@ func (s *Server) handleTTSStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set headers BEFORE streaming to ensure Content-Type is sent
+	// Set ALL headers BEFORE any Write() call — once the body is written,
+	// Go flushes headers and subsequent Header().Set calls are silently ignored.
 	w.Header().Set("Content-Type", "audio/pcm")
+	w.Header().Set("X-TTS-Sample-Rate", "22050")
+	w.Header().Set("X-TTS-Channels", "1")
+	w.Header().Set("X-TTS-Format", "float32")
 
-	sampleRate, err := uc.ctrl.StreamAudio(r.Context(), req.Text, w)
+	log.Printf("[webui] TTS streaming %d chars", len(req.Text))
+
+	_, err = uc.ctrl.StreamAudio(r.Context(), req.Text, w)
 	if err != nil {
 		log.Printf("[webui] TTS stream error: %v", err)
 		return
 	}
-
-	// These headers may be no-ops if body was already written,
-	// but the frontend has fallback defaults (e.g. sampleRate to 22050)
-	w.Header().Set("X-TTS-Sample-Rate", fmt.Sprintf("%d", sampleRate))
-	w.Header().Set("X-TTS-Channels", "1")
-	w.Header().Set("X-TTS-Format", "float32")
 }
 
 func (s *Server) handleTTSStatus(w http.ResponseWriter, r *http.Request) {
