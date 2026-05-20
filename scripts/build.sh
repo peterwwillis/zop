@@ -22,7 +22,6 @@ CONTEXT="${ZOP_DOCKER_CONTEXT}"
 IMAGE="${ZOP_BUILD_IMAGE}"
 BINARY_OUT="${BINARY}"
 
-DOCKER="docker"
 DOCKER="docker --context ${CONTEXT}"
 
 echo "=== Building zop binary in Docker ==="

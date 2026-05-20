@@ -18,11 +18,10 @@ if [ -f "${PROJECT_DIR}/.env.local" ]; then
   set +a
 fi
 
-IMAGE="${ZOP_TEST_IMAGE:-zop-test}"
-CONTEXT="${ZOP_DOCKER_CONTEXT:-default}"
+IMAGE="${ZOP_TEST_IMAGE}"
+CONTEXT="${ZOP_DOCKER_CONTEXT}"
 
-DOCKER="docker"
-[ "${CONTEXT}" != "default" ] && DOCKER="docker --context ${CONTEXT}"
+DOCKER="docker --context ${CONTEXT}"
 
 echo "=== Unit Tests ==="
 

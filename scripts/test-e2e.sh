@@ -22,19 +22,19 @@ fi
 IMAGE="${ZOP_TEST_IMAGE}"
 NETWORK="${ZOP_DOCKER_NETWORK}"
 CONTEXT="${ZOP_DOCKER_CONTEXT}"
-HOST_PORT="${ZOP_WEB_PORT:-18580}"
-PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI:-http://localhost:3000/ws}"
+HOST_PORT="${ZOP_WEB_PORT}"
+PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI}"
 
-DOCKER="docker"
-[ "${CONTEXT}" != "default" ] && DOCKER="docker --context ${CONTEXT}"
+DOCKER="docker --context ${CONTEXT}"
 
 # When running inside Docker on the ai-agent-lab network, reach Playwright
 # by its container name ("playwright"), not localhost.
 # Derive the check host from PLAYWRIGHT_WS (strip scheme and path).
 CHECK_HOST="$(echo "${PLAYWRIGHT_WS}" | sed -E 's|^https?://||' | cut -d: -f1)"
 CHECK_PORT="$(echo "${PLAYWRIGHT_WS}" | sed -E 's|^https?://||' | cut -d: -f2 | cut -d/ -f1)"
-[ -z "${CHECK_PORT}" ] && CHECK_PORT="3000"
-[ -z "${CHECK_HOST}" ] && CHECK_HOST="localhost"
+
+$SCRIPT_DIR/start-playwright.sh
+
 
 echo "=== E2E Tests (Playwright) ==="
 

@@ -21,8 +21,7 @@ fi
 CONTEXT="${ZOP_DOCKER_CONTEXT:-default}"
 IMAGE="${ZOP_TEST_IMAGE:-zop-test}"
 
-DOCKER="docker"
-[ "${CONTEXT}" != "default" ] && DOCKER="docker --context ${CONTEXT}"
+DOCKER="docker --context ${CONTEXT}"
 
 echo "=== Building Docker test image ==="
 $DOCKER build --target test -t "${IMAGE}" "${PROJECT_DIR}"

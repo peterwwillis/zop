@@ -18,11 +18,10 @@ if [ -f "${PROJECT_DIR}/.env.local" ]; then
   set +a
 fi
 
-CONTEXT="${ZOP_DOCKER_CONTEXT:-default}"
-IMAGE="${ZOP_RUNTIME_IMAGE:-zop}"
+CONTEXT="${ZOP_DOCKER_CONTEXT}"
+IMAGE="${ZOP_RUNTIME_IMAGE}"
 
-DOCKER="docker"
-[ "${CONTEXT}" != "default" ] && DOCKER="docker --context ${CONTEXT}"
+DOCKER="docker --context ${CONTEXT}"
 
 echo "=== Building Docker runtime image ==="
 $DOCKER build --target runtime -t "${IMAGE}" "${PROJECT_DIR}"

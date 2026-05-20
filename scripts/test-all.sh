@@ -21,18 +21,15 @@ if [ -f "${PROJECT_DIR}/.env.local" ]; then
   set +a
 fi
 
-IMAGE="${ZOP_TEST_IMAGE:-zop-test}"
-NETWORK="${ZOP_DOCKER_NETWORK:-ai-agent-lab}"
-CONTEXT="${ZOP_DOCKER_CONTEXT:-default}"
-HOST_PORT="${ZOP_WEB_PORT:-18580}"
-LLM_URL="${ZOP_TEST_LLM_URL:-http://localhost:11400/v1}"
-PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI:-http://localhost:3000/ws}"
-TEST_MODEL="${ZOP_TEST_MODEL:-unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL}"
+IMAGE="${ZOP_TEST_IMAGE}"
+NETWORK="${ZOP_DOCKER_NETWORK}"
+CONTEXT="${ZOP_DOCKER_CONTEXT}"
+HOST_PORT="${ZOP_WEB_PORT}"
+LLM_URL="${ZOP_TEST_LLM_URL}"
+PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI}"
+TEST_MODEL="${ZOP_TEST_MODEL}"
 
-DOCKER="docker"
-if [ -n "${CONTEXT}" ] && [ "${CONTEXT}" != "default" ]; then
-  DOCKER="docker --context ${CONTEXT}"
-fi
+DOCKER="docker --context ${CONTEXT}"
 
 PASSED=0
 FAILED=0
@@ -99,46 +96,9 @@ echo ""
 
 # ── Pass 3: E2E Tests ──
 echo "=== Pass 3: E2E Tests ==="
-PLAYWRIGHT_AVAILABLE=false
-if curl -s --max-time 3 "${PLAYWRIGHT_WS}" >/dev/null 2>&1 || \
-   curl -s --max-time 3 "$(echo "${PLAYWRIGHT_WS}" | sed 's|/ws$|/json|')" >/dev/null 2>&1; then
-  PLAYWRIGHT_AVAILABLE=true
-fi
 
-if $PLAYWRIGHT_AVAILABLE; then
-  echo "Playwright available at ${PLAYWRIGHT_WS}"
+$SCRIPT_DIR/test-e2e.sh
 
-  # Start zop web server in Docker on the shared network
-  echo "Starting zop web server..."
-  $DOCKER run -d --rm \
-    --name zop-e2e-server \
-    --network "${NETWORK}" \
-    -p "${HOST_PORT}:8080" \
-    "${IMAGE}" \
-    /usr/local/bin/zop web --addr :8080
-
-  for i in $(seq 1 30); do
-    if curl -s --max-time 1 "http://localhost:${HOST_PORT}/api/health" >/dev/null 2>&1; then
-      echo "Server ready on port ${HOST_PORT}"
-      break
-    fi
-    sleep 1
-  done
-
-  # Run Playwright tests inside Docker, targeting remote WS
-  $DOCKER run --rm \
-    --network "${NETWORK}" \
-    -e PLAYWRIGHT_WS_URI="${PLAYWRIGHT_WS}" \
-    -e ZOP_WEB_URL="http://localhost:${HOST_PORT}" \
-    "${IMAGE}" \
-    bash /playwright/run.sh "http://localhost:${HOST_PORT}" 2>&1 || true
-
-  $DOCKER stop zop-e2e-server 2>/dev/null || true
-  check_pass "E2E tests (attempted)"
-else
-  echo "Playwright not available at ${PLAYWRIGHT_WS} — skipping E2E tests."
-  echo "  Set PLAYWRIGHT_WS_URI to the correct WebSocket endpoint."
-fi
 echo ""
 
 # ── Summary ──

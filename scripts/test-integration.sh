@@ -18,18 +18,13 @@ if [ -f "${PROJECT_DIR}/.env.local" ]; then
   set +a
 fi
 
-IMAGE="${ZOP_TEST_IMAGE:-zop-test}"
-NETWORK="${ZOP_DOCKER_NETWORK:-ai-agent-lab}"
-CONTEXT="${ZOP_DOCKER_CONTEXT:-default}"
-LLM_URL="${ZOP_TEST_LLM_URL:-}"
-TEST_MODEL="${ZOP_TEST_MODEL:-unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL}"
+IMAGE="${ZOP_TEST_IMAGE}"
+NETWORK="${ZOP_DOCKER_NETWORK}"
+CONTEXT="${ZOP_DOCKER_CONTEXT}"
+LLM_URL="${ZOP_TEST_LLM_URL}"
+TEST_MODEL="${ZOP_TEST_MODEL}"
 
-if [ -z "${LLM_URL}" ]; then
-  LLM_URL="http://localhost:11400/v1"
-fi
-
-DOCKER="docker"
-[ "${CONTEXT}" != "default" ] && DOCKER="docker --context ${CONTEXT}"
+DOCKER="docker --context ${CONTEXT}"
 
 echo "=== Integration Tests ==="
 
