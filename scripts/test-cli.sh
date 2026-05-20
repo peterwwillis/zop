@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-set -euo pipefail
 # test-cli.sh — Functional CLI tests: build zop and run every command-line option
 # Run inside the Docker test container or standalone.
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"

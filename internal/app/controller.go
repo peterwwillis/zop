@@ -474,6 +474,16 @@ func (c *Controller) CurrentSession() string {
 	return c.sessionNameLocked()
 }
 
+// SaveCurrentSession persists the current message history to the current session.
+func (c *Controller) SaveCurrentSession() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sessionMgr == nil {
+		return nil
+	}
+	return c.sessionMgr.Save(c.sessionNameLocked(), c.messages)
+}
+
 func (c *Controller) resetMessagesLocked() error {
 	c.messages = nil
 	if c.systemPrompt != "" {

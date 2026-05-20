@@ -42,6 +42,12 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating controller: %w", err)
 	}
+	// Restore the last active session for this user, if any.
+	if last := s.lastSessionStore.Get(sess.Username); last != "" {
+		if err := ctrl.SwitchSession(last); err != nil {
+			log.Printf("[webui] failed to restore session %q: %v", last, err)
+		}
+	}
 	uc = &userController{ctrl: ctrl}
 	s.controllers[cookie.Value] = uc
 	return uc, nil
@@ -99,6 +105,10 @@ func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	// Save current messages before clearing
+	if err := uc.ctrl.SaveCurrentSession(); err != nil {
+		log.Printf("[webui] failed to save session before clear: %v", err)
 	}
 	if err := uc.ctrl.ResetSession(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -163,6 +173,14 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	mu.Unlock()
 
 	_ = sse.WriteEvent("done", "")
+
+	// Persist the last active session for this user
+	if username := s.usernameFromRequest(r); username != "" {
+		sessionName := uc.ctrl.CurrentSession()
+		if err := s.lastSessionStore.Set(username, sessionName); err != nil {
+			log.Printf("[webui] failed to persist last session: %v", err)
+		}
+	}
 }
 
 func (s *Server) handleAgentSwitch(w http.ResponseWriter, r *http.Request) {

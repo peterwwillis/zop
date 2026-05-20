@@ -35,6 +35,9 @@ func (s *Server) handleTTSStream(w http.ResponseWriter, r *http.Request) {
 
 	// Set ALL headers BEFORE any Write() call — once the body is written,
 	// Go flushes headers and subsequent Header().Set calls are silently ignored.
+	// Piper models always generate 22050 Hz audio, so this is hardcoded.
+	// If different TTS engines with other rates are added, this should be
+	// updated to match the model's native sample rate.
 	w.Header().Set("Content-Type", "audio/pcm")
 	w.Header().Set("X-TTS-Sample-Rate", "22050")
 	w.Header().Set("X-TTS-Channels", "1")

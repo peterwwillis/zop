@@ -176,6 +176,19 @@ func generateToken() string {
 	return hex.EncodeToString(b)
 }
 
+// usernameFromRequest extracts the authenticated username from the request cookie.
+func (s *Server) usernameFromRequest(r *http.Request) string {
+	cookie, err := r.Cookie(cookieName)
+	if err != nil {
+		return ""
+	}
+	sess := s.userStore.GetSession(cookie.Value)
+	if sess == nil {
+		return ""
+	}
+	return sess.Username
+}
+
 // authMiddleware protects handlers behind session authentication.
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

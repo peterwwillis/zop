@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-set -euo pipefail
 # test-e2e.sh — Run Playwright E2E tests in Docker against the zop web UI
 # Requires: remote Playwright browser server reachable at PLAYWRIGHT_WS_URI
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -19,21 +19,29 @@ if [ -f "${PROJECT_DIR}/.env.local" ]; then
   set +a
 fi
 
-IMAGE="${ZOP_TEST_IMAGE:-zop-test}"
-NETWORK="${ZOP_DOCKER_NETWORK:-ai-agent-lab}"
-CONTEXT="${ZOP_DOCKER_CONTEXT:-default}"
+IMAGE="${ZOP_TEST_IMAGE}"
+NETWORK="${ZOP_DOCKER_NETWORK}"
+CONTEXT="${ZOP_DOCKER_CONTEXT}"
 HOST_PORT="${ZOP_WEB_PORT:-18580}"
 PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI:-http://localhost:3000/ws}"
 
 DOCKER="docker"
 [ "${CONTEXT}" != "default" ] && DOCKER="docker --context ${CONTEXT}"
 
+# When running inside Docker on the ai-agent-lab network, reach Playwright
+# by its container name ("playwright"), not localhost.
+# Derive the check host from PLAYWRIGHT_WS (strip scheme and path).
+CHECK_HOST="$(echo "${PLAYWRIGHT_WS}" | sed -E 's|^https?://||' | cut -d: -f1)"
+CHECK_PORT="$(echo "${PLAYWRIGHT_WS}" | sed -E 's|^https?://||' | cut -d: -f2 | cut -d/ -f1)"
+[ -z "${CHECK_PORT}" ] && CHECK_PORT="3000"
+[ -z "${CHECK_HOST}" ] && CHECK_HOST="localhost"
+
 echo "=== E2E Tests (Playwright) ==="
 
 # Check Playwright availability
-if ! curl -s --max-time 3 "${PLAYWRIGHT_WS}" >/dev/null 2>&1 && \
-   ! curl -s --max-time 3 "$(echo "${PLAYWRIGHT_WS}" | sed 's|/ws$|/json|')" >/dev/null 2>&1; then
-  echo "ERROR: Playwright not reachable at ${PLAYWRIGHT_WS}"
+if ! curl -s --max-time 3 "http://${CHECK_HOST}:${CHECK_PORT}" >/dev/null 2>&1 && \
+   ! curl -s --max-time 3 "http://${CHECK_HOST}:${CHECK_PORT}/json" >/dev/null 2>&1; then
+  echo "ERROR: Playwright not reachable at ${CHECK_HOST}:${CHECK_PORT}"
   echo "Set PLAYWRIGHT_WS_URI to the correct WebSocket endpoint."
   exit 1
 fi

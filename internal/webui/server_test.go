@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -661,6 +662,116 @@ func TestHandleSessionMove(t *testing.T) {
 	req.AddCookie(cookie)
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+// ── LastSessionStore ───────────────────────────────────────────────────
+
+func TestLastSessionStore(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "last_session.json")
+
+	ls, err := newLastSessionStore(path)
+	require.NoError(t, err)
+	require.Empty(t, ls.Get("user1"))
+
+	// Set and get
+	require.NoError(t, ls.Set("user1", "session-a"))
+	require.Equal(t, "session-a", ls.Get("user1"))
+	require.Empty(t, ls.Get("user2"))
+
+	// Overwrite
+	require.NoError(t, ls.Set("user1", "session-b"))
+	require.Equal(t, "session-b", ls.Get("user1"))
+
+	// Clear
+	require.NoError(t, ls.Set("user1", ""))
+	require.Empty(t, ls.Get("user1"))
+
+	// Persistence
+	require.NoError(t, ls.Set("user1", "session-c"))
+	ls2, err := newLastSessionStore(path)
+	require.NoError(t, err)
+	require.Equal(t, "session-c", ls2.Get("user1"))
+}
+
+func TestLastSessionStoreLoadErrors(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "bad.json")
+	require.NoError(t, os.WriteFile(path, []byte("not json"), 0600))
+	_, err := newLastSessionStore(path)
+	require.Error(t, err)
+}
+
+// ── Session Persistence ────────────────────────────────────────────────
+
+func TestSessionSwitchPersistsLastSession(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Switch to a named session
+	body, _ := json.Marshal(map[string]string{"name": "persisted-session"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions/persisted-session/switch", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Verify last session was stored
+	require.Equal(t, "persisted-session", srv.lastSessionStore.Get("admin"))
+}
+
+func TestSessionCreatePersistsLastSession(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	body, _ := json.Marshal(map[string]string{"name": "created-session"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	require.Equal(t, "created-session", srv.lastSessionStore.Get("admin"))
+}
+
+func TestChatClearDoesNotLoseSession(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Create a named session
+	body, _ := json.Marshal(map[string]string{"name": "my-session"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Clear chat (should not lose the session file)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/chat/clear", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Verify the session still exists in the list
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	sessions, ok := resp["sessions"].([]interface{})
+	require.True(t, ok)
+	// Session names include the agent suffix (e.g. "my-session-default")
+	found := false
+	for _, s := range sessions {
+		if sStr, ok := s.(string); ok && strings.Contains(sStr, "my-session") {
+			found = true
+			break
+		}
+	}
+	require.True(t, found, "session 'my-session' should still exist after clear")
 }
 
 // ── Login edge cases ───────────────────────────────────────────────────

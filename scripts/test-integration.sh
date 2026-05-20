@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
 # test-integration.sh — Run integration tests against a real LLM in Docker
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"

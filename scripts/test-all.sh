@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-set -euo pipefail
 # test-all.sh — Run all zop tests in Docker, three passes
 # Pass 1: Unit tests (fast, no network)
 # Pass 2: Integration tests (requires LLM, skips if unavailable)
 # Pass 3: E2E tests (requires Playwright, skips if unavailable)
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"

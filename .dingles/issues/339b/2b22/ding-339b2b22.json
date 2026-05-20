@@ -4,7 +4,7 @@
   "description": "Create a standalone Dockerfile that only builds sherpa-onnx in Docker. This should be completely independent of the rest of the zop project - just getting sherpa-onnx to build in Docker. The goal is to isolate and understand the onnxruntime headers issue.",
   "type": "task",
   "priority": 0,
-  "status": "completed",
+  "status": "closed",
   "assignee": "peterw",
   "created_at": "2026-05-12T00:23:25.422063605Z",
   "updated_at": "2026-05-12T00:23:41.336034553Z",

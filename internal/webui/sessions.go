@@ -3,6 +3,7 @@ package webui
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -117,6 +118,63 @@ func (f *FolderStore) ListByFolder() map[string][]string {
 	return result
 }
 
+// LastSessionStore persists the last active session name per web user.
+type LastSessionStore struct {
+	mu       sync.Mutex
+	path     string
+	sessions map[string]string // username -> last session name
+}
+
+func newLastSessionStore(path string) (*LastSessionStore, error) {
+	if path == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			dir = "."
+		}
+		path = filepath.Join(dir, "zop", "web_last_session.json")
+	}
+	ls := &LastSessionStore{path: path, sessions: make(map[string]string)}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ls, nil
+		}
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &ls.sessions); err != nil {
+		return nil, fmt.Errorf("parsing last session store: %w", err)
+	}
+	return ls, nil
+}
+
+func (l *LastSessionStore) save() error {
+	if err := os.MkdirAll(filepath.Dir(l.path), 0700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(l.sessions, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(l.path, data, 0600)
+}
+
+func (l *LastSessionStore) Get(username string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.sessions[username]
+}
+
+func (l *LastSessionStore) Set(username, session string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if session == "" {
+		delete(l.sessions, username)
+	} else {
+		l.sessions[username] = session
+	}
+	return l.save()
+}
+
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -200,6 +258,12 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 	if req.Folder != "" {
 		_ = s.folderStore.SetFolder(req.Name, req.Folder)
 	}
+	// Persist the last active session for this user
+	if username := s.usernameFromRequest(r); username != "" {
+		if err := s.lastSessionStore.Set(username, req.Name); err != nil {
+			log.Printf("[webui] failed to persist last session: %v", err)
+		}
+	}
 	writeJSON(w, map[string]string{"status": "ok", "session": req.Name})
 }
 
@@ -223,6 +287,12 @@ func (s *Server) handleSessionSwitch(w http.ResponseWriter, r *http.Request) {
 	if err := uc.ctrl.SwitchSession(req.Name); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	// Persist the last active session for this user
+	if username := s.usernameFromRequest(r); username != "" {
+		if err := s.lastSessionStore.Set(username, req.Name); err != nil {
+			log.Printf("[webui] failed to persist last session: %v", err)
+		}
 	}
 	writeJSON(w, map[string]string{"status": "ok", "session": req.Name})
 }
@@ -304,6 +374,14 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 	if folder != "" {
 		_ = s.folderStore.SetFolder(oldName, "")
 		_ = s.folderStore.SetFolder(req.NewName, folder)
+	}
+	// Update last session reference if the renamed session was the current one
+	if username := s.usernameFromRequest(r); username != "" {
+		if current := s.lastSessionStore.Get(username); current == oldName {
+			if err := s.lastSessionStore.Set(username, req.NewName); err != nil {
+				log.Printf("[webui] failed to persist last session: %v", err)
+			}
+		}
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
 }

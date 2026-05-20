@@ -33,6 +33,7 @@ type Server struct {
 	userStore          *UserStore
 	folderStore        *FolderStore
 	providerModelsStore *ProviderModelsStore
+	lastSessionStore   *LastSessionStore
 	controllers        map[string]*userController
 	ctrlMu             sync.Mutex
 	modelCache         map[string]modelCacheEntry
@@ -57,12 +58,17 @@ func NewServer(addr string, controller *zopapp.Controller, logManager *LogManage
 	if err != nil {
 		return nil, err
 	}
+	lastSessionStore, err := newLastSessionStore("")
+	if err != nil {
+		return nil, err
+	}
 	s := &Server{
 		addr:                addr,
 		configPath:          controller.ConfigPath(),
 		userStore:           userStore,
 		folderStore:         folderStore,
 		providerModelsStore: providerModelsStore,
+		lastSessionStore:   lastSessionStore,
 		controllers:         make(map[string]*userController),
 		modelCache:          make(map[string]modelCacheEntry),
 		logManager:          logManager,
