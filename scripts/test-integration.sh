@@ -26,19 +26,30 @@ TEST_MODEL="${ZOP_TEST_MODEL}"
 
 DOCKER="docker --context ${CONTEXT}"
 
-echo "=== Integration Tests ==="
+echo "=== Integration Pre-flight Checks ==="
 
-# Check LLM availability
-if ! curl -s --max-time 3 "${LLM_URL%/v1}/health" >/dev/null 2>&1 && \
-   ! curl -s --max-time 3 "${LLM_URL}" >/dev/null 2>&1; then
-  echo "WARNING: LLM not reachable at ${LLM_URL}"
-  echo "Skipping integration tests."
-  echo "  Set ZOP_TEST_LLM_URL or start your LLM to enable."
-  exit 0
+# 1. Check ZOP_TEST_LLM_URL is non-empty
+if [ -z "${LLM_URL}" ]; then
+  echo "FATAL: ZOP_TEST_LLM_URL is not set"
+  echo "FATAL: Set ZOP_TEST_LLM_URL to your LLM server endpoint"
+  echo "FATAL: Example: export ZOP_TEST_LLM_URL=\"http://localhost:11434/v1\""
+  exit 1
 fi
+echo "LLM URL: ${LLM_URL}"
 
-echo "LLM available at ${LLM_URL}"
+# 2. Check LLM is reachable
+if ! curl -s --max-time 5 "${LLM_URL%/v1}/health" >/dev/null 2>&1 && \
+   ! curl -s --max-time 5 "${LLM_URL}" >/dev/null 2>&1; then
+  echo "FATAL: LLM not reachable at ${LLM_URL}"
+  echo "FATAL: Check that your LLM server is running and ZOP_TEST_LLM_URL is correct"
+  echo "FATAL: Integration tests require a real LLM to run"
+  exit 1
+fi
+echo "LLM is reachable at ${LLM_URL}"
 echo "Model: ${TEST_MODEL}"
+
+echo ""
+echo "=== Integration Tests ==="
 
 # Build Docker image (provides whisper/sherpa libs for CGO)
 $DOCKER build --target test -t "${IMAGE}" "${PROJECT_DIR}"

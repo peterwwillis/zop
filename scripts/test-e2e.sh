@@ -33,20 +33,42 @@ DOCKER="docker --context ${CONTEXT}"
 CHECK_HOST="$(echo "${PLAYWRIGHT_WS}" | sed -E 's|^https?://||' | cut -d: -f1)"
 CHECK_PORT="$(echo "${PLAYWRIGHT_WS}" | sed -E 's|^https?://||' | cut -d: -f2 | cut -d/ -f1)"
 
-$SCRIPT_DIR/start-playwright.sh
+echo "=== E2E Pre-flight Checks ==="
 
-
-echo "=== E2E Tests (Playwright) ==="
-
-# Check Playwright availability
-if ! curl -s --max-time 3 "http://${CHECK_HOST}:${CHECK_PORT}" >/dev/null 2>&1 && \
-   ! curl -s --max-time 3 "http://${CHECK_HOST}:${CHECK_PORT}/json" >/dev/null 2>&1; then
-  echo "ERROR: Playwright not reachable at ${CHECK_HOST}:${CHECK_PORT}"
-  echo "Set PLAYWRIGHT_WS_URI to the correct WebSocket endpoint."
+# 1. Check PLAYWRIGHT_WS_URI is non-empty
+if [ -z "${PLAYWRIGHT_WS}" ]; then
+  echo "FATAL: PLAYWRIGHT_WS_URI is not set"
+  echo "FATAL: Set PLAYWRIGHT_WS_URI to the Playwright browser server WebSocket endpoint"
+  echo "FATAL: Example: export PLAYWRIGHT_WS_URI=\"ws://localhost:9222/ws\""
   exit 1
 fi
+echo "Playwright WS URI: ${PLAYWRIGHT_WS}"
 
-echo "Playwright available at ${PLAYWRIGHT_WS}"
+# 2. Start Playwright container (if not already running)
+$SCRIPT_DIR/start-playwright.sh
+
+# 3. Check Playwright container is running
+PLAYWRIGHT_CONTAINER="${PLAYWRIGHT_CONTAINER_NAME:-zop-playwright}"
+if ! $DOCKER ps --format '{{.Names}}' | grep -q "^${PLAYWRIGHT_CONTAINER}$"; then
+  echo "FATAL: Playwright container '${PLAYWRIGHT_CONTAINER}' is not running"
+  echo "FATAL: Run '$SCRIPT_DIR/start-playwright.sh' to start it"
+  $DOCKER ps -a --filter "name=${PLAYWRIGHT_CONTAINER}" 2>/dev/null || true
+  exit 1
+fi
+echo "Playwright container '${PLAYWRIGHT_CONTAINER}' is running"
+
+# 4. Check Playwright WS endpoint is reachable
+if ! curl -s --max-time 5 "http://${CHECK_HOST}:${CHECK_PORT}" >/dev/null 2>&1 && \
+   ! curl -s --max-time 5 "http://${CHECK_HOST}:${CHECK_PORT}/json" >/dev/null 2>&1; then
+  echo "FATAL: Playwright not reachable at ${CHECK_HOST}:${CHECK_PORT}"
+  echo "FATAL: Check that the Playwright browser server is running and WS endpoint is accessible"
+  echo "FATAL: Set PLAYWRIGHT_WS_URI to the correct WebSocket endpoint"
+  exit 1
+fi
+echo "Playwright WebSocket endpoint is reachable at ${CHECK_HOST}:${CHECK_PORT}"
+
+echo ""
+echo "=== E2E Tests (Playwright) ==="
 
 # Build test image
 $DOCKER build --target test -t "${IMAGE}" "${PROJECT_DIR}"

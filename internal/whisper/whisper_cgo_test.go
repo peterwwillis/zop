@@ -3,6 +3,7 @@
 package whisper
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"testing"
@@ -10,8 +11,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMain(m *testing.M) {
+	modelPath := defaultModelPath()
+	if _, err := os.Stat(modelPath); os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "FATAL: whisper model not found at %q\n", modelPath)
+		fmt.Fprintf(os.Stderr, "FATAL: set ZOP_WHISPER_MODEL to point to a valid whisper model file\n")
+		os.Exit(1)
+	} else if err != nil {
+		fmt.Fprintf(os.Stderr, "FATAL: cannot stat whisper model at %q: %v\n", modelPath, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
 // TestWhisperModelAvailable checks if the whisper model is available.
-// If not, it skips the test gracefully.
+// If not, it fails the test binary immediately via TestMain pre-flight.
 func TestWhisperModelAvailable(t *testing.T) {
 	modelPath := defaultModelPath()
 	_, err := os.Stat(modelPath)
