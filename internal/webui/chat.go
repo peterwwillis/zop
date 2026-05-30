@@ -1,0 +1,511 @@
+package webui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	zopapp "github.com/peterwwillis/zop/internal/app"
+	"github.com/peterwwillis/zop/internal/config"
+	"github.com/peterwwillis/zop/internal/provider"
+)
+
+// userController wraps a zopapp.Controller for a web session.
+type userController struct {
+	ctrl *zopapp.Controller
+}
+
+func (s *Server) getUserController(r *http.Request) (*userController, error) {
+	cookie, err := r.Cookie(cookieName)
+	if err != nil {
+		return nil, fmt.Errorf("no session cookie")
+	}
+	sess := s.userStore.GetSession(cookie.Value)
+	if sess == nil {
+		return nil, fmt.Errorf("invalid session")
+	}
+
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
+
+	uc, ok := s.controllers[cookie.Value]
+	if ok && uc.ctrl != nil {
+		return uc, nil
+	}
+
+	ctrl, err := zopapp.NewController(s.configPath, sess.Username, "", zopapp.WithTTS(true))
+	if err != nil {
+		return nil, fmt.Errorf("creating controller: %w", err)
+	}
+	// Restore the last active session for this user, if any.
+	if last := s.lastSessionStore.Get(sess.Username); last != "" {
+		if err := ctrl.SwitchSession(last); err != nil {
+			log.Printf("[webui] failed to restore session %q: %v", last, err)
+		}
+	}
+	uc = &userController{ctrl: ctrl}
+	s.controllers[cookie.Value] = uc
+	return uc, nil
+}
+
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	agents := uc.ctrl.AgentNames()
+	activeAgent := uc.ctrl.ActiveAgent()
+	providers := uc.ctrl.ProviderNames()
+	currentProvider := uc.ctrl.CurrentProviderName()
+	currentModel := uc.ctrl.CurrentModelName()
+	models := uc.ctrl.ModelNames()
+
+	writeJSON(w, map[string]interface{}{
+		"agents":           agents,
+		"active_agent":     activeAgent,
+		"providers":        providers,
+		"current_provider": currentProvider,
+		"current_model":    currentModel,
+		"models":           models,
+	})
+}
+
+func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	msgs := uc.ctrl.Messages()
+	writeJSON(w, map[string]interface{}{"messages": msgs})
+}
+
+func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	// Save current messages before clearing
+	if err := uc.ctrl.SaveCurrentSession(); err != nil {
+		log.Printf("[webui] failed to save session before clear: %v", err)
+	}
+	if err := uc.ctrl.ResetSession(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var req struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	req.Prompt = strings.TrimSpace(req.Prompt)
+	if req.Prompt == "" {
+		writeError(w, http.StatusBadRequest, "empty prompt")
+		return
+	}
+
+	sse, err := newSSEWriter(w)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "streaming not supported")
+		return
+	}
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	var mu sync.Mutex
+	var fullResponse string
+
+	streamFunc := func(chunk string) {
+		mu.Lock()
+		fullResponse += chunk
+		mu.Unlock()
+		_ = sse.WriteEvent("chunk", chunk)
+	}
+
+	resp, sendErr := uc.ctrl.SendPrompt(ctx, req.Prompt, streamFunc)
+	if sendErr != nil {
+		_ = sse.WriteEvent("error", sendErr.Error())
+		return
+	}
+
+	mu.Lock()
+	if fullResponse == "" && resp != "" {
+		_ = sse.WriteEvent("chunk", resp)
+	}
+	mu.Unlock()
+
+	_ = sse.WriteEvent("done", "")
+
+	// Persist the last active session for this user
+	if username := s.usernameFromRequest(r); username != "" {
+		sessionName := uc.ctrl.CurrentSession()
+		if err := s.lastSessionStore.Set(username, sessionName); err != nil {
+			log.Printf("[webui] failed to persist last session: %v", err)
+		}
+	}
+}
+
+func (s *Server) handleAgentSwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var req struct {
+		Agent string `json:"agent"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if err := uc.ctrl.SetAgent(req.Agent); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"status": "ok", "agent": uc.ctrl.ActiveAgent()})
+}
+
+func (s *Server) handleProviderSwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var req struct {
+		Provider string `json:"provider"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if err := uc.ctrl.SetProviderByName(req.Provider); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Persist provider change to config so it survives controller recreation.
+	if err := persistAgentField(uc.ctrl, "provider", req.Provider); err != nil {
+		log.Printf("[webui] warning: failed to persist provider change: %v", err)
+	}
+	writeJSON(w, map[string]string{"status": "ok", "provider": req.Provider})
+}
+
+func (s *Server) handleModelSwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var req struct {
+		Model string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if err := uc.ctrl.SetModel(req.Model); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Persist model change to config so it survives controller recreation.
+	if err := persistAgentField(uc.ctrl, "model", req.Model); err != nil {
+		log.Printf("[webui] warning: failed to persist model change: %v", err)
+	}
+	writeJSON(w, map[string]string{"status": "ok", "model": req.Model})
+}
+
+func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	name := strings.TrimPrefix(r.URL.Path, "/api/providers/")
+	name = strings.TrimSuffix(name, "/models")
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "missing provider name")
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		s.handleProviderModelsGet(w, r, uc, name)
+	case http.MethodPost:
+		s.handleProviderModelsDiscover(w, r, uc, name)
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleProviderModelsGet(w http.ResponseWriter, r *http.Request, uc *userController, name string) {
+	// Check cache first
+	s.ctrlMu.Lock()
+	if s.modelCache == nil {
+		s.modelCache = make(map[string]modelCacheEntry)
+	}
+	entry, ok := s.modelCache[name]
+	s.ctrlMu.Unlock()
+	if ok && time.Since(entry.time) < 5*time.Minute {
+		writeJSON(w, map[string]interface{}{"models": entry.models})
+		return
+	}
+
+	cfg := uc.ctrl.Config()
+	prov, err := provider.NewProvider(name, cfg)
+	if err != nil {
+		writeJSON(w, map[string]interface{}{
+			"models": []provider.ModelInfo{},
+			"error":  err.Error(),
+		})
+		return
+	}
+
+	models, err := prov.ListModels(r.Context())
+	if err != nil {
+		writeJSON(w, map[string]interface{}{
+			"models": []provider.ModelInfo{},
+			"error":  err.Error(),
+		})
+		return
+	}
+
+	// Update cache
+	s.ctrlMu.Lock()
+	s.modelCache[name] = modelCacheEntry{models: models, time: time.Now()}
+	s.ctrlMu.Unlock()
+
+	writeJSON(w, map[string]interface{}{"models": models})
+}
+
+func (s *Server) handleProviderModelsDiscover(w http.ResponseWriter, r *http.Request, uc *userController, name string) {
+	cfg := uc.ctrl.Config()
+	prov, err := provider.NewProvider(name, cfg)
+	if err != nil {
+		writeJSON(w, map[string]interface{}{
+			"models": []provider.ModelInfo{},
+			"error":  err.Error(),
+		})
+		return
+	}
+
+	models, err := prov.ListModels(r.Context())
+	if err != nil {
+		writeJSON(w, map[string]interface{}{
+			"models": []provider.ModelInfo{},
+			"error":  err.Error(),
+		})
+		return
+	}
+
+	// Mark each model with its provider origin
+	for i := range models {
+		models[i].Provider = name
+	}
+
+	// Save to persistent store
+	if s.providerModelsStore != nil {
+		s.providerModelsStore.Set(name, models)
+		if saveErr := s.providerModelsStore.Save(); saveErr != nil {
+			log.Printf("[webui] failed to save provider models: %v", saveErr)
+		}
+	}
+
+	// Add discovered models to config's models section.
+	// Remove previously auto-loaded models for this provider first,
+	// so models removed from the provider are cleaned up.
+	if cfg.Models == nil {
+		cfg.Models = make(map[string]config.ModelConfig)
+	}
+	for mName, mCfg := range cfg.Models {
+		if mCfg.AutoLoaded && mCfg.Provider == name {
+			delete(cfg.Models, mName)
+		}
+	}
+	for _, m := range models {
+		modelName := m.ID
+		if modelName == "" {
+			modelName = m.Name
+		}
+		if modelName == "" {
+			continue
+		}
+		// Only add if not already present (manually configured models take precedence)
+		if _, exists := cfg.Models[modelName]; !exists {
+			cfg.Models[modelName] = config.ModelConfig{
+				ModelID:       modelName,
+				MatchMode:     "glob",
+				MaxTokens:     4096,
+				Temperature:   1.0,
+				TopP:          1.0,
+				TopK:          0,
+				RepeatPenalty: 0,
+				AutoLoaded:    true,
+				Provider:      name,
+			}
+		}
+	}
+
+	// Persist autoloaded models to config file
+	if err := persistAutoloadedModels(uc.ctrl, name, models); err != nil {
+		log.Printf("[webui] failed to persist autoloaded models: %v", err)
+	}
+
+	// Update cache
+	s.ctrlMu.Lock()
+	if s.modelCache == nil {
+		s.modelCache = make(map[string]modelCacheEntry)
+	}
+	s.modelCache[name] = modelCacheEntry{models: models, time: time.Now()}
+	s.ctrlMu.Unlock()
+
+	writeJSON(w, map[string]interface{}{
+		"models":     models,
+		"discovered": len(models),
+	})
+}
+
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	models, err := uc.ctrl.Provider().ListModels(r.Context())
+	if err != nil {
+		writeJSON(w, map[string]interface{}{
+			"models": []provider.ModelInfo{},
+			"error":  err.Error(),
+		})
+		return
+	}
+	writeJSON(w, map[string]interface{}{"models": models})
+}
+
+// persistAgentField updates a single field for the active agent in the on-disk
+// config so that runtime provider/model changes survive controller recreation.
+func persistAgentField(ctrl *zopapp.Controller, field string, value string) error {
+	path := ctrl.ConfigPath()
+	raw, err := config.LoadRaw(path)
+	if err != nil {
+		return fmt.Errorf("loading raw config: %w", err)
+	}
+	agent := ctrl.ActiveAgent()
+	agents, ok := raw["agents"]
+	if !ok {
+		agents = make(map[string]map[string]interface{})
+		raw["agents"] = agents
+	}
+	acfg, ok := agents[agent]
+	if !ok {
+		acfg = make(map[string]interface{})
+		agents[agent] = acfg
+	}
+	acfg[field] = value
+	return config.WriteRaw(path, raw)
+}
+
+// persistAutoloadedModels saves autoloaded models for a provider to the config file.
+func persistAutoloadedModels(ctrl *zopapp.Controller, providerName string, models []provider.ModelInfo) error {
+	path := ctrl.ConfigPath()
+	raw, err := config.LoadRaw(path)
+	if err != nil {
+		return fmt.Errorf("loading raw config: %w", err)
+	}
+
+	if raw["models"] == nil {
+		raw["models"] = make(map[string]map[string]interface{})
+	}
+
+	// Remove previously auto-loaded models for this provider
+	for mName, mCfg := range raw["models"] {
+		if auto, ok := mCfg["auto_loaded"]; ok && auto == true {
+			if prov, ok := mCfg["provider"]; ok && prov == providerName {
+				delete(raw["models"], mName)
+			}
+		}
+	}
+
+	// Add new models
+	for _, m := range models {
+		modelName := m.ID
+		if modelName == "" {
+			modelName = m.Name
+		}
+		if modelName == "" {
+			continue
+		}
+		if _, exists := raw["models"][modelName]; !exists {
+			raw["models"][modelName] = map[string]interface{}{
+				"model_id":       modelName,
+				"match_mode":     "glob",
+				"max_tokens":     4096,
+				"temperature":    1.0,
+				"top_p":          1.0,
+				"top_k":          0,
+				"repeat_penalty": 0,
+				"auto_loaded":    true,
+				"provider":       providerName,
+			}
+		}
+	}
+
+	return config.WriteRaw(path, raw)
+}

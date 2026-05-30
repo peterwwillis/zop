@@ -1,0 +1,14 @@
+{
+  "id": "ding-bbc3fe51",
+  "title": "Fix TTS in web UI, add request/response logging, add stop speech/response controls",
+  "description": "Multiple issues:\n\n1. **Log viewer empty**: Status bar opens log modal but shows nothing. HTTP request logs should include status codes. Debug mode should log responses. Verbose mode should log request details.\n\n2. **TTS plays via CLI backend instead of browser**: Browser shows speaker icon but muting browser tab doesn't stop audio - zop CLI process is playing audio via tts.Speaker instead of streaming to browser. Web UI TTS should either stream audio bytes to browser or exclusively use browser speechSynthesis.\n\n3. **No stop speech/response controls**: Need a stop button and Escape key handler that stops both TTS playback and ongoing LLM streaming response.",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "assignee": "peterw",
+  "created_at": "2026-04-27T05:08:45.162620109Z",
+  "updated_at": "2026-04-27T05:14:54.51800229Z",
+  "closed_at": "2026-04-27T05:14:54.51800229Z",
+  "version": 3,
+  "hash": "b69753d0ef3eaffcf3ee9f9d6c134e26e6030ca4fd99ce4236b6ecb842766e53"
+}

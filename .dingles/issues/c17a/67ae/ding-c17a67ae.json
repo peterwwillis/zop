@@ -1,0 +1,16 @@
+{
+  "id": "ding-c17a67ae",
+  "title": "Bug 3: Show agent OR provider+model, not both",
+  "description": "The web UI should show the user EITHER an 'agent', OR a combination of provider + model (which is what an agent is). Showing an agent next to provider and model dropdowns is confusing. Need to redesign so users pick either an agent (which implicitly sets provider+model) or pick provider+model individually.",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "depends_on": [
+    "ding-33afa6e3"
+  ],
+  "created_at": "2026-05-15T06:33:02.026367171Z",
+  "updated_at": "2026-05-15T06:52:53.176062805Z",
+  "closed_at": "2026-05-15T06:52:53.176062805Z",
+  "version": 2,
+  "hash": "f5e6b883c7aeeb8b50ef445ccc32bb96f22d6c58217bcac7f740f3fffe0a17b6"
+}

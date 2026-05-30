@@ -17,7 +17,9 @@
 9. [MCP Integration](#9-mcp-integration)
 10. [Audio Features](#10-audio-features)
 11. [Mobile UI](#11-mobile-ui)
-12. [Build System](#12-build-system)
+12. [Web UI](#12-web-ui)
+13. [Build System](#13-build-system)
+14. [Models API](#14-models-api)
 
 ---
 
@@ -43,7 +45,7 @@ cmd/
 
 internal/
 ├── app/
-│   ├── controller.go      # Core controller for mobile UI
+│   ├── controller.go      # Core controller (mobile + web UI)
 │   └── prompt.go         # Prompt template system
 ├── chat/
 │   ├── session.go        # Session management
@@ -53,9 +55,12 @@ internal/
 │   ├── chat.go          # Chat subcommands
 │   ├── config.go        # Config subcommands
 │   ├── version.go       # Version command
+│   ├── web.go           # `zop web` subcommand
 │   └── cli_test.go      # CLI tests
 ├── config/
-│   └── config.go        # TOML config loading
+│   ├── config.go        # TOML config loading/saving
+│   └── configs/
+│       └── default.toml # Default config template
 ├── mcp/
 │   └── mcp.go           # MCP client implementation
 ├── provider/
@@ -76,12 +81,26 @@ internal/
 │   ├── tts_stub.go      # Stub when disabled
 │   ├── audio.go         # Audio playback
 │   └── text_utils.go    # Text sanitization
-└── mobileui/
-    └── ui.go            # Fyne mobile UI
-
-internal/config/
-├── configs/
-│   └── default.toml     # Default config template
+├── mobileui/
+│   └── ui.go            # Fyne mobile UI
+└── webui/               # Web UI HTTP server and API
+    ├── server.go         # HTTP server, middleware, SSE
+    ├── auth.go           # UserStore + bcrypt + cookie sessions
+    ├── auth_test.go      # Auth handler tests
+    ├── chat.go           # Chat API (messages, send, agent/provider/model switch)
+    ├── config_api.go     # Full config editor GET/SAVE
+    ├── sessions.go       # Session/folder management API
+    ├── settings.go       # Settings, tools toggle endpoints
+    ├── logger.go         # Circular log buffer + stderr capture
+    ├── provider_models.go # Persistent provider model store
+    ├── transcribe.go     # MediaRecorder audio -> whisper STT
+    ├── server_test.go    # Handler tests
+    ├── folder_store_test.go # FolderStore tests
+    ├── test_frontend.py  # Playwright integration tests
+    └── static/
+        ├── index.html    # SPA markup
+        ├── app.css       # Dark/light theme, responsive layout
+        └── app.js        # Frontend application logic
 ```
 
 ---
@@ -650,9 +669,331 @@ Uses shared `Controller` from `internal/app`:
 
 ---
 
-## 12. Build System
+## 12. Web UI
 
-### 12.1 Build Tags
+### 12.1 Overview
+
+The Web UI provides a ChatGPT-like browser interface for zop. It is a single-page application (SPA) served by an embedded Go HTTP server. The UI supports multiple concurrent users with per-user controller isolation, session management, real-time chat via Server-Sent Events (SSE), provider/model discovery, a comprehensive settings editor, speech-to-text via backend transcription, and text-to-speech via the browser.
+
+**Design goals**:
+- Work on Chrome and Firefox, on Linux, Windows, macOS, iOS, and Android.
+- Use the oldest, simplest methods to retain backwards compatibility.
+- Support mobile and desktop views.
+- Support dark mode and light mode (default based on system setting).
+- Unify look and functionality with the Android (Fyne) app where possible.
+
+### 12.2 Architecture
+
+```
+Browser (SPA)
+    │
+    ▼
+HTTP Server (internal/webui/server.go)
+    ├── Static file handler (embedded HTML/CSS/JS via go:embed)
+    ├── Middleware stack: recover → logging (status code + duration) → auth
+    ├── API handlers (JSON + SSE)
+    ├── Per-user Controller map (lazy init, invalidated on config save)
+    ├── FolderStore (session → folder mappings)
+    ├── ProviderModelsStore (discovered models per provider)
+    └── LogManager (circular buffer + optional log file)
+```
+
+**Key packages**:
+
+| File | Purpose |
+|------|---------|
+| `internal/webui/server.go` | HTTP server, middleware, SSE writer, route setup |
+| `internal/webui/auth.go` | UserStore with bcrypt + secure cookie sessions |
+| `internal/webui/chat.go` | Chat endpoints, agent/provider/model switching |
+| `internal/webui/config_api.go` | Full config editor (GET /api/config/full, POST /api/config/save) |
+| `internal/webui/sessions.go` | Session/folder CRUD API |
+| `internal/webui/settings.go` | Settings, tools toggle, TTS status |
+| `internal/webui/logger.go` | CircularBuffer + LogManager (stderr capture) |
+| `internal/webui/provider_models.go` | JSON-backed persistent model store |
+| `internal/webui/transcribe.go` | Audio upload → ffmpeg → whisper STT |
+| `internal/cli/web.go` | `zop web` CLI subcommand (`--addr`, `--log-file`, `--tts`) |
+
+### 12.3 Authentication
+
+- **UserStore**: JSON file storing bcrypt-hashed passwords (`~/.config/zop/web_users.json`)
+- **Default user**: `admin` / `admin` created automatically if no users exist
+- **Sessions**: 32-byte random tokens stored in `HttpOnly`, `Secure`, `SameSite=Lax` cookies with 2-week expiry
+- **Middleware**: Protects all `/api/*` routes except `/api/health`, `/api/login`, `/api/logout`
+- **Logout**: POST to `/api/logout` clears the cookie and reloads the page
+
+### 12.4 Frontend
+
+A vanilla JavaScript SPA with no external build step or framework dependencies.
+
+| File | Purpose |
+|------|---------|
+| `static/index.html` | Single-page markup |
+| `static/app.css` | CSS custom properties for dark/light mode, responsive layout |
+| `static/app.js` | Application logic (~1100 lines) |
+
+**Layout**:
+- **Login screen**: Centered form, auto-redirects if session cookie is valid
+- **Sidebar** (260px, collapsible on mobile): Chat sessions nested in folders, new chat button, new folder button, settings/theme/logout buttons
+- **Chat area**: Status bar, chat header (editable title + provider/agent/model selectors), message list, input area
+- **Settings modal**: 8-tab config editor with save action
+- **Log viewer modal**: Terminal-style output polling `/api/logs` every 2 seconds
+
+**Theme system**:
+- CSS custom properties (`:root` variables for colors)
+- `data-theme="dark"` / `data-theme="light"` on `<html>`
+- `prefers-color-scheme: dark` media query as default fallback
+- Theme preference persisted in `localStorage`
+
+**Responsive behavior**:
+- Desktop: Fixed sidebar + flexible chat area
+- Mobile (`max-width: 768px`): Sidebar fixed off-screen, hamburger menu toggles it
+
+### 12.5 API Endpoints
+
+| Method | Endpoint | Auth | Description |
+|--------|----------|------|-------------|
+| GET | `/api/health` | No | Health check |
+| POST | `/api/login` | No | Authenticate, set session cookie |
+| POST | `/api/logout` | No | Clear session cookie |
+| GET | `/api/config` | Yes | List agents, active agent, providers, current provider/model |
+| POST | `/api/agent/switch` | Yes | Switch active agent (reloads controller) |
+| POST | `/api/provider/switch` | Yes | Switch provider (persists to config) |
+| POST | `/api/model/switch` | Yes | Switch model (persists to config) |
+| GET | `/api/models` | Yes | List models from current provider |
+| GET | `/api/providers/{name}/models` | Yes | Get cached models for a provider |
+| POST | `/api/providers/{name}/models` | Yes | Discover models from provider API + persist |
+| GET | `/api/chat/messages` | Yes | Get current session messages |
+| POST | `/api/chat/clear` | Yes | Reset to fresh default session (no delete) |
+| POST | `/api/chat/send` | Yes | Send prompt, returns SSE stream |
+| GET | `/api/sessions` | Yes | List sessions grouped by folder |
+| POST | `/api/sessions` | Yes | Create/switch to a session |
+| POST | `/api/sessions/{name}/switch` | Yes | Switch to existing session |
+| POST | `/api/sessions/{name}/rename` | Yes | Rename a session file |
+| POST | `/api/sessions/{name}/move` | Yes | Move session to a folder |
+| DELETE | `/api/sessions/{name}` | Yes | Delete a session |
+| GET | `/api/folders` | Yes | List folders |
+| POST | `/api/folders` | Yes | Create a folder |
+| DELETE | `/api/folders/{name}` | Yes | Delete a folder |
+| GET | `/api/settings` | Yes | Get settings (tools enabled, TTS availability) |
+| POST | `/api/tools/toggle` | Yes | Enable/disable tool calling |
+| GET | `/api/config/full` | Yes | Full serialized config for editor |
+| POST | `/api/config/save` | Yes | Save config (invalidates cached controller) |
+| GET | `/api/logs` | Yes | Get captured log output |
+| POST | `/api/transcribe` | Yes | Upload audio, return transcribed text |
+
+### 12.6 Chat Streaming
+
+**Protocol**: Server-Sent Events (SSE)
+
+**Request**:
+```http
+POST /api/chat/send
+Content-Type: application/json
+
+{"prompt": "Hello!"}
+```
+
+**Response** (streaming):
+```
+event: chunk
+data: Hello
+
+event: chunk
+data: there
+
+event: done
+data:
+```
+
+Events:
+- `chunk` — Partial response text
+- `error` — Error message
+- `done` — Stream complete (empty payload)
+
+**Implementation notes**:
+- `newSSEWriter` requires the `http.ResponseWriter` to implement `http.Flusher`.
+- The logging middleware wraps responses in `responseRecorder`, which now implements `http.Flusher` by delegating `Flush()` to the underlying writer.
+- The frontend uses `fetch()` with `AbortController` to allow cancellation (stop button + Escape key).
+
+### 12.7 Per-User Controller Management
+
+Each authenticated web user gets an isolated `app.Controller` instance:
+
+```
+controllers map[string]*userController  // keyed by session cookie value
+```
+
+- **Lazy initialization**: Created on first API request for a valid session cookie.
+- **Config path**: All users share the same config file (the server's `configPath`), but each gets their own controller with independent session state.
+- **Invalidation**: When config is saved via `/api/config/save`, the cached controller for that user is deleted from the map. The next request creates a fresh controller with the updated config.
+
+### 12.8 Session and Folder Management
+
+**Storage locations**:
+- Session files: `~/.cache/zop/sessions/<name>.json` (JSONL, one message per line)
+- Folder mappings: `~/.config/zop/web_folders.json`
+
+**Session naming**:
+- Base name provided by user (e.g. `"my-chat"`)
+- Full session name: `<base>-<agent>` (e.g. `"my-chat-default"`)
+- The `sessionNameLocked()` function checks if the base already ends with the agent suffix to avoid double-appending.
+
+**Key operations**:
+- `SwitchSession(name)` — switches to a different session without deleting the current one.
+- `ResetSession()` — resets to a fresh default session (used by "New chat"), does NOT delete any files.
+- `RenameSession(old, new)` — copies messages from old to new, deletes old, updates current session base if needed.
+- `DeleteSession(name)` — deletes a session file, tolerates "does not exist".
+
+**FolderStore** (`internal/webui/sessions.go`):
+- JSON-backed `map[string]string` (session → folder)
+- Thread-safe with mutex
+- Methods: `GetFolder`, `SetFolder`, `ListFolders`, `DeleteFolder`, `RenameFolder`, `ListByFolder`
+
+**Frontend sidebar**:
+- Sessions rendered grouped by folder
+- Hovering a session reveals Move and Delete buttons
+- Clicking a folder name toggles expand/collapse
+
+### 12.9 Agent, Provider, and Model Selection
+
+Three independent dropdowns in the chat header:
+
+1. **Agent select** — Switches the active agent, reloads the controller with the agent's default provider and model.
+2. **Provider select** — Switches the active provider for the current agent. Persists to config via `persistAgentField("provider", ...)`. Does NOT auto-load models.
+3. **Model select** — Switches the active model. Persists to config via `persistAgentField("model", ...)`.
+
+**Model discovery**:
+- `GET /api/providers/{name}/models` returns cached models (5-minute TTL in-memory cache).
+- `POST /api/providers/{name}/models` fetches from the provider API, marks each model with its `Provider` field, saves to `ProviderModelsStore`, and updates the cache.
+- In the settings editor, each provider section has a "Load models" button that triggers the POST endpoint.
+
+**ProviderModelsStore** (`internal/webui/provider_models.go`):
+- JSON-backed store at `~/.config/zop/provider_models.json`
+- Maps provider name → `[]provider.ModelInfo`
+- Thread-safe with `changed` flag to avoid unnecessary writes
+
+### 12.10 Config Editor (Settings)
+
+A comprehensive in-browser config editor replaces hand-editing `config.toml`.
+
+**GET /api/config/full** returns the full config serialized as nested maps:
+- `agents` — provider, model, system_prompt, disable_tools, etc.
+- `providers` — engine, api_key_env, base_url, api_version
+- `models` — model_id, match_mode, max_tokens, temperature, top_p, top_k, repeat_penalty
+- `templates` — system_prompt, prompt, aliases
+- `mcp_servers` — url, command, args
+- `tts` — model_url, provider, chunk_size, speed, etc.
+- `tool_policy` — allow_list, deny_list, allow_tags, deny_tags
+- `disable_tools` — global boolean
+
+**POST /api/config/save** writes the config back to disk:
+- Uses `json.Decoder.UseNumber()` to preserve integer types (prevents `max_tokens` becoming `4096.0`).
+- Recursively converts `json.Number` to `int64` or `float64`.
+- Writes directly as TOML using `BurntSushi/toml` encoder (avoids round-trip issues with `RawConfig`).
+- Invalidates the user's cached controller so the next request uses the new config.
+
+**Frontend**:
+- 8 tabs: Tools, Agents, Providers, Models, Templates, TTS, MCP, Tool Policy
+- Each tab uses `renderMapEditor()` for map-based sections (collapsible sections, add/delete entries, editable fields)
+- Boolean fields rendered as checkboxes, numbers as number inputs, arrays as comma-separated strings
+- Save button shows success/error status
+
+### 12.11 Speech-to-Text (STT)
+
+**Design decision**: Browser `SpeechRecognition` is not universally supported (especially Firefox without about:config changes). Instead, the frontend uses `MediaRecorder` to capture audio and sends it to a backend transcription endpoint.
+
+**Frontend flow**:
+1. User clicks microphone button → requests `getUserMedia({ audio: true })`
+2. Records audio with `MediaRecorder` (preferred MIME type: `audio/webm`, fallback to `audio/mp4` or `audio/ogg`)
+3. Click again (or `onstop`) → sends Blob as multipart form to `POST /api/transcribe`
+4. Receives transcribed text and appends to input textarea
+
+**Backend flow** (`internal/webui/transcribe.go`):
+1. Receives multipart upload, saves to temp file (max 10MB)
+2. Runs `ffmpeg` to convert to 16kHz mono PCM WAV
+3. Parses WAV header to extract 16-bit PCM samples
+4. Normalizes to `float32` in `[-1, 1)`
+5. Calls `whisper.TranscribePCM()` (requires `whisper` build tag)
+6. Returns JSON: `{"text": "..."}`
+
+**Requirements**:
+- `ffmpeg` must be available on PATH
+- Binary must be built with `-tags whisper` (CGO required)
+
+### 12.12 Text-to-Speech (TTS)
+
+**Design decision**: The web UI exclusively uses the browser's native `speechSynthesis` API for TTS. The backend `/api/tts` endpoint was removed because:
+- It couples the web UI to server-side TTS availability (which requires CGO + models)
+- Browser TTS works across all platforms without server dependencies
+- It simplifies deployment
+
+**Features**:
+- **TTS button** next to the send button: reads the current input text aloud
+- **Auto-read toggle** (🔊 button): when enabled, every assistant response is automatically spoken
+- **Per-message "Read aloud" button**: appears on every assistant message
+- **Stop speech**: clicking the TTS button again, pressing Escape, or clicking the stop button cancels speech
+
+**Backend TTS availability**:
+- `GET /api/settings` returns `tts_available` (based on `tts.IsBuiltIn()` and `--tts` flag)
+- The frontend hides TTS buttons if `speechSynthesis` is not available in the browser
+
+### 12.13 Status Bar and Log Viewer
+
+**Status bar** (above chat header):
+- Shows current activity text (e.g. "Sending message to LLM...", "Recording audio...")
+- Color-coded indicator dot: green (idle), amber (busy), red (error/recording)
+- Clicking the status bar opens the log viewer modal
+
+**Log capture** (`internal/webui/logger.go`):
+- `CircularBuffer`: thread-safe 2MB byte buffer that overwrites old data
+- `LogManager`: captures all `os.Stderr` output (including `log` package) via `os.Pipe()`
+- Output is tee'd to: original stderr + circular buffer + optional log file
+- `log.SetOutput(w)` redirects standard log output to the pipe
+
+**CLI flags**:
+- `--log-file <path>`: persist logs to disk
+
+**Log viewer modal**:
+- Dark terminal-style monospace output
+- Polls `GET /api/logs` every 2 seconds
+- Returns either last 1000 lines from file or full in-memory buffer
+
+### 12.14 Middleware
+
+**Request logging**:
+- `loggingMiddleware` wraps responses in `responseRecorder` to capture status codes
+- Logs: `[webui] <method> <path> <status> <duration>`
+- `responseRecorder` implements `http.Flusher` so SSE streaming works through the middleware
+
+**Panic recovery**:
+- `recoverMiddleware` catches panics, logs them, and returns 500
+
+**Auth middleware**:
+- Reads session cookie, validates against `UserStore`
+- Returns 401 for invalid/missing sessions on protected routes
+- Public routes: `/api/health`, `/api/login`, `/api/logout`, static files
+
+### 12.15 Running the Web UI
+
+```bash
+# Default: listen on :8080
+zop web
+
+# Custom address
+zop web --addr :3000
+
+# With log file
+zop web --log-file /var/log/zop/web.log
+
+# Disable TTS (hides TTS UI elements)
+zop web --tts=false
+```
+
+---
+
+## 13. Build System
+
+### 13.1 Build Tags
 
 | Tag | Purpose | Requirements |
 |-----|---------|--------------|
@@ -661,7 +1002,7 @@ Uses shared `Controller` from `internal/app`:
 | `fyne` | Desktop UI | Fyne framework |
 | `android` | Mobile UI | Fyne framework |
 
-### 12.2 Makefile Targets
+### 13.2 Makefile Targets
 
 | Target | Description |
 |--------|-------------|
@@ -672,7 +1013,7 @@ Uses shared `Controller` from `internal/app`:
 | `make build-bin` | Release binary |
 | `make android-apk` | Build Android APK |
 
-### 12.3 Dependencies
+### 13.3 Dependencies
 
 | Package | Purpose |
 |---------|---------|
@@ -686,11 +1027,11 @@ Uses shared `Controller` from `internal/app`:
 
 ---
 
-## 13. Models API
+## 14. Models API
 
 This section documents how to query available models from each provider's API.
 
-### 13.1 Model Listing Endpoints
+### 14.1 Model Listing Endpoints
 
 | Provider | Endpoint | Auth Method | Documentation |
 |----------|----------|--------------|----------------|
@@ -700,7 +1041,7 @@ This section documents how to query available models from each provider's API.
 | Ollama | `GET /api/tags` | None (local) | https://docs.ollama.com/api |
 | OpenRouter | No list endpoint | - | Uses specific model lookup only |
 
-### 13.2 OpenAI Models API
+### 14.2 OpenAI Models API
 
 **Endpoint**: `GET https://api.openai.com/v1/models`
 
@@ -724,7 +1065,7 @@ Authorization: Bearer $OPENAI_API_KEY
 }
 ```
 
-### 13.3 Anthropic Models API
+### 14.3 Anthropic Models API
 
 **Endpoint**: `GET https://api.anthropic.com/v1/models`
 
@@ -752,7 +1093,7 @@ anthropic-version: 2023-06-01
 }
 ```
 
-### 13.4 Google Gemini Models API
+### 14.4 Google Gemini Models API
 
 **Endpoint**: `GET https://generativelanguage.googleapis.com/v1beta/models`
 
@@ -782,7 +1123,7 @@ Or query parameter: `?key=$GEMINI_API_KEY`
 }
 ```
 
-### 13.5 Ollama Models API
+### 14.5 Ollama Models API
 
 **Endpoint**: `GET http://localhost:11434/api/tags`
 
@@ -808,7 +1149,7 @@ Or query parameter: `?key=$GEMINI_API_KEY`
 }
 ```
 
-### 13.6 Use Cases
+### 14.6 Use Cases
 
 - **Model discovery**: List available models to validate model IDs
 - **Dynamic model selection**: Match config `model_id` against available models

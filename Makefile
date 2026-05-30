@@ -1,6 +1,4 @@
 
-export DOCKER_CONTEXT = default
-
 # ==============================================================
 # Host platform detection
 # Used for Go toolchain download and as fallback defaults for GOOS/GOARCH.
@@ -95,11 +93,12 @@ _tts_dep     = $(if $(filter tts,$(BUILD_TAGS)),tts-fetch,)
 # Phony targets
 # ==============================================================
 
-.PHONY: all deps vet build clean test \
+.PHONY: all deps vet build clean test test-host test-unit test-integration test-e2e \
+         test-cli test-image-build build-image build-bin build-static \
          whisper-fetch whisper-clean \
          tts-fetch tts-clean \
          vet-whisper build-whisper test-whisper \
-         build-bin build-bin-clean android-apk screenshot \
+         build-bin-clean android-apk screenshot \
          setup-go setup-go-clean go-env \
          fyne-cross-install setup-darwin
 
@@ -123,10 +122,53 @@ vet: $(_whisper_dep) $(_tts_dep)
 build: $(_whisper_dep) $(_tts_dep)
 	CGO_ENABLED=$(CGO_ENABLED) go build $(_tag_args) ./...
 
-## test: Run tests (respects BUILD_TAGS and TEST_ARGS; fetches whisper.cpp when BUILD_TAGS=whisper)
-##   Example: make test TEST_ARGS="-race -coverprofile=coverage.out"
-test: $(_whisper_dep) $(_tts_dep)
+## build-bin: Build the zop CLI binary in Docker and copy to local directory
+build-bin:
+	BINARY=$(BINARY) bash scripts/build.sh
+
+## build-static: Build a fully static CLI binary (Linux only, requires static system libs).
+build-static: $(_whisper_dep) $(_tts_dep)
+	CGO_ENABLED=1 GOOS=linux GOARCH=$(GOARCH) \
+	go build \
+		$(_tag_args) \
+		-ldflags='-s -w -extldflags "-static" -X github.com/peterwwillis/zop/internal/cli.Version=$(VERSION)' \
+		-o $(BINARY)-static \
+		./cmd/zop
+
+build-bin-clean:
+	rm -f zop-*
+
+## test: Run all tests (unit → integration → e2e) via scripts/test-all.sh
+test:
+	bash scripts/test-all.sh
+
+## test-unit: Run unit tests only via scripts/test-unit.sh
+test-unit:
+	bash scripts/test-unit.sh
+
+## test-integration: Run integration tests only via scripts/test-integration.sh
+test-integration:
+	bash scripts/test-integration.sh
+
+## test-e2e: Run E2E tests only via scripts/test-e2e.sh
+test-e2e:
+	bash scripts/test-e2e.sh
+
+## test-host: Run Go tests directly on the host (requires whisper.cpp + sherpa-onnx built)
+test-host: $(_whisper_dep) $(_tts_dep)
 	CGO_ENABLED=$(CGO_ENABLED) go test $(_tag_args) $(TEST_ARGS) ./...
+
+## test-cli: Run CLI functional tests (builds binary, runs commands)
+test-cli:
+	bash scripts/test-cli.sh
+
+## test-image-build: Build the Docker test image via scripts/build-test-image.sh
+test-image-build:
+	bash scripts/build-test-image.sh
+
+## build-image: Build the Docker runtime image via scripts/build-runtime-image.sh
+build-image:
+	bash scripts/build-runtime-image.sh
 
 # ==============================================================
 # Whisper.cpp support
@@ -206,37 +248,6 @@ tts-clean:
 	rm -rf $(SHERPA_ONNX_DIR)
 
 # ==============================================================
-# Release build
-# ==============================================================
-
-## build-bin: Build the zop CLI binary for a specific platform.
-##   Defaults to the current host platform; override any variable as needed.
-##   Examples:
-##     make build-bin
-##     make build-bin GOOS=linux GOARCH=amd64 CGO_ENABLED=1 BUILD_TAGS=whisper VERSION=v1.0.0
-##     make build-bin GOOS=linux GOARCH=amd64 CGO_ENABLED=0 BINARY_SUFFIX=-nowhisper VERSION=v1.0.0
-##     make build-bin BINARY=custom-name VERSION=v1.0.0
-build-bin:
-	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) GOARM=$(GOARM) \
-	go build \
-		$(_tag_args) \
-		-ldflags="-s -w -X github.com/peterwwillis/zop/internal/cli.Version=$(VERSION)" \
-		-o $(BINARY) \
-		./cmd/zop
-
-## build-static: Build a fully static CLI binary (Linux only, requires static system libs).
-build-static: $(_whisper_dep) $(_tts_dep)
-	CGO_ENABLED=1 GOOS=linux GOARCH=$(GOARCH) \
-	go build \
-		$(_tag_args) \
-		-ldflags='-s -w -extldflags "-static" -X github.com/peterwwillis/zop/internal/cli.Version=$(VERSION)' \
-		-o $(BINARY)-static \
-		./cmd/zop
-
-build-bin-clean:
-	rm -f zop-*
-
-# ==============================================================
 # Android APK
 # ==============================================================
 
@@ -296,7 +307,7 @@ setup-go:
 		fi; \
 		rm -rf "$$tmpdir"; \
 		echo "Go $(GO_VERSION) installed to $(GO_INSTALL_DIR)"; \
-		echo "Activate with: eval \$$(make go-env -s)"; \
+		echo "Activate with: eval \$\$(make go-env -s)"; \
 	fi
 
 ## setup-go-clean: Remove the Go toolchain installed by setup-go
@@ -335,3 +346,6 @@ setup-linux-android:
 	echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
 	sudo udevadm control --reload-rules
 	sudo udevadm trigger --name-match=kvm
+
+run-web-local:
+	 ./zop-linux-amd64 web --verbose --debug --addr 127.0.0.1:1337

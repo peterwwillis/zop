@@ -33,6 +33,7 @@ import "C"
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -48,6 +49,10 @@ import (
 
 	"github.com/gen2brain/malgo"
 )
+
+// ErrNotBuiltIn is never returned when the whisper tag is set, but it is
+// exported so callers can test for it uniformly.
+var ErrNotBuiltIn = errors.New("whisper support not compiled in (download a whisper-enabled release or rebuild with -tags whisper)")
 
 // defaultModelURL is where the base English Whisper model is fetched when the
 // local file is absent.
@@ -233,6 +238,63 @@ func recordAndTranscribe(progress func(string), stopOnSilence bool) (string, err
 	wparams.single_segment = false
 
 	if rc := C.whisper_full(ctx, wparams, (*C.float)(unsafe.Pointer(&pcm[0])), C.int(len(pcm))); rc != 0 {
+		return "", fmt.Errorf("whisper inference failed (code %d)", int(rc))
+	}
+
+	var out strings.Builder
+	segments := int(C.whisper_full_n_segments(ctx))
+	for i := 0; i < segments; i++ {
+		seg := strings.TrimSpace(C.GoString(C.whisper_full_get_segment_text(ctx, C.int(i))))
+		if seg == "" {
+			continue
+		}
+		if out.Len() > 0 {
+			out.WriteByte(' ')
+		}
+		out.WriteString(seg)
+	}
+
+	text := strings.TrimSpace(out.String())
+	if text == "" {
+		return "", fmt.Errorf("no speech recognized")
+	}
+	return text, nil
+}
+
+// TranscribePCM transcribes pre-recorded 16 kHz mono float32 PCM audio using
+// the local Whisper model. If the model file does not exist it is downloaded
+// first.
+func TranscribePCM(samples []float32) (string, error) {
+	modelPath := defaultModelPath()
+
+	if err := ensureModel(modelPath); err != nil {
+		return "", fmt.Errorf("whisper model setup: %w", err)
+	}
+	configureWhisperNativeLogging()
+
+	cModel := C.CString(modelPath)
+	defer C.free(unsafe.Pointer(cModel))
+
+	params := C.whisper_context_default_params()
+	ctx := C.whisper_init_from_file_with_params(cModel, params)
+	if ctx == nil {
+		return "", fmt.Errorf("failed to initialize whisper context from %q", modelPath)
+	}
+	defer C.whisper_free(ctx)
+
+	if len(samples) == 0 {
+		return "", fmt.Errorf("no audio data")
+	}
+
+	wparams := C.whisper_full_default_params(C.WHISPER_SAMPLING_GREEDY)
+	wparams.print_progress = false
+	wparams.print_realtime = false
+	wparams.print_timestamps = false
+	wparams.translate = false
+	wparams.no_context = true
+	wparams.single_segment = false
+
+	if rc := C.whisper_full(ctx, wparams, (*C.float)(unsafe.Pointer(&samples[0])), C.int(len(samples))); rc != 0 {
 		return "", fmt.Errorf("whisper inference failed (code %d)", int(rc))
 	}
 

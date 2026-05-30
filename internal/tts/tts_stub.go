@@ -5,6 +5,7 @@ package tts
 import (
 	"context"
 	"fmt"
+	"io"
 
 	"github.com/peterwwillis/zop/internal/config"
 )
@@ -25,6 +26,12 @@ func (s *stubSpeaker) Close() error {
 	return nil
 }
 
+func (s *stubSpeaker) StreamAudio(ctx context.Context, text string, w io.Writer) (int, error) {
+	return 0, fmt.Errorf("voice output is not enabled (build with -tags tts)")
+}
+
 func newSpeaker(cfg config.TTSConfig) (Speaker, error) {
 	return &stubSpeaker{}, nil
 }
+
+func isBuiltIn() bool { return false }

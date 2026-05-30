@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -37,10 +39,21 @@ type Controller struct {
 	speaker        tts.Speaker
 	toolRegistry   *tool.Registry
 	toolsEnabled   bool
+	ttsEnabled     bool
+}
+
+// ControllerOption configures a Controller during creation.
+type ControllerOption func(*Controller)
+
+// WithTTS controls whether the controller initializes text-to-speech.
+func WithTTS(enabled bool) ControllerOption {
+	return func(c *Controller) {
+		c.ttsEnabled = enabled
+	}
 }
 
 // NewController loads configuration and prepares a provider instance.
-func NewController(configPath, sessionName, agentName string) (*Controller, error) {
+func NewController(configPath, sessionName, agentName string, opts ...ControllerOption) (*Controller, error) {
 	if configPath == "" {
 		configPath = config.DefaultConfigPath()
 	}
@@ -48,16 +61,25 @@ func NewController(configPath, sessionName, agentName string) (*Controller, erro
 		sessionName = defaultSessionName
 	}
 
-	// For portability (e.g. on Android), set model paths relative to config directory
+	// For portability (e.g. on Android), set model paths relative to cache directory
 	// if they are not already overridden by environment variables.
 	if configPath != "" {
-		baseDir := filepath.Dir(configPath)
+		var cacheDir string
+		if d, err := os.UserCacheDir(); err == nil {
+			cacheDir = d
+		} else if h, err := os.UserHomeDir(); err == nil {
+			cacheDir = filepath.Join(h, ".cache")
+		} else {
+			cacheDir = "."
+		}
 		if _, ok := os.LookupEnv("ZOP_WHISPER_MODEL"); !ok {
-			whisperPath := filepath.Join(baseDir, "whisper", defaultWhisperModelFilename)
+			_ = os.MkdirAll(filepath.Join(cacheDir, "zop", "whisper"), 0700)
+			whisperPath := filepath.Join(cacheDir, "zop", "whisper", defaultWhisperModelFilename)
 			_ = os.Setenv("ZOP_WHISPER_MODEL", whisperPath)
 		}
 		if _, ok := os.LookupEnv("ZOP_TTS_MODEL"); !ok {
-			ttsPath := filepath.Join(baseDir, "tts")
+			_ = os.MkdirAll(filepath.Join(cacheDir, "zop", "tts"), 0700)
+			ttsPath := filepath.Join(cacheDir, "zop", "tts")
 			_ = os.Setenv("ZOP_TTS_MODEL", ttsPath)
 		}
 	}
@@ -74,18 +96,26 @@ func NewController(configPath, sessionName, agentName string) (*Controller, erro
 		agentName = defaultAgentName(cfg)
 	}
 
-	speaker, err := tts.NewSpeaker(cfg.TTS)
-	if err != nil {
-		return nil, fmt.Errorf("initializing TTS speaker: %w", err)
-	}
-
 	ctrl := &Controller{
 		cfg:          cfg,
 		configPath:   configPath,
 		agentName:    agentName,
 		sessionBase:  sessionName,
-		speaker:      speaker,
 		toolRegistry: tool.NewRegistry(),
+	}
+
+	// Apply options before initialization so TTS can be disabled.
+	for _, opt := range opts {
+		opt(ctrl)
+	}
+
+	if ctrl.ttsEnabled {
+		speaker, err := tts.NewSpeaker(cfg.TTS)
+		if err != nil {
+			// TTS is optional; log the error and continue without voice output.
+			fmt.Fprintf(os.Stderr, "[zop] TTS initialization failed: %v\n", err)
+		}
+		ctrl.speaker = speaker
 	}
 
 	// Register built-in tools
@@ -135,11 +165,117 @@ func (c *Controller) ActiveAgent() string {
 	return c.agentName
 }
 
+// Provider returns the current provider.
+func (c *Controller) Provider() provider.Provider {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.prov
+}
+
 // SetProvider overrides the current provider. (Primarily for testing)
 func (c *Controller) SetProvider(p provider.Provider) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.prov = p
+}
+
+// SetProviderByName switches the active provider by name and reloads the provider instance.
+func (c *Controller) SetProviderByName(name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	prov, err := provider.NewProvider(name, c.cfg)
+	if err != nil {
+		return err
+	}
+	provCfg, err := c.cfg.GetProvider(name)
+	if err != nil {
+		return err
+	}
+
+	c.prov = prov
+	c.providerConfig = provCfg
+	return nil
+}
+
+// SetModel overrides the current model configuration.
+func (c *Controller) SetModel(modelName string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	availableModels, err := c.prov.ListModels(context.Background())
+	if err != nil {
+		// If we can't list models, just use the name as the model ID
+		c.modelConfig = config.ModelConfig{ModelID: modelName}
+		return nil
+	}
+	var modelIDs []string
+	for _, m := range availableModels {
+		modelIDs = append(modelIDs, m.ID)
+	}
+	modelCfg, err := c.cfg.ResolveModel(modelName, modelIDs)
+	if err != nil {
+		// Fall back to using the model name as the literal model ID
+		c.modelConfig = config.ModelConfig{ModelID: modelName}
+		return nil
+	}
+	c.modelConfig = modelCfg
+	return nil
+}
+
+// CurrentModelName returns the current model ID.
+func (c *Controller) CurrentModelName() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.modelConfig.ModelID
+}
+
+// Config returns the current configuration.
+func (c *Controller) Config() *config.Config {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cfg
+}
+
+// ProviderNames returns available provider names in sorted order.
+func (c *Controller) ProviderNames() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cfg == nil {
+		return nil
+	}
+	var names []string
+	for name := range c.cfg.Providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// ModelNames returns available model names from config in sorted order.
+func (c *Controller) ModelNames() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cfg == nil {
+		return nil
+	}
+	var names []string
+	for name := range c.cfg.Models {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// CurrentProviderName returns the provider name for the active agent.
+func (c *Controller) CurrentProviderName() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	agent, err := c.cfg.GetAgent(c.agentName)
+	if err != nil {
+		return ""
+	}
+	return agent.Provider
 }
 
 // MissingAPIKeyWarning returns a warning string if the provider expects an API key.
@@ -207,6 +343,23 @@ func (c *Controller) TTSConfig() config.TTSConfig {
 	return c.cfg.TTS
 }
 
+// TTSAvailable reports whether the controller has a working TTS speaker.
+func (c *Controller) TTSAvailable() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.speaker != nil
+}
+
+// DisableTTS disables text-to-speech by closing and nil-ing the speaker.
+func (c *Controller) DisableTTS() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.speaker != nil {
+		_ = c.speaker.Close()
+	}
+	c.speaker = nil
+}
+
 // ClearSession clears the session history on disk and in memory.
 func (c *Controller) ClearSession() error {
 	c.mu.Lock()
@@ -214,7 +367,10 @@ func (c *Controller) ClearSession() error {
 
 	if c.sessionMgr != nil {
 		if err := c.sessionMgr.Delete(c.sessionNameLocked()); err != nil {
-			return err
+			// Ignore "does not exist" since the session may only be in memory.
+			if !strings.Contains(err.Error(), "does not exist") {
+				return err
+			}
 		}
 	}
 	return c.resetMessagesLocked()
@@ -253,11 +409,45 @@ func (c *Controller) SwitchSession(name string) error {
 	if c.sessionMgr == nil {
 		return fmt.Errorf("session manager not available")
 	}
-	if err := c.sessionMgr.Delete(c.sessionNameLocked()); err != nil {
-		// Ignore errors from deleting current session if it doesn't exist
-	}
 	c.sessionBase = name
 	return c.loadHistoryLocked()
+}
+
+// ResetSession resets the controller to a fresh default session without
+// deleting any existing session files. Used for "New chat".
+func (c *Controller) ResetSession() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.sessionBase = defaultSessionName
+	return c.resetMessagesLocked()
+}
+
+// RenameSession renames a session file from old to new.
+func (c *Controller) RenameSession(old, new string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.sessionMgr == nil {
+		return fmt.Errorf("session manager not available")
+	}
+	msgs, err := c.sessionMgr.Get(old)
+	if err != nil {
+		return err
+	}
+	if err := c.sessionMgr.Save(new, msgs); err != nil {
+		return err
+	}
+	if err := c.sessionMgr.Delete(old); err != nil {
+		// Ignore "does not exist" since the session may only be in memory.
+		if !strings.Contains(err.Error(), "does not exist") {
+			return err
+		}
+	}
+	if c.sessionNameLocked() == old {
+		c.sessionBase = new
+	}
+	return nil
 }
 
 // DeleteSession deletes a specific session by name.
@@ -268,7 +458,13 @@ func (c *Controller) DeleteSession(name string) error {
 	if c.sessionMgr == nil {
 		return fmt.Errorf("session manager not available")
 	}
-	return c.sessionMgr.Delete(name)
+	if err := c.sessionMgr.Delete(name); err != nil {
+		// Ignore "does not exist" since the session may only be in memory.
+		if !strings.Contains(err.Error(), "does not exist") {
+			return err
+		}
+	}
+	return nil
 }
 
 // CurrentSession returns the name of the current session.
@@ -276,6 +472,16 @@ func (c *Controller) CurrentSession() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.sessionNameLocked()
+}
+
+// SaveCurrentSession persists the current message history to the current session.
+func (c *Controller) SaveCurrentSession() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sessionMgr == nil {
+		return nil
+	}
+	return c.sessionMgr.Save(c.sessionNameLocked(), c.messages)
 }
 
 func (c *Controller) resetMessagesLocked() error {
@@ -410,6 +616,45 @@ func (c *Controller) Speak(ctx context.Context, text string) error {
 	return speaker.Speak(ctx, text)
 }
 
+// StreamAudio synthesizes text and streams raw PCM audio to w.
+// It returns the sample rate (Hz) of the audio.
+func (c *Controller) StreamAudio(ctx context.Context, text string, w io.Writer) (int, error) {
+	c.mu.Lock()
+	speaker := c.speaker
+	c.mu.Unlock()
+
+	if speaker == nil {
+		return 0, fmt.Errorf("voice output is not enabled")
+	}
+	streamer, ok := speaker.(tts.AudioStreamer)
+	if !ok {
+		return 0, fmt.Errorf("speaker does not support streaming")
+	}
+	return streamer.StreamAudio(ctx, text, w)
+}
+
+// TTSStatus returns availability and configuration of the TTS engine.
+func (c *Controller) TTSStatus() (available bool, modelName string, speed float32, prebufferMS int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.speaker != nil {
+		available = true
+	}
+	speed = 1.0
+	if c.cfg != nil {
+		speed = c.cfg.TTS.Speed
+		if speed <= 0 {
+			speed = 1.0
+		}
+		prebufferMS = c.cfg.TTS.PrebufferMS
+		modelName = c.cfg.TTS.ModelName
+		if modelName == "" {
+			modelName = c.cfg.TTS.PiperModel
+		}
+	}
+	return
+}
+
 // WaitSpeaker waits for voice output to finish.
 func (c *Controller) WaitSpeaker() error {
 	c.mu.Lock()
@@ -527,7 +772,11 @@ func (c *Controller) sessionNameLocked() string {
 	if c.agentName == "" {
 		return base
 	}
-	candidate := fmt.Sprintf("%s-%s", base, c.agentName)
+	suffix := "-" + c.agentName
+	if strings.HasSuffix(base, suffix) {
+		return base
+	}
+	candidate := base + suffix
 	if chat.ValidateName(candidate) != nil {
 		return base
 	}

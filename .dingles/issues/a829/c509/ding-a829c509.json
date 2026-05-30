@@ -1,0 +1,13 @@
+{
+  "id": "ding-a829c509",
+  "title": "Agent vs Provider+Model independent selection in web UI",
+  "description": "The top selectors should allow picking EITHER an agent (which sets provider+model defaults), OR independently changing provider and model from the agent defaults. Selecting an agent should reload provider and model to agent defaults, but user can then independently change provider or model. The provider and model dropdowns should reflect what's currently active.",
+  "type": "task",
+  "priority": 1,
+  "status": "closed",
+  "created_at": "2026-04-27T04:09:45.751523871Z",
+  "updated_at": "2026-04-27T04:15:07.954992563Z",
+  "closed_at": "2026-04-27T04:15:07.954992563Z",
+  "version": 2,
+  "hash": "c256aa8308a893ce4fea8d2d84855ff95bb6ebb08924a6e34c5b36210b4181db"
+}

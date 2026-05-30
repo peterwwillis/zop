@@ -46,6 +46,30 @@ func TestControllerSetAgent(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestControllerProviderNames(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	controller, err := NewController(configPath, "mobile", "")
+	require.NoError(t, err)
+
+	names := controller.ProviderNames()
+	require.NotEmpty(t, names)
+	require.Contains(t, names, "openai")
+
+	providerName := controller.CurrentProviderName()
+	require.NotEmpty(t, providerName)
+
+	cfg := controller.Config()
+	require.NotNil(t, cfg)
+	require.NotEmpty(t, cfg.Agents)
+}
+
 type MockProvider struct {
 	CompleteFunc func(ctx context.Context, req provider.CompletionRequest) (provider.CompletionResponse, error)
 	Calls        []provider.CompletionRequest

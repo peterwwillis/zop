@@ -1,0 +1,12 @@
+{
+  "id": "ding-a1b61c8d",
+  "title": "TTS: audio still high-pitched / chipmunk after resampling fix",
+  "description": "After the resampling fix (which lets browser choose native AudioContext rate and resamples from 22050 Hz source), the TTS audio is still high-pitched like a chipmunk. It should play at normal speed/pitch.\n\nAudioContext sample rate: 48000 Hz. Source: 22050 Hz float32 PCM from piper.\nResampling ratio 22050/48000 = ~0.46 means output should be slower/lower-pitched than source, but it's the opposite — audio is high-pitched. Suspect the resampling ratio might be inverted in fillOutputBuffer().",
+  "type": "bug",
+  "priority": 1,
+  "status": "open",
+  "created_at": "2026-05-17T05:42:54.682936913Z",
+  "updated_at": "2026-05-17T05:42:54.682936913Z",
+  "version": 1,
+  "hash": "d69a6e0b61eb25d8c813f674eca501e44c58c4895328963238a9015ad581ef34"
+}

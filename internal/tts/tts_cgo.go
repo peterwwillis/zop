@@ -160,34 +160,18 @@ func (s *cgoSpeaker) speakChunk(text string, speed float32) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	cText := C.CString(text)
-	defer C.free(unsafe.Pointer(cText))
-
-	audio := C.SherpaOnnxOfflineTtsGenerate(s.tts, cText, 0, C.float(speed))
-	if audio == nil {
-		return fmt.Errorf("failed to generate audio")
+	samples, sampleRate, err := s.generateChunk(text, speed)
+	if err != nil {
+		return err
 	}
-	defer C.SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio)
-
-	n := int(audio.n)
-	if n == 0 {
+	if len(samples) == 0 {
 		return nil
 	}
 
-	// Convert C float array to Go slice
-	samples := (*[1 << 30]float32)(unsafe.Pointer(audio.samples))[:n:n]
-	
-	// Copy samples to a new slice to be safe
-	goSamples := make([]float32, n)
-	copy(goSamples, samples)
-
-	sampleRate := int(audio.sample_rate)
-
 	if os.Getenv("ZOP_DEBUG_TTS") == "1" {
-		fmt.Fprintf(os.Stderr, "[zop] tts: generated %d samples, sample rate: %d\n", n, sampleRate)
+		fmt.Fprintf(os.Stderr, "[zop] tts: generated %d samples, sample rate: %d\n", len(samples), sampleRate)
 	}
 
-	// Lazily initialize or replace audio player if sample rate changed
 	if s.player == nil || s.player.sampleRate != sampleRate {
 		if s.player != nil {
 			s.player.Close()
@@ -199,9 +183,105 @@ func (s *cgoSpeaker) speakChunk(text string, speed float32) error {
 		s.player = player
 	}
 
-	s.player.Play(goSamples)
+	s.player.Play(samples)
 
 	return nil
+}
+
+// generateChunk calls the sherpa-onnx C API to synthesize a single text chunk.
+// It must be called with s.mu held.
+func (s *cgoSpeaker) generateChunk(text string, speed float32) ([]float32, int, error) {
+	cText := C.CString(text)
+	defer C.free(unsafe.Pointer(cText))
+
+	audio := C.SherpaOnnxOfflineTtsGenerate(s.tts, cText, 0, C.float(speed))
+	if audio == nil {
+		return nil, 0, fmt.Errorf("failed to generate audio")
+	}
+	defer C.SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio)
+
+	n := int(audio.n)
+	if n == 0 {
+		return nil, 0, nil
+	}
+
+	samples := (*[1 << 30]float32)(unsafe.Pointer(audio.samples))[:n:n]
+
+	goSamples := make([]float32, n)
+	copy(goSamples, samples)
+
+	sampleRate := int(audio.sample_rate)
+
+	return goSamples, sampleRate, nil
+}
+
+func (s *cgoSpeaker) StreamAudio(ctx context.Context, text string, w io.Writer) (int, error) {
+	if text == "" {
+		return 0, nil
+	}
+
+	s.mu.Lock()
+	speed := s.speed
+	doSanitize := s.sanitizeMarkdown
+	chunkSize := s.chunkSize
+	s.mu.Unlock()
+
+	if doSanitize {
+		text = sanitizeMarkdown(text)
+	}
+
+	chunks := splitIntoChunks(text, chunkSize)
+
+	var firstSampleRate int
+	for i, chunk := range chunks {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		default:
+		}
+
+		if chunk == "" {
+			continue
+		}
+
+		if os.Getenv("ZOP_DEBUG_TTS") == "1" {
+			fmt.Fprintf(os.Stderr, "[zop] tts: streaming chunk %d (%d chars) at speed %.2f...\n", i+1, len(chunk), speed)
+		}
+
+		s.mu.Lock()
+		samples, sampleRate, err := s.generateChunk(chunk, speed)
+		s.mu.Unlock()
+		if err != nil {
+			return 0, fmt.Errorf("generating chunk %d: %w", i+1, err)
+		}
+
+		if len(samples) == 0 {
+			continue
+		}
+
+		if firstSampleRate == 0 {
+			firstSampleRate = sampleRate
+		} else if sampleRate != firstSampleRate {
+			// TODO: If this error is observed in practice, implement basic
+			// resampling (e.g., linear interpolation) to handle differing
+			// sample rates between chunks. For now we fail fast.
+			return 0, fmt.Errorf("sample rate mismatch: chunk %d has %d Hz, expected %d Hz", i+1, sampleRate, firstSampleRate)
+		}
+
+		// Write little-endian float32 bytes directly
+		// float32 is 4 bytes; safe to view as byte slice
+		buf := unsafe.Slice((*byte)(unsafe.Pointer(&samples[0])), len(samples)*4)
+		_, err = w.Write(buf)
+		if err != nil {
+			return 0, fmt.Errorf("writing chunk %d: %w", i+1, err)
+		}
+
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+	}
+
+	return firstSampleRate, nil
 }
 
 func (s *cgoSpeaker) Wait() error {
@@ -228,6 +308,8 @@ func (s *cgoSpeaker) Close() error {
 	}
 	return nil
 }
+
+func isBuiltIn() bool { return true }
 
 func defaultModelPath() string {
 	if p := os.Getenv("ZOP_TTS_MODEL"); p != "" {

@@ -1,0 +1,162 @@
+import { test, expect } from '@playwright/test';
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  await page.fill('#login-user', 'admin');
+  await page.fill('#login-pass', 'admin');
+  await page.click('#login-form button[type="submit"]');
+  // Wait for the app to be visible
+  await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
+});
+
+test('session persists conversation across page reload', async ({ page, context }) => {
+  // Wait for config to load and agent select to be populated
+  await page.waitForTimeout(1000);
+
+  // Send a message
+  const prompt = 'What is 2+2? Answer with just the number.';
+  await page.fill('#message-input', prompt);
+  await page.click('#send-btn');
+
+  // Wait for streaming to start and complete
+  await expect(page.locator('#status-text')).toContainText('Ready', { timeout: 60000 });
+
+  // Get current chat title (should be set to session name after sending)
+  const chatTitle = await page.locator('#chat-title').inputValue();
+  // If still "New chat", it means the default session was used (e.g. "admin-default")
+  const sessionName = chatTitle !== 'New chat' ? chatTitle : null;
+
+  // Verify messages are displayed
+  const messages = page.locator('#messages .message');
+  await expect(messages.first()).toBeVisible();
+  const messageCount = await messages.count();
+  expect(messageCount).toBeGreaterThan(0);
+
+  // Verify the session appears in the sidebar
+  if (sessionName) {
+    await expect(page.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible();
+  }
+
+  // --- Reload the page ---
+  await page.reload();
+  await page.fill('#login-user', 'admin');
+  await page.fill('#login-pass', 'admin');
+  await page.click('#login-form button[type="submit"]');
+  await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
+  await page.waitForTimeout(1000);
+
+  // Verify messages are still displayed after reload
+  const messagesAfterReload = page.locator('#messages .message');
+  await expect(messagesAfterReload.first()).toBeVisible();
+  const messageCountAfterReload = await messagesAfterReload.count();
+  expect(messageCountAfterReload).toBeGreaterThanOrEqual(messageCount);
+
+  // Verify the chat title still shows the session name
+  if (sessionName) {
+    const titleAfterReload = await page.locator('#chat-title').inputValue();
+    expect(titleAfterReload).toBe(sessionName);
+  }
+});
+
+test('new chat saves current session and starts fresh', async ({ page }) => {
+  await page.waitForTimeout(1000);
+
+  // Send a message first
+  await page.fill('#message-input', 'Hello, what is the capital of France?');
+  await page.click('#send-btn');
+  await expect(page.locator('#status-text')).toContainText('Ready', { timeout: 60000 });
+
+  // Get the session name and message count
+  const sessionName = await page.locator('#chat-title').inputValue();
+  const messagesBeforeClear = await page.locator('#messages .message').count();
+  expect(messagesBeforeClear).toBeGreaterThan(0);
+
+  // Click "New Chat" (+ button in sidebar)
+  await page.click('#new-chat-btn');
+
+  // Wait for the clear to complete
+  await page.waitForTimeout(500);
+
+  // Verify chat area is empty
+  const messagesAfterClear = await page.locator('#messages .message').count();
+  expect(messagesAfterClear).toBe(0);
+
+  // Verify chat title shows "New chat"
+  const titleAfterClear = await page.locator('#chat-title').inputValue();
+  expect(titleAfterClear).toBe('New chat');
+
+  // Verify the old session still exists in the sidebar
+  if (sessionName && sessionName !== 'New chat') {
+    await expect(page.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible();
+  }
+});
+
+test('switching sessions preserves history', async ({ page }) => {
+  await page.waitForTimeout(1000);
+
+  // Create first session by sending a message
+  await page.fill('#message-input', 'Message in session A');
+  await page.click('#send-btn');
+  await expect(page.locator('#status-text')).toContainText('Ready', { timeout: 60000 });
+
+  // Wait a moment for the sidebar to refresh
+  await page.waitForTimeout(500);
+
+  // Get current session name and rename it for clarity
+  const sessionA = 'test-session-a';
+  await page.locator('#chat-title').fill(sessionA);
+  await page.locator('#chat-title').blur();
+  await page.waitForTimeout(500);
+
+  // Now send a message in session A to have some content
+  await page.fill('#message-input', 'This is session A');
+  await page.click('#send-btn');
+  await expect(page.locator('#status-text')).toContainText('Ready', { timeout: 60000 });
+  await page.waitForTimeout(500);
+
+  // Create session B via New Chat
+  await page.click('#new-chat-btn');
+  await page.waitForTimeout(500);
+
+  // Send a message in session B
+  await page.fill('#message-input', 'This is session B');
+  await page.click('#send-btn');
+  await expect(page.locator('#status-text')).toContainText('Ready', { timeout: 60000 });
+  await page.waitForTimeout(500);
+
+  const sessionB = 'test-session-b';
+  await page.locator('#chat-title').fill(sessionB);
+  await page.locator('#chat-title').blur();
+  await page.waitForTimeout(500);
+
+  // Verify session B messages are shown
+  await expect(page.locator('#messages .message')).not.toHaveCount(0);
+
+  // Switch back to session A by clicking it in the sidebar
+  await page.click(`.chat-item:has-text("${sessionA}")`);
+  await page.waitForTimeout(500);
+
+  // Verify session A messages are shown (should have at least the "Message in session A" prompt)
+  const sessionAMessages = await page.locator('#messages .message').count();
+  expect(sessionAMessages).toBeGreaterThan(0);
+
+  // Verify the chat title shows session A
+  const title = await page.locator('#chat-title').inputValue();
+  expect(title).toContain(sessionA);
+
+  // --- Reload and verify session A is restored ---
+  await page.reload();
+  await page.fill('#login-user', 'admin');
+  await page.fill('#login-pass', 'admin');
+  await page.click('#login-form button[type="submit"]');
+  await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
+  await page.waitForTimeout(1000);
+
+  // Should still be on session A (the last active session)
+  const titleAfterReload = await page.locator('#chat-title').inputValue();
+  expect(titleAfterReload).toContain(sessionA);
+
+  // Messages should be restored
+  const messagesAfterReload = await page.locator('#messages .message').count();
+  expect(messagesAfterReload).toBe(sessionAMessages);
+});

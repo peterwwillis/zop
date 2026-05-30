@@ -1,0 +1,167 @@
+# Multi-stage Dockerfile for building and testing zop
+# Usage:
+#   docker build --target build -t zop-build .
+#   docker build --target test -t zop-test .
+#   docker run --rm --device /dev/snd --group-add audio zop-test
+
+# ==============================================================
+# Stage 1: Build whisper.cpp from source
+# ==============================================================
+FROM debian:unstable-slim AS whisper-builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git cmake build-essential ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && update-ca-certificates
+
+COPY internal/whisper/whisper.cpp /build/internal/whisper/whisper.cpp
+
+RUN rm -rf /build/internal/whisper/whisper.cpp/build && \
+    cmake \
+    -S /build/internal/whisper/whisper.cpp \
+    -B /build/internal/whisper/whisper.cpp/build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DWHISPER_BUILD_TESTS=OFF \
+    -DWHISPER_BUILD_EXAMPLES=OFF \
+    -DWHISPER_BUILD_SERVER=OFF
+
+RUN cmake --build /build/internal/whisper/whisper.cpp/build --target whisper
+
+# ==============================================================
+# Stage 2: Build sherpa-onnx from source
+# ==============================================================
+FROM debian:unstable-slim AS sherpa-builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git cmake build-essential ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && update-ca-certificates
+
+ARG SHERPA_ONNX_VERSION=v1.10.43
+
+RUN git clone --depth 1 --branch ${SHERPA_ONNX_VERSION} \
+    https://github.com/k2-fsa/sherpa-onnx /build/sherpa-onnx
+
+RUN rm -rf /build/sherpa-onnx/build && \
+    mkdir -p /build/sherpa-onnx/sherpa-onnx && \
+    ln -s /build/sherpa-onnx/csrc /build/sherpa-onnx/sherpa-onnx/csrc && \
+    ln -s /build/sherpa-onnx/python /build/sherpa-onnx/sherpa-onnx/python && \
+    ln -s /build/sherpa-onnx/scripts /build/sherpa-onnx/sherpa-onnx/scripts && \
+    ln -s /build/sherpa-onnx/cmake /build/sherpa-onnx/sherpa-onnx/cmake && \
+    cmake \
+    -S /build/sherpa-onnx \
+    -B /build/sherpa-onnx/build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DSHERPA_ONNX_ENABLE_PYTHON=OFF \
+    -DSHERPA_ONNX_ENABLE_TESTS=OFF \
+    -DSHERPA_ONNX_ENABLE_CHECK=OFF \
+    -DSHERPA_ONNX_ENABLE_C_API=ON \
+    -DSHERPA_ONNX_ENABLE_WASM=OFF \
+    -DSHERPA_ONNX_ENABLE_BINARY=OFF \
+    -DSHERPA_ONNX_ENABLE_GPU=OFF \
+    -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF \
+    -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF \
+    -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF
+
+RUN cmake --build /build/sherpa-onnx/build --target sherpa-onnx-c-api
+
+# ==============================================================
+# Stage 3: Go builder (compiles the zop binary)
+# ==============================================================
+FROM debian:unstable-slim AS go-builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    cmake build-essential libasound2-dev ffmpeg pkg-config curl ca-certificates golang-go \
+    && rm -rf /var/lib/apt/lists/*
+ENV GOPATH=/go
+ENV GO111MODULE=on
+
+WORKDIR /build
+
+COPY go.mod go.sum ./
+COPY .fyne-fork .fyne-fork
+RUN go mod download
+
+COPY internal/whisper/whisper.cpp /build/internal/whisper/whisper.cpp
+COPY internal/tts/_lib /build/internal/tts/_lib
+
+COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/build/src/libwhisper.a /build/internal/whisper/whisper.cpp/build/src/
+COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/include /build/internal/whisper/whisper.cpp/include
+
+COPY --from=sherpa-builder /build/sherpa-onnx/build/lib/*.a /build/internal/tts/_lib/build/lib/
+COPY --from=sherpa-builder /build/sherpa-onnx/sherpa-onnx/c-api/c-api.h /build/internal/tts/_lib/include/
+
+ENV CGO_ENABLED=1
+ENV BUILD_TAGS="whisper tts"
+ENV CGO_CFLAGS="-I/build/internal/whisper/whisper.cpp/include -I/build/internal/tts/_lib/include"
+ENV CGO_LDFLAGS="-L/build/internal/whisper/whisper.cpp/build/src -L/build/internal/tts/_lib/build/lib"
+
+COPY . .
+
+RUN go build \
+    -tags "${BUILD_TAGS}" \
+    -ldflags="-s -w" \
+    -o zop \
+    ./cmd/zop
+
+# ==============================================================
+# Stage 4: Test runner (runs all Go tests + E2E)
+# ==============================================================
+FROM debian:unstable-slim AS test
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential libasound2-dev ffmpeg pkg-config curl nodejs npm ca-certificates golang-go \
+    && rm -rf /var/lib/apt/lists/*
+ENV GOPATH=/go
+ENV GO111MODULE=on
+
+WORKDIR /test
+
+COPY go.mod go.sum ./
+COPY .fyne-fork .fyne-fork
+RUN go mod download
+
+COPY internal/whisper/whisper.cpp /test/internal/whisper/whisper.cpp
+COPY internal/tts/_lib /test/internal/tts/_lib
+
+COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/build/src/libwhisper.a /test/internal/whisper/whisper.cpp/build/src/
+COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/include /test/internal/whisper/whisper.cpp/include
+COPY --from=sherpa-builder /build/sherpa-onnx/build/lib/*.a /test/internal/tts/_lib/build/lib/
+COPY --from=sherpa-builder /build/sherpa-onnx/sherpa-onnx/c-api/c-api.h /test/internal/tts/_lib/include/
+
+ENV CGO_ENABLED=1
+ENV BUILD_TAGS="whisper tts"
+ENV CGO_CFLAGS="-I/test/internal/whisper/whisper.cpp/include -I/test/internal/tts/_lib/include"
+ENV CGO_LDFLAGS="-L/test/internal/whisper/whisper.cpp/build/src -L/test/internal/tts/_lib/build/lib"
+
+COPY --from=go-builder /build/zop /usr/local/bin/zop
+
+COPY . .
+COPY playwright-tests /playwright-tests
+
+RUN cd /playwright-tests && npm init -y >/dev/null 2>&1 && npm install @playwright/test@1.58.2 >/dev/null 2>&1
+
+RUN mkdir -p /playwright
+COPY playwright-tests/run.sh /playwright/run.sh
+RUN chmod +x /playwright/run.sh
+COPY scripts/test-all.sh /test/test-all.sh
+RUN chmod +x /test/test-all.sh
+
+CMD ["go", "test", "-tags", "whisper tts", "./..."]
+
+# ==============================================================
+# Stage 5: Final runtime image (minimal, for distribution)
+# ==============================================================
+FROM debian:unstable-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libasound2t64 ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=go-builder /build/zop /usr/local/bin/zop
+
+ENTRYPOINT ["zop"]
+CMD ["--help"]

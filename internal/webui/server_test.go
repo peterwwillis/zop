@@ -1,0 +1,797 @@
+package webui
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	zopapp "github.com/peterwwillis/zop/internal/app"
+	"github.com/peterwwillis/zop/internal/config"
+	"github.com/stretchr/testify/require"
+)
+
+// newTestServer creates a Server backed by a temporary config.
+func newTestServer(t *testing.T) *Server {
+	t.Helper()
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	ctrl, err := zopapp.NewController(configPath, "test", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ctrl.Close() })
+
+	srv, err := NewServer(":0", ctrl, nil)
+	require.NoError(t, err)
+	return srv
+}
+
+func login(t *testing.T, srv *Server) *http.Cookie {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"username": "admin", "password": "admin"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "login failed: %s", rec.Body.String())
+	cookies := rec.Result().Cookies()
+	require.Len(t, cookies, 1)
+	return cookies[0]
+}
+
+// ── Auth ──────────────────────────────────────────────────────────────
+
+func TestHandleLogin(t *testing.T) {
+	srv := newTestServer(t)
+
+	// Valid login
+	body, _ := json.Marshal(map[string]string{"username": "admin", "password": "admin"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	cookies := rec.Result().Cookies()
+	require.Len(t, cookies, 1)
+	require.NotEmpty(t, cookies[0].Value)
+
+	// Invalid credentials
+	body, _ = json.Marshal(map[string]string{"username": "admin", "password": "wrong"})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+
+	// Wrong method
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/login", nil)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+
+	// Invalid JSON
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader("not json"))
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestHandleLogout(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/logout", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Cookie should be cleared
+	cookies := rec.Result().Cookies()
+	require.Len(t, cookies, 1)
+	require.Empty(t, cookies[0].Value)
+}
+
+// ── Health ────────────────────────────────────────────────────────────
+
+func TestHandleHealth(t *testing.T) {
+	srv := newTestServer(t)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, "ok", resp["status"])
+
+	// Wrong method
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/health", nil)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+}
+
+// ── Config ────────────────────────────────────────────────────────────
+
+func TestHandleConfig(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Contains(t, resp, "agents")
+	require.Contains(t, resp, "active_agent")
+	require.Contains(t, resp, "providers")
+	require.Contains(t, resp, "current_provider")
+
+	agents, ok := resp["agents"].([]interface{})
+	require.True(t, ok)
+	require.NotEmpty(t, agents)
+
+	providers, ok := resp["providers"].([]interface{})
+	require.True(t, ok)
+	require.NotEmpty(t, providers)
+}
+
+func TestHandleConfigUnauthorized(t *testing.T) {
+	srv := newTestServer(t)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestHandleConfigFull(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/config/full", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Contains(t, resp, "agents")
+	require.Contains(t, resp, "providers")
+	require.Contains(t, resp, "models")
+	require.Contains(t, resp, "templates")
+	require.Contains(t, resp, "tts")
+}
+
+func TestHandleConfigSave(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	payload := map[string]interface{}{
+		"agents": map[string]interface{}{
+			"test-agent": map[string]interface{}{
+				"provider": "openai",
+				"model":    "gpt4o",
+			},
+		},
+		"providers": map[string]interface{}{
+			"openai": map[string]interface{}{
+				"engine": "openai",
+			},
+		},
+	}
+	body, _ := json.Marshal(payload)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/config/save", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, "ok", resp["status"])
+}
+
+// ── Chat ──────────────────────────────────────────────────────────────
+
+func TestHandleChatMessages(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/chat/messages", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Contains(t, resp, "messages")
+}
+
+func TestHandleChatClear(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/clear", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestHandleChatSendErrors(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Empty prompt
+	body, _ := json.Marshal(map[string]string{"prompt": "  "})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/send", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Invalid JSON
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/chat/send", strings.NewReader("bad"))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Wrong method
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/chat/send", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+}
+
+// ── Agent ─────────────────────────────────────────────────────────────
+
+func TestHandleAgentSwitch(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Switch to valid agent
+	body, _ := json.Marshal(map[string]string{"agent": "claude"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/switch", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, "ok", resp["status"])
+	require.Equal(t, "claude", resp["agent"])
+
+	// Switch to invalid agent
+	body, _ = json.Marshal(map[string]string{"agent": "nonexistent"})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/agent/switch", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// ── Models ────────────────────────────────────────────────────────────
+
+func TestHandleModels(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/models", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	// May return 200 with empty list or error depending on provider
+	require.Contains(t, []int{http.StatusOK, http.StatusInternalServerError}, rec.Code)
+}
+
+// ── Sessions ──────────────────────────────────────────────────────────
+
+func TestHandleSessionCreateAndList(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Create a session
+	body, _ := json.Marshal(map[string]string{"name": "test-session", "folder": "test-folder"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// List sessions
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Contains(t, resp, "folders")
+	require.Contains(t, resp, "current")
+}
+
+func TestHandleSessionSwitch(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	body, _ := json.Marshal(map[string]string{"name": "switched-session"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions/switched-session/switch", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestHandleSessionDelete(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Create then delete
+	body, _ := json.Marshal(map[string]string{"name": "to-delete"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/sessions/to-delete", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestHandleSessionRename(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Create a session
+	body, _ := json.Marshal(map[string]string{"name": "old-name"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Rename it
+	body, _ = json.Marshal(map[string]string{"new_name": "new-name"})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions/old-name/rename", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+// ── Folders ───────────────────────────────────────────────────────────
+
+func TestHandleFolders(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// GET folders
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/folders", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Contains(t, resp, "folders")
+
+	// POST folder (creates no-op response)
+	body, _ := json.Marshal(map[string]string{"name": "my-folder"})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/folders", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// DELETE folder
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/folders/my-folder", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+// ── Settings ──────────────────────────────────────────────────────────
+
+func TestHandleSettings(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Contains(t, resp, "tools_enabled")
+	require.Contains(t, resp, "agent")
+}
+
+func TestHandleToolsToggle(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	body, _ := json.Marshal(map[string]bool{"enabled": false})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/tools/toggle", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, "ok", resp["status"])
+	require.Equal(t, false, resp["tools_enabled"])
+
+	// Toggle back on
+	body, _ = json.Marshal(map[string]bool{"enabled": true})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/tools/toggle", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+// ── Static files ──────────────────────────────────────────────────────
+
+func TestStaticFiles(t *testing.T) {
+	srv := newTestServer(t)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "<!DOCTYPE html>")
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/app.css", nil)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Header().Get("Content-Type"), "text/css")
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/app.js", nil)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Header().Get("Content-Type"), "javascript")
+}
+
+// ── SSE writer ────────────────────────────────────────────────────────
+
+func TestSSEWriter(t *testing.T) {
+	rec := httptest.NewRecorder()
+	sse, err := newSSEWriter(rec)
+	require.NoError(t, err)
+	require.NotNil(t, sse)
+	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+
+	err = sse.WriteEvent("chunk", "hello")
+	require.NoError(t, err)
+	require.Contains(t, rec.Body.String(), "event: chunk")
+	require.Contains(t, rec.Body.String(), "data: hello")
+
+	err = sse.WriteEvent("done", "")
+	require.NoError(t, err)
+	require.Contains(t, rec.Body.String(), "event: done")
+}
+
+// ── Logs ───────────────────────────────────────────────────────────────
+
+func TestHandleLogs(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/logs", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, rec.Code)
+}
+
+func TestHandleLogsUnauthorized(t *testing.T) {
+	srv := newTestServer(t)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/logs", nil)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+// ── Transcribe ─────────────────────────────────────────────────────────
+
+func TestHandleTranscribeUnauthorized(t *testing.T) {
+	srv := newTestServer(t)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/transcribe", strings.NewReader("audio data"))
+	req.Header.Set("Content-Type", "audio/wav")
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestHandleTranscribeWrongMethod(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/transcribe", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+}
+
+func TestHandleTranscribeEmptyBody(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/transcribe", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// ── Provider Switch ────────────────────────────────────────────────────
+
+func TestHandleProviderSwitch(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	body, _ := json.Marshal(map[string]string{"provider": "openai"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/provider/switch", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, "ok", resp["status"])
+	require.Equal(t, "openai", resp["provider"])
+}
+
+func TestHandleProviderSwitchInvalid(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	body, _ := json.Marshal(map[string]string{"provider": "nonexistent"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/provider/switch", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// ── Model Switch ───────────────────────────────────────────────────────
+
+func TestHandleModelSwitch(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	body, _ := json.Marshal(map[string]string{"model": "gpt-4o-mini"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/model/switch", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Contains(t, []int{http.StatusOK, http.StatusBadRequest}, rec.Code)
+}
+
+// ── Provider Models ────────────────────────────────────────────────────
+
+func TestHandleProviderModelsGet(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/providers/openai/models", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Contains(t, resp, "models")
+}
+
+func TestHandleProviderModelsUnknown(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/providers/nonexistent/models", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	models, ok := resp["models"].([]interface{})
+	require.True(t, ok)
+	require.Empty(t, models)
+}
+
+func TestHandleProviderModelsDiscover(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	body, _ := json.Marshal(map[string]string{"mode": "discover"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/providers/openai/models", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Contains(t, []int{http.StatusOK, http.StatusInternalServerError, http.StatusBadRequest, http.StatusServiceUnavailable}, rec.Code)
+}
+
+// ── Session Move ───────────────────────────────────────────────────────
+
+func TestHandleSessionMove(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Create a session
+	body, _ := json.Marshal(map[string]string{"name": "movable", "folder": "source"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Move session
+	body, _ = json.Marshal(map[string]string{"new_folder": "dest"})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions/movable/move", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+// ── LastSessionStore ───────────────────────────────────────────────────
+
+func TestLastSessionStore(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "last_session.json")
+
+	ls, err := newLastSessionStore(path)
+	require.NoError(t, err)
+	require.Empty(t, ls.Get("user1"))
+
+	// Set and get
+	require.NoError(t, ls.Set("user1", "session-a"))
+	require.Equal(t, "session-a", ls.Get("user1"))
+	require.Empty(t, ls.Get("user2"))
+
+	// Overwrite
+	require.NoError(t, ls.Set("user1", "session-b"))
+	require.Equal(t, "session-b", ls.Get("user1"))
+
+	// Clear
+	require.NoError(t, ls.Set("user1", ""))
+	require.Empty(t, ls.Get("user1"))
+
+	// Persistence
+	require.NoError(t, ls.Set("user1", "session-c"))
+	ls2, err := newLastSessionStore(path)
+	require.NoError(t, err)
+	require.Equal(t, "session-c", ls2.Get("user1"))
+}
+
+func TestLastSessionStoreLoadErrors(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "bad.json")
+	require.NoError(t, os.WriteFile(path, []byte("not json"), 0600))
+	_, err := newLastSessionStore(path)
+	require.Error(t, err)
+}
+
+// ── Session Persistence ────────────────────────────────────────────────
+
+func TestSessionSwitchPersistsLastSession(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Switch to a named session
+	body, _ := json.Marshal(map[string]string{"name": "persisted-session"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions/persisted-session/switch", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Verify last session was stored
+	require.Equal(t, "persisted-session", srv.lastSessionStore.Get("admin"))
+}
+
+func TestSessionCreatePersistsLastSession(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	body, _ := json.Marshal(map[string]string{"name": "created-session"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	require.Equal(t, "created-session", srv.lastSessionStore.Get("admin"))
+}
+
+func TestChatClearDoesNotLoseSession(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Create a named session
+	body, _ := json.Marshal(map[string]string{"name": "my-session"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Clear chat (should not lose the session file)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/chat/clear", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Verify the session still exists in the list
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	sessions, ok := resp["sessions"].([]interface{})
+	require.True(t, ok)
+	// Session names include the agent suffix (e.g. "my-session-default")
+	found := false
+	for _, s := range sessions {
+		if sStr, ok := s.(string); ok && strings.Contains(sStr, "my-session") {
+			found = true
+			break
+		}
+	}
+	require.True(t, found, "session 'my-session' should still exist after clear")
+}
+
+// ── Login edge cases ───────────────────────────────────────────────────
+
+func TestHandleLoginMissingUsername(t *testing.T) {
+	srv := newTestServer(t)
+
+	body, _ := json.Marshal(map[string]string{"password": "admin"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestHandleLoginMissingPassword(t *testing.T) {
+	srv := newTestServer(t)
+
+	body, _ := json.Marshal(map[string]string{"username": "admin"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+}

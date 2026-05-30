@@ -99,6 +99,7 @@ The prompt can be supplied as:
 	// Subcommands
 	root.AddCommand(newChatCmd(gf))
 	root.AddCommand(newConfigCmd(gf))
+	root.AddCommand(newWebCmd(gf))
 	root.AddCommand(newVersionCmd())
 
 	return root

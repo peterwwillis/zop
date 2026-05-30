@@ -1,0 +1,12 @@
+{
+  "id": "ding-c5dbadfc",
+  "title": "Chat sessions not persisting conversations",
+  "description": "Chat sessions are not saving conversations:\n1. Page should open to the last open chat session\n2. Clicking 'New Session' should open a new chat session\n3. Conversations with AI should be saved immediately to the chat session\n4. Closing and reopening the page should show the last parts of the conversation\n\nA Playwright E2E test should be written to verify this behavior.",
+  "type": "bug",
+  "priority": 0,
+  "status": "open",
+  "created_at": "2026-05-17T05:46:47.692811434Z",
+  "updated_at": "2026-05-17T05:46:47.692811434Z",
+  "version": 1,
+  "hash": "8859cfa3908abf1eb343aa5f7c0d0abd83303496887aec803f601678ea83b495"
+}
