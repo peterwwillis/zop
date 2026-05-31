@@ -1320,7 +1320,7 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       const sessionData = await currentSessionRes.json();
       const currentName = sessionData.current || 'New chat';
       if (currentName === newName) return;
-      if (currentName === 'New chat' || currentName.startsWith('mobile-')) {
+      if (currentName === 'New chat' || currentName === 'mobile' || currentName.startsWith('mobile-')) {
         await fetch('/api/sessions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

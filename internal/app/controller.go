@@ -515,7 +515,6 @@ func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc f
 	}
 
 	c.mu.Lock()
-	messages := append([]provider.Message(nil), c.messages...)
 	modelCfg := c.modelConfig
 	prov := c.prov
 	sessionMgr := c.sessionMgr
@@ -533,9 +532,20 @@ func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc f
 		return "", err
 	}
 
-	messages = append(messages, provider.Message{Role: "user", Content: finalPrompt})
+	userMsg := provider.Message{Role: "user", Content: finalPrompt}
 
+	c.mu.Lock()
+	messages := append([]provider.Message(nil), c.messages...)
+	messages = append(messages, userMsg)
 	messages = CombineSystemMessages(messages)
+	c.messages = messages
+	c.mu.Unlock()
+
+	if sessionMgr != nil && sessionName != "" {
+		if err := sessionMgr.Save(sessionName, messages); err != nil {
+			return "", fmt.Errorf("saving user message: %w", err)
+		}
+	}
 
 	var lastContent string
 	for {

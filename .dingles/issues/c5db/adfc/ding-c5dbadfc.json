@@ -4,9 +4,11 @@
   "description": "Chat sessions are not saving conversations:\n1. Page should open to the last open chat session\n2. Clicking 'New Session' should open a new chat session\n3. Conversations with AI should be saved immediately to the chat session\n4. Closing and reopening the page should show the last parts of the conversation\n\nA Playwright E2E test should be written to verify this behavior.",
   "type": "bug",
   "priority": 0,
-  "status": "open",
+  "status": "closed",
+  "assignee": "peterw",
   "created_at": "2026-05-17T05:46:47.692811434Z",
-  "updated_at": "2026-05-17T05:46:47.692811434Z",
-  "version": 1,
-  "hash": "8859cfa3908abf1eb343aa5f7c0d0abd83303496887aec803f601678ea83b495"
+  "updated_at": "2026-05-31T04:52:24.716590086Z",
+  "closed_at": "2026-05-31T04:52:24.716590086Z",
+  "version": 3,
+  "hash": "ed0e659cae75dcd3c6e47bead7e129f778ab109be6c5615f4fbf55799f66487c"
 }
