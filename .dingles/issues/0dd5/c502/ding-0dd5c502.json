@@ -4,9 +4,12 @@
   "description": "Update `playwright-tests/playwright.config.ts` to capture screenshots automatically during test runs:\n\n1. Add `screenshot: \"on\"` to the `use` block — Playwright auto-captures after each `expect()` and page action\n2. Add `screenshotPath: \"./screenshots/\"` so output goes to `playwright-tests/screenshots/`\n3. Set `workers: 1` so tests run sequentially with deterministic screenshot filenames\n\nSince the source code is volume-mounted into the test container, screenshots written to `./screenshots/` inside the container (relative to `playwright-tests/`) will appear on the host at `playwright-tests/screenshots/`.",
   "type": "task",
   "priority": 0,
-  "status": "open",
+  "status": "closed",
+  "assignee": "peterw",
   "created_at": "2026-05-31T06:08:58.433848542Z",
-  "updated_at": "2026-05-31T06:08:58.433848542Z",
-  "version": 1,
-  "hash": "99a95406194f58bd5b0e9adbd55cded0f94f60cd1b085d94f63c2f274223c3b5"
+  "updated_at": "2026-05-31T06:10:45.652038061Z",
+  "closed_at": "2026-05-31T06:10:45.652038061Z",
+  "closed_reason": "Added screenshot: on, screenshotPath, and workers: 1 to playwright.config.ts",
+  "version": 3,
+  "hash": "7af95dd0fa80915e0e6e5a6e69b9b52401543f32d3c91e38c4844eeec2089531"
 }
