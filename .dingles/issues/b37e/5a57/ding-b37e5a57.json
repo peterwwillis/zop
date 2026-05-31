@@ -1,0 +1,13 @@
+{
+  "id": "ding-b37e5a57",
+  "title": "Create new Playwright test files for untested features",
+  "description": "Several web UI features have zero Playwright test coverage. Create new test files for each:\n\n1. mode-toggle.spec.ts - Test Agent/Manual mode switching:\n   - Agent mode shows #agent-select dropdown\n   - Manual mode shows #provider-select and #model-select dropdowns\n   - Switching via #mode-toggle changes visible controls\n   - Agent selection updates provider/model display\n   - Provider selection in manual mode updates model list\n\n2. tools.spec.ts - Test tools dropdown and toggle:\n   - #tools-btn opens #tools-dropdown\n   - #tools-dropdown-toggle checkbox toggles tools on/off\n   - Toggle state syncs with settings modal #tools-toggle\n   - POST /api/tools/toggle reflects change\n   - Tools status shown in status bar\n\n3. logout.spec.ts - Test login/logout flow:\n   - Login with admin/admin\n   - Verify #app visible after login\n   - Click #logout-btn\n   - Verify redirect to #login-screen\n   - Verify session cookie cleared\n   - Verify API calls return 401 after logout\n\n4. config-roundtrip.spec.ts - Test settings save/load persistence:\n   - Open settings, modify a field, click #settings-save\n   - Verify #settings-save-status shows 'Saved'\n   - Reload page, verify setting persisted\n   - Test all 8 tabs have content\n   - Test provider 'Load models' button\n\n5. stt.spec.ts - Test speech-to-text button:\n   - #stt-btn visible in input area\n   - Click without microphone should show error gracefully\n   - Test recording indicator (.recording class)\n   - Skip gracefully in CI environments without audio hardware\n\nAll tests use fixtures.ts login helper.",
+  "type": "task",
+  "priority": 0,
+  "status": "open",
+  "parent": "ding-d96ce6ee",
+  "created_at": "2026-05-31T02:07:16.291076779Z",
+  "updated_at": "2026-05-31T02:07:16.291076779Z",
+  "version": 1,
+  "hash": "a67b415db88bc2637538ea361af74a136b6258675203e1e6866b477155f9ade2"
+}
