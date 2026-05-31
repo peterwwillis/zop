@@ -94,8 +94,8 @@ COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/include /build/i
 COPY --from=sherpa-builder /build/sherpa-onnx/build/lib/*.a /build/internal/tts/_lib/build/lib/
 COPY --from=sherpa-builder /build/sherpa-onnx/sherpa-onnx/c-api/c-api.h /build/internal/tts/_lib/include/
 
+ARG BUILD_TAGS="whisper tts"
 ENV CGO_ENABLED=1
-ENV BUILD_TAGS="whisper tts"
 ENV CGO_CFLAGS="-I/build/internal/whisper/whisper.cpp/include -I/build/internal/tts/_lib/include"
 ENV CGO_LDFLAGS="-L/build/internal/whisper/whisper.cpp/build/src -L/build/internal/tts/_lib/build/lib"
 

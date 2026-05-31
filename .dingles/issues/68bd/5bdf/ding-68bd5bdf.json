@@ -4,7 +4,8 @@
   "description": "After all infrastructure, test rewrites, new tests, and regression tests are in place:\n1. Build the zop Docker runtime image\n2. Start zop-e2e container on ai-agent-lab network with test config\n3. Run the full Playwright test suite\n4. Document all failures (expected from known bugs + any new bugs found)\n5. Create dingles tickets for each new bug discovered\n6. Known-expected failures:\n   - Session persistence test (ding-c5dbadfc)\n   - TTS chipmunk test (ding-a1b61c8d)\n   - TTS ring buffer overflow test (ding-8d2e1338)\n\nThis is the final step that validates the entire test overhaul and surfaces remaining web UI bugs.",
   "type": "task",
   "priority": 0,
-  "status": "open",
+  "status": "in_progress",
+  "assignee": "peterw",
   "parent": "ding-d96ce6ee",
   "depends_on": [
     "ding-32bf2e8e",
@@ -14,7 +15,7 @@
     "ding-2aa269f2"
   ],
   "created_at": "2026-05-31T02:07:29.112955494Z",
-  "updated_at": "2026-05-31T02:07:29.112955494Z",
-  "version": 1,
-  "hash": "1fc284c6537d4bac98fbe980f4bd657f5c774fa64681a1750428893f84c7a1d2"
+  "updated_at": "2026-05-31T06:18:50.506164282Z",
+  "version": 2,
+  "hash": "ec1d39b505c7641f002f76b0e6cc8012eefa5eaa3cdc22a2460fc111fd67010f"
 }

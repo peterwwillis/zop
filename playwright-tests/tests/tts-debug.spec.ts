@@ -79,7 +79,7 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
   await page.click('.settings-tab[data-tab="tts"]');
   await expect(page.locator('#tts-editor')).toBeVisible();
 
-  const testVoiceBtn = page.getByText('Test Voice');
+  const testVoiceBtn = page.getByRole('button', { name: 'Test Voice' });
   await expect(testVoiceBtn).toBeVisible();
   await testVoiceBtn.click();
 

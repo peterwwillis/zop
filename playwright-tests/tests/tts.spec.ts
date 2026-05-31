@@ -20,6 +20,10 @@ test('auto-read toggle visible when TTS is available', async ({ page }) => {
 });
 
 test('TTS status shows model name when available', async ({ page }) => {
+  await page.click('#settings-btn');
+  await expect(page.locator('#settings-modal')).toBeVisible();
+  await page.click('.settings-tab[data-tab="tts"]');
+  await expect(page.locator('#tts-editor')).toBeVisible();
   const ttsStatus = page.locator('#tts-status');
   await expect(ttsStatus).toBeVisible();
   const text = await ttsStatus.textContent();
@@ -68,7 +72,7 @@ test('TTS editor shows Test Voice button when available', async ({ page }) => {
   await expect(page.locator('#settings-modal')).toBeVisible();
   await page.click('.settings-tab[data-tab="tts"]');
   await expect(page.locator('#tts-editor')).toBeVisible();
-  const testVoiceBtn = page.getByText('Test Voice');
+  const testVoiceBtn = page.getByRole('button', { name: 'Test Voice' });
   await expect(testVoiceBtn).toBeVisible();
 
   await page.screenshot({ path: './screenshots/tts-test-voice--test-voice-visible.png', fullPage: true });
@@ -78,7 +82,7 @@ test('Test Voice button triggers TTS stream', async ({ page }) => {
   await page.click('#settings-btn');
   await expect(page.locator('#settings-modal')).toBeVisible();
   await page.click('.settings-tab[data-tab="tts"]');
-  await page.getByText('Test Voice').click();
+  await page.getByRole('button', { name: 'Test Voice' }).click();
   await expect(page.locator('#settings-modal')).toBeVisible();
 });
 

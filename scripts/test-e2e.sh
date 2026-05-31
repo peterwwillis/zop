@@ -30,8 +30,8 @@ DOCKER="docker --context ${CONTEXT}"
 # When running inside Docker on the ai-agent-lab network, reach Playwright
 # by its container name ("playwright"), not localhost.
 # Derive the check host from PLAYWRIGHT_WS (strip scheme and path).
-CHECK_HOST="$(echo "${PLAYWRIGHT_WS}" | sed -E 's|^https?://||' | cut -d: -f1)"
-CHECK_PORT="$(echo "${PLAYWRIGHT_WS}" | sed -E 's|^https?://||' | cut -d: -f2 | cut -d/ -f1)"
+CHECK_HOST="$(echo "${PLAYWRIGHT_WS}" | sed -E 's#^(wss?|https?)://##' | cut -d: -f1)"
+CHECK_PORT="$(echo "${PLAYWRIGHT_WS}" | sed -E 's#^(wss?|https?)://##' | cut -d: -f2 | cut -d/ -f1)"
 
 echo "=== E2E Pre-flight Checks ==="
 
@@ -44,20 +44,17 @@ if [ -z "${PLAYWRIGHT_WS}" ]; then
 fi
 echo "Playwright WS URI: ${PLAYWRIGHT_WS}"
 
-# 2. Start Playwright container (if not already running)
-$SCRIPT_DIR/start-playwright.sh
-
-# 3. Check Playwright container is running
-PLAYWRIGHT_CONTAINER="${PLAYWRIGHT_CONTAINER_NAME:-zop-playwright}"
+# 2. Check Playwright container is running (assumed pre-started by user)
+PLAYWRIGHT_CONTAINER="${PLAYWRIGHT_CONTAINER_NAME:-playwright}"
 if ! $DOCKER ps --format '{{.Names}}' | grep -q "^${PLAYWRIGHT_CONTAINER}$"; then
   echo "FATAL: Playwright container '${PLAYWRIGHT_CONTAINER}' is not running"
-  echo "FATAL: Run '$SCRIPT_DIR/start-playwright.sh' to start it"
+  echo "FATAL: Start it with: docker run -d --name playwright -p 3000:3000 mcr.microsoft.com/playwright:v1.58.2-noble npx playwright launch-server chromium --port=3000"
   $DOCKER ps -a --filter "name=${PLAYWRIGHT_CONTAINER}" 2>/dev/null || true
   exit 1
 fi
 echo "Playwright container '${PLAYWRIGHT_CONTAINER}' is running"
 
-# 4. Check Playwright WS endpoint is reachable
+# 3. Check Playwright WS endpoint is reachable
 if ! curl -s --max-time 5 "http://${CHECK_HOST}:${CHECK_PORT}" >/dev/null 2>&1 && \
    ! curl -s --max-time 5 "http://${CHECK_HOST}:${CHECK_PORT}/json" >/dev/null 2>&1; then
   echo "FATAL: Playwright not reachable at ${CHECK_HOST}:${CHECK_PORT}"
@@ -70,8 +67,8 @@ echo "Playwright WebSocket endpoint is reachable at ${CHECK_HOST}:${CHECK_PORT}"
 echo ""
 echo "=== E2E Tests (Playwright) ==="
 
-# Build test image
-$DOCKER build --target test -t "${IMAGE}" "${PROJECT_DIR}"
+# Build test image (skip TTS CGO since sherpa-onnx libs aren't needed for web UI tests)
+$DOCKER build --target test -t "${IMAGE}" --build-arg BUILD_TAGS="" "${PROJECT_DIR}"
 
 # Start zop web server on the shared network
 echo "Starting zop web server..."
@@ -79,7 +76,7 @@ $DOCKER run -d --rm \
   --name zop-e2e-server \
   --network "${NETWORK}" \
   -p "${HOST_PORT}:8080" \
-  -v "${PROJECT_DIR}/playwright-tests/test-config.toml:/root/.config/zop/config.toml:ro" \
+  -v "${PROJECT_DIR}/playwright-tests/test-config.toml:/root/.config/zop/config.toml:rw" \
   -e ZOP_TEST_API_KEY=na \
   "${IMAGE}" \
   /usr/local/bin/zop web --addr :8080
@@ -101,13 +98,29 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
-# Run Playwright tests inside Docker, connecting to remote WS
+# Derive Docker-side Playwright WS URI (localhost -> host.docker.internal)
+# from inside a container, localhost is the container itself, not the host.
+DOCKER_PLAYWRIGHT_WS="${PLAYWRIGHT_WS}"
+if echo "${DOCKER_PLAYWRIGHT_WS}" | grep -q '//localhost'; then
+  DOCKER_PLAYWRIGHT_WS="$(echo "${DOCKER_PLAYWRIGHT_WS}" | sed 's|//localhost|//host.docker.internal|')"
+fi
+
+# Translate http:// to ws:// for the Playwright test runner (playwright expects ws://)
+# but keep the http:// prefix for curl-based pre-flight checks.
+DOCKER_PLAYWRIGHT_WS="$(echo "${DOCKER_PLAYWRIGHT_WS}" | sed 's|^http://|ws://|')"
+if echo "${DOCKER_PLAYWRIGHT_WS}" | grep -q '/ws$'; then
+  DOCKER_PLAYWRIGHT_WS="${DOCKER_PLAYWRIGHT_WS%/ws}"
+fi
+
+# Run Playwright tests inside Docker, connecting to remote WS.
+# Both containers are on ai-agent-lab network, so the test container
+# reaches zop-e2e-server by its container name (port 8080, internal).
 $DOCKER run --rm \
   --network "${NETWORK}" \
-  -e PLAYWRIGHT_WS_URI="${PLAYWRIGHT_WS}" \
-  -e ZOP_WEB_URL="http://localhost:${HOST_PORT}" \
+  -e PLAYWRIGHT_WS_URI="${DOCKER_PLAYWRIGHT_WS}" \
+  -e ZOP_WEB_URL="http://zop-e2e-server:8080" \
   "${IMAGE}" \
-  bash /playwright/run.sh "http://localhost:${HOST_PORT}" 2>&1 || true
+  bash /playwright/run.sh "http://zop-e2e-server:8080" 2>&1 || true
 
 echo ""
 echo "E2E tests complete."

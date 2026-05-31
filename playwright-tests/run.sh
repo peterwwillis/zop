@@ -4,11 +4,12 @@ set -euo pipefail
 # Args: $1 = zop web UI base URL (e.g. http://localhost:8080)
 
 ZOP_WEB_URL="${1:-http://localhost:8080}"
-PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI:-http://localhost:3000/ws}"
+PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI:-ws://host.docker.internal:3000/}"
+PLAYWRIGHT_HTTP="$(echo "${PLAYWRIGHT_WS}" | sed 's|^ws|http|')"
 TEST_DIR="/playwright-tests"
 
-if ! curl -s --max-time 5 "${PLAYWRIGHT_WS}" >/dev/null 2>&1 && \
-   ! curl -s --max-time 5 "$(echo "${PLAYWRIGHT_WS}" | sed 's|/ws$|/json|')" >/dev/null 2>&1; then
+if ! curl -s --max-time 5 "${PLAYWRIGHT_HTTP}json" >/dev/null 2>&1 && \
+   ! curl -s --max-time 5 "${PLAYWRIGHT_HTTP}" >/dev/null 2>&1; then
   echo "ERROR: Playwright browser server not reachable at ${PLAYWRIGHT_WS}"
   echo "Set PLAYWRIGHT_WS_URI to the correct WebSocket endpoint."
   exit 1

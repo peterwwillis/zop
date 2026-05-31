@@ -45,6 +45,8 @@ test('session persists conversation across page reload', async ({ page, context 
   await page.screenshot({ path: './screenshots/session-persistence--messages-visible.png', fullPage: true });
 
   // --- Reload the page ---
+  // Clear cookies so the server's in-memory session is gone and we get the login form
+  await context.clearCookies();
   await page.reload();
   await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'admin');
@@ -104,7 +106,7 @@ test('new chat saves current session and starts fresh', async ({ page }) => {
   }
 });
 
-test('switching sessions preserves history', async ({ page }) => {
+test('switching sessions preserves history', async ({ page, context }) => {
   await page.waitForTimeout(1000);
 
   await page.screenshot({ path: './screenshots/switch-sessions--after-login.png', fullPage: true });
@@ -162,6 +164,7 @@ test('switching sessions preserves history', async ({ page }) => {
   expect(title).toContain(sessionA);
 
   // --- Reload and verify session A is restored ---
+  await context.clearCookies();
   await page.reload();
   await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'admin');
