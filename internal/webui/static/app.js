@@ -941,8 +941,8 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       .replace(/\n/g, '<br>');
   }
 
-  // Ring buffer size in source-rate samples (~5 seconds at 22050 Hz)
-  const TTS_RING_SIZE = 110250;
+  // Ring buffer size in source-rate samples (~5 minutes at 22050 Hz)
+  const TTS_RING_SIZE = 7000000;
 
   // Initialize AudioContext for TTS playback.
   // We let the browser choose its native sample rate (44100/48000)
@@ -1127,9 +1127,8 @@ const manualControlsModel = document.getElementById('manual-controls-model');
           const numFloats = Math.floor(bytes.length / 4);
           const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
           for (let i = 0; i < numFloats; i++) {
-            if (ttsRingCount >= ttsRingBuf.length) {
-              console.warn('[TTS] ring buffer overflow, dropping samples');
-              break;
+            while (ttsRingCount >= ttsRingBuf.length) {
+              await new Promise(r => setTimeout(r, 50));
             }
             ttsRingBuf[ttsRingWrite] = dv.getFloat32(i * 4, true);
             ttsRingWrite = (ttsRingWrite + 1) % ttsRingBuf.length;
