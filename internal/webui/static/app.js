@@ -72,6 +72,7 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   let ttsRingCount = 0;   // number of valid samples in ring
   let ttsPlaying = false; // true once prebuffer threshold reached
   let ttsStreamDone = false; // true when fetch stream ended
+  let ttsResamplePos = 0; // fractional source position for resampling continuity
 
   // Theme
   function applyTheme(theme) {
@@ -995,9 +996,8 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   function fillOutputBuffer(output) {
     const srcRate = ttsSrcSampleRate;
     const dstRate = ttsCtx.sampleRate;
-    const ratio = srcRate / dstRate;
 
-    if (ratio === 1.0) {
+    if (srcRate === dstRate) {
       // No resampling needed — direct copy from ring buffer.
       for (let i = 0; i < output.length; i++) {
         if (ttsRingCount > 0) {
@@ -1011,32 +1011,20 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       return;
     }
 
-    // We need to produce output.length destination samples, which requires
-    // consuming output.length * ratio source samples from the ring buffer.
-    // We'll extract as many source samples as needed into a temporary array,
-    // then resample in one pass.
-    const srcNeeded = Math.ceil(output.length * ratio) + 2; // +2 for interpolation
-    const srcAvailable = new Float32Array(Math.min(srcNeeded, ttsRingCount));
-    for (let i = 0; i < srcAvailable.length; i++) {
+    // Calculate how many source samples needed for this output buffer,
+    // accounting for fractional position continuity across callbacks.
+    const outputLen = output.length;
+    const endPos = ttsResamplePos + outputLen * (srcRate / dstRate);
+    const srcNeeded = Math.ceil(endPos) - Math.floor(ttsResamplePos) + 2;
+    const available = Math.min(srcNeeded, ttsRingCount);
+    const srcAvailable = new Float32Array(available);
+    for (let i = 0; i < available; i++) {
       srcAvailable[i] = ttsRingBuf[ttsRingRead];
       ttsRingRead = (ttsRingRead + 1) % ttsRingBuf.length;
       ttsRingCount--;
     }
 
-    // Resample
-    const frac = ratio;
-    for (let i = 0; i < output.length; i++) {
-      const srcPos = i * frac;
-      const idx = Math.floor(srcPos);
-      if (idx + 1 < srcAvailable.length) {
-        const f = srcPos - idx;
-        output[i] = srcAvailable[idx] * (1 - f) + srcAvailable[idx + 1] * f;
-      } else if (idx < srcAvailable.length) {
-        output[i] = srcAvailable[idx];
-      } else {
-        output[i] = 0;
-      }
-    }
+    ttsResamplePos = resample(srcAvailable, srcRate, dstRate, ttsResamplePos, output);
   }
 
   // Check if enough source samples are buffered to start playback.
@@ -1064,6 +1052,7 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     ttsRingCount = 0;
     ttsPlaying = false;
     ttsStreamDone = false;
+    ttsResamplePos = 0;
 
     console.log('[TTS] starting stream, text length:', text.length);
 
@@ -1166,6 +1155,7 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     ttsRingCount = 0;
     ttsPlaying = false;
     ttsStreamDone = false;
+    ttsResamplePos = 0;
   }
 
   function escapeHtml(text) {
