@@ -1,0 +1,52 @@
+import { test, expect } from '@playwright/test';
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  await page.fill('#login-user', 'admin');
+  await page.fill('#login-pass', 'admin');
+  await page.click('#login-form button[type="submit"]');
+  await expect(page.locator('#chat-title')).toBeVisible();
+});
+
+test('settings modal opens and shows all tabs', async ({ page }) => {
+  await page.click('#settings-btn');
+  await expect(page.locator('#settings-modal')).toBeVisible();
+
+  const tabs = [
+    'tools', 'agents', 'providers', 'models',
+    'templates', 'tts', 'mcp', 'toolpolicy',
+  ];
+  for (const tab of tabs) {
+    await expect(page.locator(`.settings-tab[data-tab="${tab}"]`)).toBeVisible();
+  }
+});
+
+test('settings save button shows success', async ({ page }) => {
+  await page.click('#settings-btn');
+  await expect(page.locator('#settings-modal')).toBeVisible();
+
+  await page.click('#settings-save');
+  await expect(page.locator('#settings-save-status')).toHaveText(/Saved/);
+});
+
+test('all settings tabs have visible content when clicked', async ({ page }) => {
+  await page.click('#settings-btn');
+  await expect(page.locator('#settings-modal')).toBeVisible();
+
+  const tabPanels = [
+    { tab: 'tools', panel: '#settings-tools' },
+    { tab: 'agents', panel: '#settings-agents' },
+    { tab: 'providers', panel: '#settings-providers' },
+    { tab: 'models', panel: '#settings-models' },
+    { tab: 'templates', panel: '#settings-templates' },
+    { tab: 'tts', panel: '#settings-tts' },
+    { tab: 'mcp', panel: '#settings-mcp' },
+    { tab: 'toolpolicy', panel: '#settings-toolpolicy' },
+  ];
+
+  for (const { tab, panel } of tabPanels) {
+    await page.click(`.settings-tab[data-tab="${tab}"]`);
+    await page.waitForTimeout(200);
+    await expect(page.locator(panel)).toBeVisible();
+  }
+});
