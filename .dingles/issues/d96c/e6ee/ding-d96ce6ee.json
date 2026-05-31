@@ -4,9 +4,11 @@
   "description": "The Playwright E2E tests are severely broken: 10 of 12 test files use DOM selectors that don't match the actual HTML. Only session-persistence.spec.ts and tts-debug.spec.ts use correct selectors. Additionally, several web UI features have zero test coverage (mode toggle, STT, tools dropdown, chat title edit, logout, config round-trip, error handling).\n\nThis epic covers:\n1. Creating test infrastructure (Docker compose, test config, fixtures, scripts)\n2. Fixing all 8 broken test files with correct selectors\n3. Creating 5 new test files for untested features\n4. Adding regression tests for known open bugs (session persistence, TTS chipmunk, TTS ring buffer overflow)\n5. Updating Makefile and TESTING.md\n\nArchitecture: zop-test container joins ai-agent-lab network on colima-ai-agent-1 context, reaches llama-swap via host.docker.internal:11400, connects to existing Playwright container on ai-agent-lab.",
   "type": "epic",
   "priority": 0,
-  "status": "open",
+  "status": "closed",
+  "assignee": "peterw",
   "created_at": "2026-05-31T02:07:02.185138334Z",
-  "updated_at": "2026-05-31T02:07:02.185138334Z",
-  "version": 1,
-  "hash": "11849e1f544999c2f5d45a41f20dd21a50de6da5e484d629680b810318c0ca0b"
+  "updated_at": "2026-05-31T05:00:04.829849885Z",
+  "closed_at": "2026-05-31T05:00:04.829849885Z",
+  "version": 3,
+  "hash": "d9ecbd779bffaaaeee71517d9e8d8f3243a7e5160f3e8b900c9c39b884402aad"
 }
