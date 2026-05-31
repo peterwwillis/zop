@@ -3,27 +3,36 @@ import { test, expect } from '@playwright/test';
 test('login with default credentials', async ({ page }) => {
   await page.goto('/');
 
-  // Should show login form
   await expect(page.locator('#login-form')).toBeVisible();
 
-  // Fill in credentials
-  await page.fill('#username', 'admin');
-  await page.fill('#password', 'admin');
-  await page.click('#login-button');
+  await page.fill('#login-user', 'admin');
+  await page.fill('#login-pass', 'admin');
+  await page.click('#login-form button[type="submit"]');
 
-  // Should redirect to chat page
-  await expect(page.locator('#chat-container')).toBeVisible();
+  await expect(page.locator('#app')).toBeVisible();
   await expect(page.locator('#login-form')).not.toBeVisible();
 });
 
 test('login with wrong credentials fails', async ({ page }) => {
   await page.goto('/');
 
-  await page.fill('#username', 'admin');
-  await page.fill('#password', 'wrongpassword');
-  await page.click('#login-button');
+  await page.fill('#login-user', 'admin');
+  await page.fill('#login-pass', 'wrongpassword');
+  await page.click('#login-form button[type="submit"]');
 
-  // Should stay on login page
   await expect(page.locator('#login-form')).toBeVisible();
   await expect(page.locator('#login-error')).toBeVisible();
+});
+
+test('auth session persists across page reload', async ({ page }) => {
+  await page.goto('/');
+
+  await page.fill('#login-user', 'admin');
+  await page.fill('#login-pass', 'admin');
+  await page.click('#login-form button[type="submit"]');
+  await expect(page.locator('#app')).toBeVisible();
+
+  await page.reload();
+
+  await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
 });

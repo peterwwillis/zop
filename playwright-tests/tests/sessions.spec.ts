@@ -2,51 +2,49 @@ import { test, expect } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
-  await page.fill('#username', 'admin');
-  await page.fill('#password', 'admin');
-  await page.click('#login-button');
-  await expect(page.locator('#chat-container')).toBeVisible();
+  await page.fill('#login-user', 'admin');
+  await page.fill('#login-pass', 'admin');
+  await page.click('#login-form button[type="submit"]');
+  await expect(page.locator('#chat-title')).toBeVisible();
 });
 
 test('create and switch session', async ({ page }) => {
-  // Create a new session
-  await page.click('#new-chat-button');
-  await page.fill('#session-name-input', 'test-session');
-  await page.click('#create-session-button');
+  await page.fill('#chat-title', 'test-session');
+  await page.locator('#chat-title').blur();
+  await page.waitForTimeout(500);
 
-  // Should appear in sidebar
-  await expect(page.locator('.session-item:has-text("test-session")')).toBeVisible();
+  await expect(page.locator('.chat-item:has-text("test-session")')).toBeVisible();
 
-  // Switch to session
-  await page.click('.session-item:has-text("test-session")');
+  await page.click('.chat-item:has-text("test-session")');
   await expect(page.locator('#chat-title')).toHaveValue('test-session');
 });
 
-test('rename session', async ({ page }) => {
-  // Create session
-  await page.click('#new-chat-button');
-  await page.fill('#session-name-input', 'old-name');
-  await page.click('#create-session-button');
+test('rename session via chat title', async ({ page }) => {
+  await page.fill('#chat-title', 'old-name');
+  await page.locator('#chat-title').blur();
+  await page.waitForTimeout(500);
 
-  // Rename
-  await page.hover('.session-item:has-text("old-name")');
-  await page.click('.session-item:has-text("old-name") .rename-button');
-  await page.fill('#rename-input', 'new-name');
-  await page.click('#confirm-rename');
+  await expect(page.locator('.chat-item:has-text("old-name")')).toBeVisible();
 
-  await expect(page.locator('.session-item:has-text("new-name")')).toBeVisible();
+  await page.fill('#chat-title', 'new-name');
+  await page.locator('#chat-title').blur();
+  await page.waitForTimeout(500);
+
+  await expect(page.locator('.chat-item:has-text("new-name")')).toBeVisible();
+  await expect(page.locator('.chat-item:has-text("old-name")')).not.toBeVisible();
 });
 
-test('delete session', async ({ page }) => {
-  // Create session
-  await page.click('#new-chat-button');
-  await page.fill('#session-name-input', 'to-delete');
-  await page.click('#create-session-button');
+test('delete session via confirm dialog', async ({ page }) => {
+  await page.fill('#chat-title', 'to-delete');
+  await page.locator('#chat-title').blur();
+  await page.waitForTimeout(500);
 
-  // Delete
-  await page.hover('.session-item:has-text("to-delete")');
-  await page.click('.session-item:has-text("to-delete") .delete-button');
-  await page.click('#confirm-delete');
+  page.once('dialog', async (dialog) => {
+    await dialog.accept();
+  });
 
-  await expect(page.locator('.session-item:has-text("to-delete")')).not.toBeVisible();
+  await page.locator('.chat-item:has-text("to-delete") .session-actions button').last().click();
+  await page.waitForTimeout(300);
+
+  await expect(page.locator('.chat-item:has-text("to-delete")')).not.toBeVisible();
 });

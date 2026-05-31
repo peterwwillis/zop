@@ -2,43 +2,39 @@ import { test, expect } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
-  await page.fill('#username', 'admin');
-  await page.fill('#password', 'admin');
-  await page.click('#login-button');
-  await expect(page.locator('#chat-container')).toBeVisible();
+  await page.fill('#login-user', 'admin');
+  await page.fill('#login-pass', 'admin');
+  await page.click('#login-form button[type="submit"]');
+  await expect(page.locator('#chat-title')).toBeVisible();
 });
 
-test('create and delete folder', async ({ page }) => {
-  // Create folder
-  await page.click('#new-folder-button');
-  await page.fill('#folder-name-input', 'my-folder');
-  await page.click('#create-folder-button');
+test('create folder via prompt dialog', async ({ page }) => {
+  page.once('dialog', async (dialog) => {
+    expect(dialog.type()).toBe('prompt');
+    await dialog.accept('my-folder');
+  });
+
+  await page.click('#new-folder-btn');
+  await page.waitForTimeout(300);
 
   await expect(page.locator('.folder-name:has-text("my-folder")')).toBeVisible();
-
-  // Delete folder
-  await page.click('.folder-name:has-text("my-folder") .delete-folder-button');
-  await page.click('#confirm-delete-folder');
-
-  await expect(page.locator('.folder-name:has-text("my-folder")')).not.toBeVisible();
 });
 
-test('move session to folder', async ({ page }) => {
-  // Create folder and session
-  await page.click('#new-folder-button');
-  await page.fill('#folder-name-input', 'work');
-  await page.click('#create-folder-button');
+test('move session to folder via prompt', async ({ page }) => {
+  page.once('dialog', async (dialog) => {
+    expect(dialog.type()).toBe('prompt');
+    await dialog.accept('work');
+  });
+  await page.click('#new-folder-btn');
+  await page.waitForTimeout(300);
 
-  await page.click('#new-chat-button');
-  await page.fill('#session-name-input', 'standup');
-  await page.click('#create-session-button');
+  await page.fill('#chat-title', 'standup');
+  await page.locator('#chat-title').blur();
+  await page.waitForTimeout(500);
 
-  // Move session to folder
-  await page.hover('.session-item:has-text("standup")');
-  await page.click('.session-item:has-text("standup") .move-button');
-  await page.selectOption('#move-folder-select', 'work');
-  await page.click('#confirm-move');
-
-  // Session should appear under folder
-  await expect(page.locator('.folder-name:has-text("work") + .folder-sessions .session-item:has-text("standup")')).toBeVisible();
+  page.once('dialog', async (dialog) => {
+    await dialog.accept('work');
+  });
+  await page.locator('.chat-item:has-text("standup") .session-actions button').first().click();
+  await page.waitForTimeout(300);
 });

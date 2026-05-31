@@ -2,30 +2,29 @@ import { test, expect } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
-  await page.fill('#username', 'admin');
-  await page.fill('#password', 'admin');
-  await page.click('#login-button');
-  await expect(page.locator('#chat-container')).toBeVisible();
+  await page.fill('#login-user', 'admin');
+  await page.fill('#login-pass', 'admin');
+  await page.click('#login-form button[type="submit"]');
+  await expect(page.locator('#chat-title')).toBeVisible();
 });
 
-test('toggle dark mode', async ({ page }) => {
-  // Check initial theme
-  const initialTheme = await page.getAttribute('html', 'data-theme');
+test('toggle theme cycles auto->dark->light->auto', async ({ page }) => {
+  await page.evaluate(() => localStorage.removeItem('zop-theme'));
 
-  // Toggle theme
-  await page.click('#theme-toggle');
+  const themeBtn = page.locator('#theme-btn');
 
-  // Theme should change
-  const newTheme = await page.getAttribute('html', 'data-theme');
-  expect(newTheme).not.toEqual(initialTheme);
-});
+  await themeBtn.click();
+  await page.waitForTimeout(200);
+  const theme1 = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  expect(theme1).toBe('dark');
 
-test('toggle light mode', async ({ page }) => {
-  // Set to dark first
-  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  await themeBtn.click();
+  await page.waitForTimeout(200);
+  const theme2 = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  expect(theme2).toBe('light');
 
-  await page.click('#theme-toggle');
-
-  const theme = await page.getAttribute('html', 'data-theme');
-  expect(theme).toBe('light');
+  await themeBtn.click();
+  await page.waitForTimeout(200);
+  const theme3 = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  expect(theme3).toBeNull();
 });
