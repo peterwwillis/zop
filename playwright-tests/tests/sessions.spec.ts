@@ -53,12 +53,6 @@ test('delete session via confirm dialog', async ({ page }) => {
   await page.waitForTimeout(300);
 
   await expect(page.locator('.chat-item:has-text("session-to-delete")')).not.toBeVisible();
-});
-
-  await page.locator('.chat-item:has-text("to-delete") .session-actions button').last().click();
-  await page.waitForTimeout(300);
-
-  await expect(page.locator('.chat-item:has-text("to-delete")')).not.toBeVisible();
 
   await page.screenshot({ path: './screenshots/delete-session--session-deleted.png', fullPage: true });
 });
