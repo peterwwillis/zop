@@ -1,11 +1,13 @@
 package webui
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
+	"os/exec"
 	"strings"
-
 )
 
 func (s *Server) handleTTSStream(w http.ResponseWriter, r *http.Request) {
@@ -33,23 +35,51 @@ func (s *Server) handleTTSStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set ALL headers BEFORE any Write() call — once the body is written,
-	// Go flushes headers and subsequent Header().Set calls are silently ignored.
-	// Piper models always generate 22050 Hz audio, so this is hardcoded.
-	// If different TTS engines with other rates are added, this should be
-	// updated to match the model's native sample rate.
-	w.Header().Set("Content-Type", "audio/pcm")
-	w.Header().Set("X-TTS-Sample-Rate", "22050")
-	w.Header().Set("X-TTS-Channels", "1")
-	w.Header().Set("X-TTS-Format", "float32")
+	log.Printf("[webui] TTS encoding %d chars", len(req.Text))
 
-	log.Printf("[webui] TTS streaming %d chars", len(req.Text))
-
-	_, err = uc.ctrl.StreamAudio(r.Context(), req.Text, w)
+	// Buffer all PCM audio from the TTS engine.
+	var pcmBuf bytes.Buffer
+	_, err = uc.ctrl.StreamAudio(r.Context(), req.Text, &pcmBuf)
 	if err != nil {
 		log.Printf("[webui] TTS stream error: %v", err)
 		return
 	}
+
+	if pcmBuf.Len() == 0 {
+		writeError(w, http.StatusInternalServerError, "no audio generated")
+		return
+	}
+
+	// Compress PCM to OGG Opus via ffmpeg.
+	cmd := exec.CommandContext(r.Context(), "ffmpeg",
+		"-f", "f32le",
+		"-ar", "22050",
+		"-ac", "1",
+		"-i", "pipe:0",
+		"-c:a", "libopus",
+		"-b:a", "24k",
+		"-f", "ogg",
+		"pipe:1",
+	)
+	cmd.Stdin = &pcmBuf
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		log.Printf("[webui] TTS ffmpeg encode error: %v, stderr: %s", err, stderr.String())
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("audio encoding failed: %v", err))
+		return
+	}
+
+	compressed := stdout.Bytes()
+	log.Printf("[webui] TTS compressed %d -> %d bytes (%.1f:1)", pcmBuf.Len(), len(compressed), float64(pcmBuf.Len())/float64(len(compressed)))
+
+	w.Header().Set("Content-Type", "audio/ogg")
+	w.Header().Set("X-TTS-Sample-Rate", "22050")
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(compressed)))
+	w.Write(compressed)
 }
 
 func (s *Server) handleTTSStatus(w http.ResponseWriter, r *http.Request) {
@@ -72,5 +102,3 @@ func (s *Server) handleTTSStatus(w http.ResponseWriter, r *http.Request) {
 		"prebuffer_ms": prebufferMS,
 	})
 }
-
-

@@ -61,18 +61,7 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   let ttsProcessor = null;
   let ttsAbortCtrl = null;
   let ttsCurrentAudio = null;
-  let ttsSrcSampleRate = 22050;
   let ttsTestBtn = null;
-
-  // Ring buffer for PCM samples (in source sample rate)
-  // Playback resamples from source rate to AudioContext rate on the fly.
-  let ttsRingBuf = null;  // Float32Array ring buffer
-  let ttsRingWrite = 0;   // write pointer
-  let ttsRingRead = 0;    // read pointer (in source-rate samples)
-  let ttsRingCount = 0;   // number of valid samples in ring
-  let ttsPlaying = false; // true once prebuffer threshold reached
-  let ttsStreamDone = false; // true when fetch stream ended
-  let ttsResamplePos = 0; // fractional source position for resampling continuity
 
   // Theme
   function applyTheme(theme) {
@@ -942,121 +931,42 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       .replace(/\n/g, '<br>');
   }
 
-  // Ring buffer size in source-rate samples (~5 minutes at 22050 Hz)
-  const TTS_RING_SIZE = 7000000;
-
   // Initialize AudioContext for TTS playback.
-  // We let the browser choose its native sample rate (44100/48000)
-  // and resample from source rate in fillOutputBuffer. This avoids
-  // the chipmunk effect that occurs when browsers ignore the requested
-  // sampleRate and force a mismatch with the hardware rate.
   function initAudioContext() {
-    if (ttsCtx) {
-      if (ttsProcessor) { ttsProcessor.disconnect(); ttsProcessor = null; }
-      ttsCtx.close();
-      ttsCtx = null;
+    if (!ttsCtx) {
+      ttsCtx = new AudioContext();
     }
-    ttsCtx = new AudioContext();
-    ttsCtx.resume().catch(function(e) {
-      console.warn('[TTS] AudioContext resume failed:', e);
-    });
-    console.log('[TTS] AudioContext created, sample rate:', ttsCtx.sampleRate);
+    if (ttsCtx.state === 'suspended') {
+      ttsCtx.resume().catch(function(e) {
+        console.warn('[TTS] AudioContext resume failed:', e);
+      });
+    }
   }
 
-  // Resample from source rate to AudioContext rate using linear interpolation.
-  // srcBuf: Float32Array of source-rate samples
-  // srcRate: source sample rate (e.g. 22050)
-  // dstRate: destination sample rate (e.g. 44100)
-  // srcPos: starting position in srcBuf (fractional, for continuity across calls)
-  // dstOut: Float32Array to fill with destination-rate samples
-  // Returns the new srcPos after consuming samples.
-  function resample(srcBuf, srcRate, dstRate, srcPos, dstOut) {
-    if (srcBuf.length === 0) {
-      dstOut.fill(0);
-      return srcPos;
+  function stopAudioPlayback() {
+    if (ttsCurrentAudio) {
+      try { ttsCurrentAudio.stop(); } catch (e) {}
+      ttsCurrentAudio = null;
     }
-    const ratio = srcRate / dstRate;
-    for (let i = 0; i < dstOut.length; i++) {
-      const pos = srcPos + i * ratio;
-      const idx = Math.floor(pos);
-      const frac = pos - idx;
-      if (idx + 1 < srcBuf.length) {
-        dstOut[i] = srcBuf[idx] * (1 - frac) + srcBuf[idx + 1] * frac;
-      } else if (idx < srcBuf.length) {
-        dstOut[i] = srcBuf[idx];
-      } else {
-        dstOut[i] = 0;
-      }
-    }
-    const consumed = dstOut.length * ratio;
-    return srcPos + consumed;
-  }
-
-  // Drain samples from the ring buffer, resample to AudioContext rate, and fill output.
-  function fillOutputBuffer(output) {
-    const srcRate = ttsSrcSampleRate;
-    const dstRate = ttsCtx.sampleRate;
-
-    if (srcRate === dstRate) {
-      // No resampling needed — direct copy from ring buffer.
-      for (let i = 0; i < output.length; i++) {
-        if (ttsRingCount > 0) {
-          output[i] = ttsRingBuf[ttsRingRead];
-          ttsRingRead = (ttsRingRead + 1) % ttsRingBuf.length;
-          ttsRingCount--;
-        } else {
-          output[i] = 0;
-        }
-      }
-      return;
-    }
-
-    // Calculate how many source samples needed for this output buffer,
-    // accounting for fractional position continuity across callbacks.
-    const outputLen = output.length;
-    const endPos = ttsResamplePos + outputLen * (srcRate / dstRate);
-    const srcNeeded = Math.ceil(endPos) - Math.floor(ttsResamplePos) + 2;
-    const available = Math.min(srcNeeded, ttsRingCount);
-    const srcAvailable = new Float32Array(available);
-    for (let i = 0; i < available; i++) {
-      srcAvailable[i] = ttsRingBuf[ttsRingRead];
-      ttsRingRead = (ttsRingRead + 1) % ttsRingBuf.length;
-      ttsRingCount--;
-    }
-
-    ttsResamplePos = resample(srcAvailable, srcRate, dstRate, ttsResamplePos, output);
-  }
-
-  // Check if enough source samples are buffered to start playback.
-  function checkStartPlayback() {
-    if (ttsPlaying || !ttsCtx) return;
-    const samplesNeeded = Math.ceil(ttsSrcSampleRate * (ttsPrebufferMS / 1000));
-    if (ttsRingCount >= samplesNeeded) {
-      ttsPlaying = true;
-      console.log('[TTS] prebuffer met, starting playback (samples:', ttsRingCount, ')');
+    if (ttsProcessor) {
+      ttsProcessor.disconnect();
+      ttsProcessor = null;
     }
   }
 
   async function speak(text) {
-    stopSpeech();
     if (!ttsAvailable) {
       console.warn('TTS not available');
       return;
     }
     if (!text) return;
 
-    ttsAbortCtrl = new AbortController();
-    ttsRingBuf = new Float32Array(TTS_RING_SIZE);
-    ttsRingWrite = 0;
-    ttsRingRead = 0;
-    ttsRingCount = 0;
-    ttsPlaying = false;
-    ttsStreamDone = false;
-    ttsResamplePos = 0;
+    stopSpeech();
 
-    console.log('[TTS] starting stream, text length:', text.length);
+    ttsAbortCtrl = new AbortController();
 
     try {
+      console.log('[TTS] fetching audio, text length:', text.length);
       const res = await fetch('/api/tts/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1066,69 +976,26 @@ const manualControlsModel = document.getElementById('manual-controls-model');
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        console.error('[TTS] stream fetch failed:', data.error || res.status);
+        console.error('[TTS] fetch failed:', data.error || res.status);
         return;
       }
 
-      const sampleRate = parseInt(res.headers.get('X-TTS-Sample-Rate')) || 22050;
-      console.log('[TTS] response ok, sample rate:', sampleRate,
-        'content-type:', res.headers.get('Content-Type'));
-      ttsSrcSampleRate = sampleRate;
+      const blob = await res.blob();
+      console.log('[TTS] received', blob.size, 'bytes, type:', blob.type);
+
       initAudioContext();
 
-      // Create ScriptProcessor for playback
-      const bufferSize = 4096;
-      ttsProcessor = ttsCtx.createScriptProcessor(bufferSize, 0, 1);
-      ttsProcessor.onaudioprocess = function(e) {
-        const output = e.outputBuffer.getChannelData(0);
-        if (!ttsPlaying) {
-          // Not playing yet — still prebuffering
-          output.fill(0);
-          checkStartPlayback();
-          return;
-        }
-        fillOutputBuffer(output);
-        // If stream is done and ring buffer is empty, stop playback
-        if (ttsStreamDone && ttsRingCount === 0) {
-          console.log('[TTS] playback finished, draining');
-          // Schedule disconnect after a short delay to avoid click
-          setTimeout(function() {
-            if (ttsProcessor) {
-              ttsProcessor.disconnect();
-              ttsProcessor = null;
-            }
-          }, 50);
-        }
+      const audioBuf = await ttsCtx.decodeAudioData(await blob.arrayBuffer());
+      console.log('[TTS] decoded', audioBuf.duration.toFixed(1), 's at', audioBuf.sampleRate, 'Hz');
+
+      const source = ttsCtx.createBufferSource();
+      source.buffer = audioBuf;
+      source.connect(ttsCtx.destination);
+      source.onended = function() {
+        ttsCurrentAudio = null;
       };
-      ttsProcessor.connect(ttsCtx.destination);
-
-      let totalBytes = 0;
-      const reader = res.body.getReader();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.length > 0) {
-          totalBytes += value.length;
-
-          // Parse incoming bytes as little-endian float32 PCM samples
-          // and write them into the ring buffer.
-          const bytes = value;
-          const numFloats = Math.floor(bytes.length / 4);
-          const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-          for (let i = 0; i < numFloats; i++) {
-            while (ttsRingCount >= ttsRingBuf.length) {
-              await new Promise(r => setTimeout(r, 50));
-            }
-            ttsRingBuf[ttsRingWrite] = dv.getFloat32(i * 4, true);
-            ttsRingWrite = (ttsRingWrite + 1) % ttsRingBuf.length;
-            ttsRingCount++;
-          }
-          checkStartPlayback();
-        }
-      }
-
-      ttsStreamDone = true;
-      console.log('[TTS] stream complete, received', totalBytes, 'bytes, ring count:', ttsRingCount);
+      source.start();
+      ttsCurrentAudio = source;
     } catch (e) {
       if (e.name !== 'AbortError') {
         console.error('TTS error:', e);
@@ -1141,21 +1008,7 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       ttsAbortCtrl.abort();
       ttsAbortCtrl = null;
     }
-    if (ttsProcessor) {
-      ttsProcessor.disconnect();
-      ttsProcessor = null;
-    }
-    if (ttsCtx) {
-      ttsCtx.close();
-      ttsCtx = null;
-    }
-    ttsRingBuf = null;
-    ttsRingWrite = 0;
-    ttsRingRead = 0;
-    ttsRingCount = 0;
-    ttsPlaying = false;
-    ttsStreamDone = false;
-    ttsResamplePos = 0;
+    stopAudioPlayback();
   }
 
   function escapeHtml(text) {

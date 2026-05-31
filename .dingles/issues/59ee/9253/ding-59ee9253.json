@@ -4,9 +4,11 @@
   "description": "The raw PCM audio stream is far too much data (17+ MB for ~3500 chars of text). Need to find a way to make the audio stream smaller — ffmpeg or similar encoding on the server side is fine, or opus/vorbis compression, or streaming a compressed format instead of raw PCM.",
   "type": "task",
   "priority": 1,
-  "status": "open",
+  "status": "closed",
+  "assignee": "peterw",
   "created_at": "2026-05-17T05:44:02.092278097Z",
-  "updated_at": "2026-05-17T05:44:02.092278097Z",
-  "version": 1,
-  "hash": "b856855d81a81c1765dea78afd2f2846fea639feab901e02e8eeef6f9bd51220"
+  "updated_at": "2026-05-31T05:05:01.78975183Z",
+  "closed_at": "2026-05-31T05:05:01.78975183Z",
+  "version": 3,
+  "hash": "aa8f8f098de69c0df5a122b8e5cae4de5db8cdc93af92323be2226d3981618c1"
 }
