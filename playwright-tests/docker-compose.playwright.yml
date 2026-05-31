@@ -1,0 +1,22 @@
+services:
+  zop-e2e:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: zop-e2e
+    ports:
+      - "${ZOP_E2E_WEB_PORT:-18580}:8080"
+    networks:
+      - ai-agent-lab
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./test-config.toml:/root/.config/zop/config.toml:ro
+    environment:
+      - ZOP_TEST_API_KEY=not-needed
+    command: ["/usr/local/bin/zop", "web", "--addr", ":8080"]
+
+networks:
+  ai-agent-lab:
+    external: true

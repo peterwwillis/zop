@@ -1,0 +1,25 @@
+# test-config.toml — Sample config for Playwright E2E tests
+# Connects to llama-swap on host.docker.internal:11400
+
+[agents.default]
+provider = "llamaswap"
+model    = "unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL"
+system_prompt = "You are a helpful assistant. Keep responses brief."
+
+[providers.llamaswap]
+engine = "openai"
+base_url = "http://host.docker.internal:11400/v1"
+api_key_env = "ZOP_TEST_API_KEY"
+
+[models.unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL]
+model_id    = "unsloth/Llama-3.2-1B-Instruct-GGUF"
+max_tokens  = 2048
+temperature = 0.7
+top_p       = 0.95
+
+[templates.default]
+system_prompt = "You are a helpful assistant."
+prompt = "{{.Input}}"
+
+[tool_policy]
+policy = "deny-all"

@@ -154,6 +154,10 @@ test-integration:
 test-e2e:
 	bash scripts/test-e2e.sh
 
+## test-playwright: Run Playwright E2E tests using dedicated docker-compose setup
+test-playwright:
+	bash scripts/test-playwright.sh
+
 ## test-host: Run Go tests directly on the host (requires whisper.cpp + sherpa-onnx built)
 test-host: $(_whisper_dep) $(_tts_dep)
 	CGO_ENABLED=$(CGO_ENABLED) go test $(_tag_args) $(TEST_ARGS) ./...

@@ -1,17 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
-/**
- * Playwright configuration for zop E2E tests.
- * Connects to a remote Playwright browser server via WebSocket.
- *
- * The remote browser is expected to be running in:
- *   mcr.microsoft.com/playwright:v1.58.2-noble
- *
- * Set PLAYWRIGHT_WS_URI to the WebSocket endpoint, e.g.:
- *   ws://localhost:9222/ws
- */
-
 const wsUri = process.env.PLAYWRIGHT_WS_URI;
+const baseURL = process.env.ZOP_WEB_URL || 'http://localhost:8080';
 
 if (!wsUri) {
   console.error('ERROR: PLAYWRIGHT_WS_URI is not set.');
@@ -28,9 +18,8 @@ export default defineConfig({
   workers: process.env.CI ? 1 : undefined,
   reporter: 'list',
   use: {
-    baseURL: 'http://localhost:8080',
+    baseURL,
     trace: 'on-first-retry',
-    // Connect to remote browser
     connectOptions: {
       wsEndpoint: wsUri,
     },

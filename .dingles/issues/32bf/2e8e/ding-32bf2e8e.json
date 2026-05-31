@@ -4,10 +4,12 @@
   "description": "Create the test infrastructure needed to run Playwright E2E tests:\n\n1. playwright-tests/test-config.toml - Sample config based on user's current config, modified:\n   - providers.llamaswap.base_url = http://host.docker.internal:11400/v1\n   - Only 1 agent (default -\u003e llamaswap, model unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL)\n   - Only 1 provider (llamaswap, engine=openai)\n   - Minimal templates and tool_policy\n   - No TTS model (graceful unavailable)\n\n2. playwright-tests/fixtures.ts - Shared test utilities:\n   - login(page) helper using correct selectors (#login-user, #login-pass, #login-form button[type=submit])\n   - waitForReady(page) helper\n   - TEST_USER constants\n\n3. docker-compose.playwright.yml - Docker setup:\n   - zop-e2e service (runtime target)\n   - Joins ai-agent-lab network (external)\n   - host.docker.internal:host-gateway for llama-swap access\n   - Mount test-config.toml read-only\n   - Named volume for session data\n   - Port 18580:8080\n\n4. .env updates - Add test-specific entries:\n   - ZOP_E2E_DOCKER_CONTEXT=colima-ai-agent-1\n   - ZOP_E2E_NETWORK=ai-agent-lab\n   - ZOP_E2E_PLAYWRIGHT_WS=http://172.20.0.21:3000/ws\n   - ZOP_E2E_WEB_PORT=18580\n   - ZOP_E2E_LLM_URL=http://host.docker.internal:11400/v1\n   - ZOP_E2E_MODEL=unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL\n\n5. scripts/test-playwright.sh - Orchestrator script:\n   - Build runtime image if needed\n   - Start zop-e2e container on ai-agent-lab network\n   - Wait for /api/health\n   - Run Playwright tests inside container connecting to existing Playwright browser\n   - Cleanup on exit\n\n6. Update playwright-tests/playwright.config.ts:\n   - baseURL from ZOP_WEB_URL env var (default http://localhost:8080)\n   - connectOptions.wsEndpoint from PLAYWRIGHT_WS_URI env var\n\n7. Makefile target: test-playwright",
   "type": "task",
   "priority": 0,
-  "status": "open",
+  "status": "closed",
+  "assignee": "peterw",
   "parent": "ding-d96ce6ee",
   "created_at": "2026-05-31T02:07:06.935149926Z",
-  "updated_at": "2026-05-31T02:07:06.935149926Z",
-  "version": 1,
-  "hash": "5136a531580aa4de1bb13e62b96df0b90ce50a5bf8f79540745437cb4a40047b"
+  "updated_at": "2026-05-31T04:58:30.652213781Z",
+  "closed_at": "2026-05-31T04:58:30.652213781Z",
+  "version": 3,
+  "hash": "2a2e75dc65b8e4980538a52e1a7fc1a5bd2f17602b4ce5adbe983e92f6ba5634"
 }
