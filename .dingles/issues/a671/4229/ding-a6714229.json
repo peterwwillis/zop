@@ -1,0 +1,12 @@
+{
+  "id": "ding-a6714229",
+  "title": "Fix test-e2e.sh: mount test-config.toml into zop-e2e-server container",
+  "description": "The `test-e2e.sh` script starts `zop-e2e-server` with the embedded default config, which has no provider pointing at `host.docker.internal:11400`. The already-created `playwright-tests/test-config.toml` exists and has the correct `base_url = \"http://host.docker.internal:11400/v1\"` for the llamaswap provider, but it is never mounted into the container.\n\nFix:\n1. Add `-v \"${PROJECT_DIR}/playwright-tests/test-config.toml:/root/.config/zop/config.toml:ro\"` to the `docker run` on line 78 that starts `zop-e2e-server`\n2. Add `-e ZOP_TEST_API_KEY=na` (or `not-needed`) so the `api_key_env` field in test-config.toml resolves\n\nThis ensures the zop web server inside the container uses the llamaswap provider pointing at host.docker.internal:11400 instead of the embedded openai/anthropic defaults.",
+  "type": "task",
+  "priority": 0,
+  "status": "open",
+  "created_at": "2026-05-31T06:08:50.245761201Z",
+  "updated_at": "2026-05-31T06:08:50.245761201Z",
+  "version": 1,
+  "hash": "c07ef0cd3d6da7b8fe73300dbeedd27986c60e8ac9cf68693b477aa0f1565aad"
+}
