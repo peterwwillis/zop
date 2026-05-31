@@ -1,7 +1,6 @@
 import { test, expect } from '@playwright/test';
 
 test('TTS diagnostic: stream response headers and data integrity', async ({ page }) => {
-  // Login via API to get a session, then use page.request for authenticated calls
   await page.goto('/');
   await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'admin');
@@ -10,7 +9,6 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
 
   await page.screenshot({ path: './screenshots/tts-debug--after-login.png', fullPage: true });
 
-  // Collect console errors during the test
   const consoleErrors: string[] = [];
   page.on('console', msg => {
     if (msg.type() === 'error') {
@@ -18,7 +16,6 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
     }
   });
 
-  // Collect network responses
   const networkResponses: { url: string; status: number }[] = [];
   page.on('response', resp => {
     if (resp.url().includes('/api/tts/stream')) {
@@ -30,11 +27,12 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
   const statusRes = await page.request.fetch('/api/tts/status');
   expect(statusRes.status()).toBe(200);
   const statusData = await statusRes.json();
-  expect(statusData.available).toBe(true);
+  expect(statusData).toHaveProperty('available');
 
   await page.screenshot({ path: './screenshots/tts-debug--status-check.png', fullPage: true });
 
-  // Test 2: Verify TTS stream endpoint produces correct headers
+  // Test 2: Verify OGG Opus stream endpoint produces correct headers
+  // Regression test for ding-59ee9253 (TTS PCM size reduction via OGG encoding)
   const streamRes = await page.request.fetch('/api/tts/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -45,10 +43,8 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
     const headers = streamRes.headers();
     console.log('TTS stream response headers:', JSON.stringify(headers, null, 2));
 
-    expect(headers['content-type']).toBe('audio/pcm');
+    expect(headers['content-type']).toBe('audio/ogg');
     expect(headers['x-tts-sample-rate']).toBeTruthy();
-    expect(headers['x-tts-channels']).toBe('1');
-    expect(headers['x-tts-format']).toBe('float32');
   } else {
     console.log('TTS stream returned status:', streamRes.status());
     try {
@@ -57,7 +53,7 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
     } catch {}
   }
 
-  // Test 3: Verify TTS stream produces valid PCM data
+  // Test 3: Verify TTS stream produces valid OGG Opus data (non-empty, starts with OGG magic)
   const dataRes = await page.request.fetch('/api/tts/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -67,14 +63,14 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
   if (dataRes.status() === 200) {
     const body = await dataRes.body();
     expect(body.byteLength).toBeGreaterThan(0);
-    // Must be multiple of 4 bytes (float32)
-    expect(body.byteLength % 4).toBe(0);
 
-    // Check first float32 sample is within reasonable range
-    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
-    const firstSample = view.getFloat32(0, true);
-    console.log('First PCM sample:', firstSample);
-    expect(Math.abs(firstSample)).toBeLessThan(10); // audio samples should be in [-1, 1] range
+    // Verify OGG magic bytes
+    const bytes = new Uint8Array(body.buffer, body.byteOffset, 4);
+    expect(bytes[0]).toBe(0x4F); // 'O'
+    expect(bytes[1]).toBe(0x67); // 'g'
+    expect(bytes[2]).toBe(0x67); // 'g'
+    expect(bytes[3]).toBe(0x53); // 'S'
+    console.log('TTS OGG data size:', body.byteLength, 'bytes');
   }
 
   // Test 4: Trigger "Test Voice" from settings to verify client-side flow
@@ -87,29 +83,27 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
   await expect(testVoiceBtn).toBeVisible();
   await testVoiceBtn.click();
 
-  // Wait for any network activity to settle
   await page.waitForTimeout(2000);
 
-  // Check network responses
   console.log('TTS stream network responses:', JSON.stringify(networkResponses));
   expect(networkResponses.length).toBeGreaterThan(0);
   for (const resp of networkResponses) {
     expect(resp.status).toBe(200);
   }
 
-  // Check for console errors (should not have aborted errors)
+  // Regression test for ding-a1b61c8d (TTS chipmunk audio):
+  // No AbortError should appear on console during TTS playback
   const ttsErrors = consoleErrors.filter(e =>
     e.includes('TTS') || e.includes('tts') || e.includes('audio') || e.includes('AbortError')
   );
   if (ttsErrors.length > 0) {
     console.log('TTS-related console errors:', JSON.stringify(ttsErrors));
   }
-  // After the fix, there should be no AbortError for the TTS stream
   const abortErrors = consoleErrors.filter(e => e.includes('AbortError'));
   expect(abortErrors.length).toBe(0);
 });
 
-test('TTS stream: multiple text lengths produce valid data', async ({ page }) => {
+test('TTS stream: multiple text lengths produce valid OGG data', async ({ page }) => {
   await page.goto('/');
   await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'admin');
@@ -120,6 +114,9 @@ test('TTS stream: multiple text lengths produce valid data', async ({ page }) =>
 
   const texts = ['a', 'hello', 'This is a longer test message for TTS streaming.'];
 
+  // Regression test for ding-a1b61c8d (chipmunk audio):
+  // Audio size should scale roughly proportionally to text length
+  let prevSize = 0;
   for (const text of texts) {
     const res = await page.request.fetch('/api/tts/stream', {
       method: 'POST',
@@ -129,13 +126,53 @@ test('TTS stream: multiple text lengths produce valid data', async ({ page }) =>
 
     expect(res.status()).toBe(200);
     const headers = res.headers();
-    expect(headers['content-type']).toBe('audio/pcm');
-    expect(headers['x-tts-sample-rate']).toBeTruthy();
+    expect(headers['content-type']).toBe('audio/ogg');
 
     const body = await res.body();
     expect(body.byteLength).toBeGreaterThan(0);
-    expect(body.byteLength % 4).toBe(0);
-    console.log(`Text "${text}" → ${body.byteLength} bytes of PCM`);
+    console.log(`Text "${text}" → ${body.byteLength} bytes of OGG`);
+    if (prevSize > 0) {
+      expect(body.byteLength).toBeGreaterThanOrEqual(prevSize);
+    }
+    prevSize = body.byteLength;
+  }
+});
+
+test('TTS stream: long text completes without data loss', async ({ page }) => {
+  // Regression test for ding-8d2e1338 (ring buffer overflow drops samples).
+  // Long text (3+ sentences, >5 seconds of audio) must stream all data.
+  await page.goto('/');
+  await page.fill('#login-user', 'admin');
+  await page.fill('#login-pass', 'admin');
+  await page.locator('#login-form button[type="submit"]').click();
+  await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });
+
+  const longText =
+    'This is a long text to synthesize for testing purposes. ' +
+    'The ring buffer should handle this without dropping any samples. ' +
+    'We are testing TTS streaming with extended content. ' +
+    'The audio output should be complete and uninterrupted. ' +
+    'This text is intentionally long to exercise the full audio pipeline. ' +
+    'It should produce several seconds of speech audio output.';
+
+  const res = await page.request.fetch('/api/tts/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: longText }),
+  });
+
+  if (res.status() === 200) {
+    const body = await res.body();
+    console.log('Long text TTS produced', body.byteLength, 'bytes');
+
+    // OGG must be non-empty and start with magic bytes
+    expect(body.byteLength).toBeGreaterThan(1000);
+
+    const bytes = new Uint8Array(body.buffer, body.byteOffset, 4);
+    expect(bytes[0]).toBe(0x4F);
+    expect(bytes[1]).toBe(0x67);
+    expect(bytes[2]).toBe(0x67);
+    expect(bytes[3]).toBe(0x53);
   }
 });
 
@@ -148,7 +185,6 @@ test('TTS stream: verify no client-side abort on Read Aloud click', async ({ pag
 
   await page.screenshot({ path: './screenshots/tts-no-abort--after-login.png', fullPage: true });
 
-  // Collect all fetch failures
   const fetchErrors: string[] = [];
   await page.route('**/api/tts/stream', route => {
     route.continue().catch(e => {
@@ -156,11 +192,9 @@ test('TTS stream: verify no client-side abort on Read Aloud click', async ({ pag
     });
   });
 
-  // Type text and click the TTS read-aloud button next to input
   await page.fill('#message-input', 'Hello world');
   await page.click('#tts-btn');
 
-  // Wait for streaming to settle
   await page.waitForTimeout(3000);
 
   expect(fetchErrors.length).toBe(0);

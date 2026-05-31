@@ -41,6 +41,8 @@ test('auto-read toggle activates and deactivates', async ({ page }) => {
   expect(statusText).toBeDefined();
 });
 
+// Regression test for ding-a1b61c8d (chipmunk audio) and ding-8d2e1338 (ring buffer).
+// The status endpoint must report TTS availability and configuration.
 test('TTS status endpoint returns available when built with tts', async ({ page }) => {
   const res = await page.request.fetch('/api/tts/status');
   expect(res.status()).toBe(200);

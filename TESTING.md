@@ -55,6 +55,12 @@ All test configuration lives in `.env` (committed defaults) and `.env.local` (yo
 | `ZOP_TEST_LLM_URL` | LLM endpoint for integration tests | `http://localhost:11400/v1` |
 | `ZOP_TEST_MODEL` | Default model for integration tests | `unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL` |
 | `PLAYWRIGHT_WS_URI` | Playwright browser server WebSocket | `http://localhost:3000/ws` |
+| `ZOP_E2E_DOCKER_CONTEXT` | Docker context for E2E network | `colima-ai-agent-1` |
+| `ZOP_E2E_NETWORK` | Docker network name for E2E services | `ai-agent-lab` |
+| `ZOP_E2E_PLAYWRIGHT_WS` | Playwright WS from inside Docker | `http://172.20.0.21:3000/ws` |
+| `ZOP_E2E_WEB_PORT` | Host port for zop web UI in E2E | `18580` |
+| `ZOP_E2E_LLM_URL` | LLM endpoint from inside Docker | `http://host.docker.internal:11400/v1` |
+| `ZOP_E2E_MODEL` | Model for E2E tests | `unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL` |
 
 Copy `.env` to `.env.local` and customize:
 
@@ -64,6 +70,18 @@ cp .env .env.local
 ```
 
 Scripts automatically source `.env` and `.env.local` if present.
+
+### Docker vs Host Networking
+
+Services (llama-swap, Playwright browser) are **on the host**, not in the `ai-agent-lab` network. This means the URL to reach them changes depending on where the client is:
+
+| Service | From host | From inside Docker container |
+|---------|-----------|------------------------------|
+| Playwright browser WS | `ws://localhost:3000/ws` | `ws://host.docker.internal:3000/ws` |
+| llama-swap LLM | `http://localhost:11400/v1` | `http://host.docker.internal:11400/v1` |
+| zop web UI | `http://localhost:18580` | `http://localhost:18580` (port-forwarded) or `http://zop-e2e-server:8080` |
+
+In CI, export the Docker-side URLs so scripts pass them into containers. On your local machine, the host-side URLs in `.env` work for everything running directly. The `playwright-tests/test-config.toml` is a dedicated config for E2E tests with `base_url` set to the Docker-side URL so the zop container can reach llama-swap.
 
 ### Audio Hardware in Docker
 
@@ -182,54 +200,71 @@ End-to-end tests verify the **web UI** through a real browser using Playwright.
 ### Architecture
 
 ```
-┌─────────────────────────────────────────┐
-│  Playwright Browser Server (remote)     │
-│  (user-managed, exposed via WebSocket)  │
-└────────────┬────────────────────────────┘
-             │ remote WebSocket connection
-             ▼
-┌─────────────────────────────────────────┐
-│  zop Test Container                     │
-│  - @playwright/test test runner         │
-│  - connects via WS to browser server    │
-│  - tests run inside container           │
-└─────────────────────────────────────────┘
-             │ HTTP
-             ▼
-┌─────────────────────────────────────────┐
-│  zop Web Server (Docker)                │
-│  - started by test-e2e.sh               │
-│  - exposed on host port (ZOP_WEB_PORT)  │
-└─────────────────────────────────────────┘
+┌──────────────────────────── Host ──────────────────────────────┐
+│  llama-swap (port 11400)     Playwright Browser Server (3000)  │
+│                         ▲                         ▲            │
+│     host.docker.internal:11400      host.docker.internal:3000  │
+│                         │                         │            │
+└─────────────────────────┼─────────────────────────┼────────────┘
+                          │                         │
+            ┌─────────────┼─────────────────────────┼────────────┐
+            │             │     Docker (ai-agent-lab network)     │
+            │             ▼                         │            │
+            │  ┌─────────────────────┐              │            │
+            │  │  zop-e2e-server     │              │            │
+            │  │  (zop web --addr    │              ▼            │
+            │  │   :8080)            │  ┌──────────────────────┐ │
+            │  │  config mounted     │  │  zop Test Container  │ │
+            │  │  from test-config   │  │  - @playwright/test  │ │
+            │  │  .toml              │  │  - connects via WS   │ │
+            │  └────────┬────────────┘  └──────────┬───────────┘ │
+            │           │ HTTP:8080                 │            │
+            │           └──────────────────────────┘            │
+            └───────────────────────────────────────────────────┘
 ```
 
-The Playwright browser server is provided externally. The test container only needs the `@playwright/test` npm package (the test runner), not the browser binaries.
+The Playwright browser server and llama-swap run **on the host**, not in Docker. The `zop-e2e-server` container reaches them via `host.docker.internal`. The test container is volume-mounted with the project source, so changes to test files are immediately visible. The `playwright-tests/test-config.toml` is mounted read-only into zop-e2e-server so it uses the correct LLM endpoint.
 
 ### Playwright Test Scenarios
 
 | Test | Description |
 |------|-------------|
-| `login.spec.ts` | Login with default credentials (`admin`/`admin`). Verify redirect to chat. |
-| `chat.spec.ts` | Send a message, verify SSE streaming response appears in the chat area. |
-| `sessions.spec.ts` | Create, rename, move, and delete sessions via the sidebar. |
-| `folders.spec.ts` | Create and delete folders. Move sessions between folders. |
-| `settings.spec.ts` | Open settings modal, edit config fields, save, verify persistence. |
-| `agent-switch.spec.ts` | Switch agents from dropdown, verify provider/model update. |
-| `theme.spec.ts` | Toggle dark/light mode, verify CSS variables change. |
-| `responsive.spec.ts` | Resize viewport to mobile, verify sidebar collapses. |
-| `log-viewer.spec.ts` | Open log viewer modal, verify log output appears. |
-| `tts.spec.ts` | Click TTS button, verify speech synthesis is triggered (browser API). |
+| `login.spec.ts` | Login with default credentials (`admin`/`admin`). Verify redirect to chat. Test wrong password and session persistence. |
+| `chat.spec.ts` | Send a message, verify SSE streaming response appears in the chat area. Test stop button and clear chat. |
+| `sessions.spec.ts` | Create, rename, and delete sessions via the sidebar and chat title inline edit. |
+| `folders.spec.ts` | Create folders via prompt dialog. Move sessions between folders. |
+| `settings.spec.ts` | Open settings modal, verify all 8 tabs, toggle tools, save config. |
+| `agent-switch.spec.ts` | Verify agent select and provider select dropdowns are visible. |
+| `theme.spec.ts` | Toggle dark/light/auto theme cycle, verify `data-theme` attribute. |
+| `responsive.spec.ts` | Resize viewport to mobile, verify sidebar collapses/opens via toggle. |
+| `log-viewer.spec.ts` | Open log modal via status bar click, verify log output and monospace font. |
+| `tts.spec.ts` | Verify TTS button, auto-read toggle, settings TTS tab, Test Voice button, stream endpoints. |
+| `tts-debug.spec.ts` | TTS diagnostic: stream response headers, multi-text PCM validation, no client-side abort on Read Aloud. |
+| `session-persistence.spec.ts` | Session persistence across page reload, new chat saves current, switching preserves history. |
+| `mode-toggle.spec.ts` | Toggle between Agent/Manual mode, verify control visibility changes. |
+| `tools.spec.ts` | Open/close tools dropdown, verify toggle checkbox exists. |
+| `logout.spec.ts` | Login, verify app visible, logout, verify redirected to login screen. |
+| `config-roundtrip.spec.ts` | Open settings, verify all 8 tab panels, save config, verify success status. |
+| `stt.spec.ts` | Verify speech-to-text button visible with correct title.
 
 ### Running E2E Tests
 
 ```bash
-# Ensure PLAYWRIGHT_WS_URI points to your running browser server
-export PLAYWRIGHT_WS_URI="http://localhost:3000/ws"
+# When running from the HOST:
+export PLAYWRIGHT_WS_URI="ws://localhost:3000/ws"
+export ZOP_TEST_LLM_URL="http://localhost:11400/v1"
+
+# When running inside Docker (CI, test-e2e.sh):
+# The script passes host.docker.internal URLs automatically.
+# Set these in .env for the host-side defaults; the Docker
+# containers use host.docker.internal for host-native services.
 
 bash scripts/test-e2e.sh
 ```
 
 If the Playwright browser server is not reachable, the test script exits with an error.
+
+Screenshots are captured automatically during E2E tests (configured in `playwright.config.ts` via `screenshot: 'on'`). They are written to `playwright-tests/screenshots/` inside the test container, which maps to the same path on the host since the project directory is volume-mounted.
 
 ---
 
@@ -269,6 +304,7 @@ The Makefile does not invoke Docker directly. Every target delegates to a script
 | `make test-unit` | Run unit tests only | `scripts/test-unit.sh` |
 | `make test-integration` | Run integration tests only | `scripts/test-integration.sh` |
 | `make test-e2e` | Run E2E tests only | `scripts/test-e2e.sh` |
+| `make test-playwright` | Run Playwright E2E tests via dedicated docker-compose | `scripts/test-playwright.sh` |
 | `make test-host` | Run Go tests directly on the host (requires whisper.cpp + sherpa-onnx built) | — |
 | `make test-cli` | Run CLI functional tests | `scripts/test-cli.sh` |
 | `make test-image-build` | Build the Docker test image | `scripts/build-test-image.sh` |
@@ -358,7 +394,9 @@ When adding a new feature:
 | `scripts/test-unit.sh` | Run unit tests in Docker |
 | `scripts/test-integration.sh` | Run integration tests in Docker |
 | `scripts/test-e2e.sh` | Run Playwright E2E tests in Docker |
+| `scripts/test-playwright.sh` | Run Playwright E2E with dedicated docker-compose setup |
 | `scripts/test-cli.sh` | Run CLI functional tests |
+| `scripts/start-playwright.sh` | Start the Playwright browser server container |
 
 ---
 

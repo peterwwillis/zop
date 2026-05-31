@@ -9,6 +9,9 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
 });
 
+// Regression test for ding-c5dbadfc (chat sessions not persisting conversations).
+// Verifies: page opens to last session, messages persist across reload,
+// session name shown in title and sidebar.
 test('session persists conversation across page reload', async ({ page, context }) => {
   // Wait for config to load and agent select to be populated
   await page.waitForTimeout(1000);
