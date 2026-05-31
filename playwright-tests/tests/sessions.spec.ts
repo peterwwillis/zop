@@ -9,17 +9,21 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('create and switch session', async ({ page }) => {
+  await page.screenshot({ path: './screenshots/create-session--after-login.png', fullPage: true });
   await page.fill('#chat-title', 'test-session');
   await page.locator('#chat-title').blur();
   await page.waitForTimeout(500);
 
   await expect(page.locator('.chat-item:has-text("test-session")')).toBeVisible();
 
+  await page.screenshot({ path: './screenshots/create-session--session-created.png', fullPage: true });
+
   await page.click('.chat-item:has-text("test-session")');
   await expect(page.locator('#chat-title')).toHaveValue('test-session');
 });
 
 test('rename session via chat title', async ({ page }) => {
+  await page.screenshot({ path: './screenshots/rename-session--after-login.png', fullPage: true });
   await page.fill('#chat-title', 'old-name');
   await page.locator('#chat-title').blur();
   await page.waitForTimeout(500);
@@ -32,9 +36,12 @@ test('rename session via chat title', async ({ page }) => {
 
   await expect(page.locator('.chat-item:has-text("new-name")')).toBeVisible();
   await expect(page.locator('.chat-item:has-text("old-name")')).not.toBeVisible();
+
+  await page.screenshot({ path: './screenshots/rename-session--renamed.png', fullPage: true });
 });
 
 test('delete session via confirm dialog', async ({ page }) => {
+  await page.screenshot({ path: './screenshots/delete-session--after-login.png', fullPage: true });
   await page.fill('#chat-title', 'to-delete');
   await page.locator('#chat-title').blur();
   await page.waitForTimeout(500);
@@ -47,4 +54,6 @@ test('delete session via confirm dialog', async ({ page }) => {
   await page.waitForTimeout(300);
 
   await expect(page.locator('.chat-item:has-text("to-delete")')).not.toBeVisible();
+
+  await page.screenshot({ path: './screenshots/delete-session--session-deleted.png', fullPage: true });
 });

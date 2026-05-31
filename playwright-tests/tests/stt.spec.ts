@@ -9,10 +9,12 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('STT button is visible in input area', async ({ page }) => {
+  await page.screenshot({ path: './screenshots/stt--logged-in.png', fullPage: true });
   await expect(page.locator('#stt-btn')).toBeVisible();
 });
 
 test('STT button has correct title', async ({ page }) => {
+  await page.screenshot({ path: './screenshots/stt-title--logged-in.png', fullPage: true });
   const sttBtn = page.locator('#stt-btn');
   await expect(sttBtn).toBeVisible();
   const title = await sttBtn.getAttribute('title');

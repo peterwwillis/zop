@@ -8,6 +8,8 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
   await page.locator('#login-form button[type="submit"]').click();
   await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });
 
+  await page.screenshot({ path: './screenshots/tts-debug--after-login.png', fullPage: true });
+
   // Collect console errors during the test
   const consoleErrors: string[] = [];
   page.on('console', msg => {
@@ -29,6 +31,8 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
   expect(statusRes.status()).toBe(200);
   const statusData = await statusRes.json();
   expect(statusData.available).toBe(true);
+
+  await page.screenshot({ path: './screenshots/tts-debug--status-check.png', fullPage: true });
 
   // Test 2: Verify TTS stream endpoint produces correct headers
   const streamRes = await page.request.fetch('/api/tts/stream', {
@@ -112,6 +116,8 @@ test('TTS stream: multiple text lengths produce valid data', async ({ page }) =>
   await page.locator('#login-form button[type="submit"]').click();
   await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });
 
+  await page.screenshot({ path: './screenshots/tts-multi-text--after-login.png', fullPage: true });
+
   const texts = ['a', 'hello', 'This is a longer test message for TTS streaming.'];
 
   for (const text of texts) {
@@ -139,6 +145,8 @@ test('TTS stream: verify no client-side abort on Read Aloud click', async ({ pag
   await page.fill('#login-pass', 'admin');
   await page.locator('#login-form button[type="submit"]').click();
   await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });
+
+  await page.screenshot({ path: './screenshots/tts-no-abort--after-login.png', fullPage: true });
 
   // Collect all fetch failures
   const fetchErrors: string[] = [];

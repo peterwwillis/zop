@@ -9,8 +9,11 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('tools button opens dropdown', async ({ page }) => {
+  await page.screenshot({ path: `./screenshots/tools-dropdown--after-login.png`, fullPage: true });
+
   await page.click('#tools-btn');
   await expect(page.locator('#tools-dropdown')).toBeVisible();
+  await page.screenshot({ path: `./screenshots/tools-dropdown--dropdown-open.png`, fullPage: true });
 });
 
 test('tools dropdown toggle checkbox exists', async ({ page }) => {
@@ -25,4 +28,5 @@ test('tools dropdown can be closed', async ({ page }) => {
 
   await page.click('#tools-btn');
   await expect(page.locator('#tools-dropdown')).not.toBeVisible();
+  await page.screenshot({ path: `./screenshots/tools-dropdown-close--dropdown-closed.png`, fullPage: true });
 });

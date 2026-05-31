@@ -9,8 +9,11 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('settings modal opens and shows all tabs', async ({ page }) => {
+  await page.screenshot({ path: './screenshots/config-roundtrip--logged-in.png', fullPage: true });
   await page.click('#settings-btn');
   await expect(page.locator('#settings-modal')).toBeVisible();
+
+  await page.screenshot({ path: './screenshots/config-roundtrip--modal-open.png', fullPage: true });
 
   const tabs = [
     'tools', 'agents', 'providers', 'models',
@@ -22,16 +25,24 @@ test('settings modal opens and shows all tabs', async ({ page }) => {
 });
 
 test('settings save button shows success', async ({ page }) => {
+  await page.screenshot({ path: './screenshots/config-save--logged-in.png', fullPage: true });
   await page.click('#settings-btn');
   await expect(page.locator('#settings-modal')).toBeVisible();
+
+  await page.screenshot({ path: './screenshots/config-save--modal-open.png', fullPage: true });
 
   await page.click('#settings-save');
   await expect(page.locator('#settings-save-status')).toHaveText(/Saved/);
+
+  await page.screenshot({ path: './screenshots/config-save--saved.png', fullPage: true });
 });
 
 test('all settings tabs have visible content when clicked', async ({ page }) => {
+  await page.screenshot({ path: './screenshots/config-tabs--logged-in.png', fullPage: true });
   await page.click('#settings-btn');
   await expect(page.locator('#settings-modal')).toBeVisible();
+
+  await page.screenshot({ path: './screenshots/config-tabs--modal-open.png', fullPage: true });
 
   const tabPanels = [
     { tab: 'tools', panel: '#settings-tools' },

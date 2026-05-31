@@ -10,6 +10,7 @@ test.beforeEach(async ({ page }) => {
 
 test('agent select dropdown is visible', async ({ page }) => {
   await expect(page.locator('#agent-select')).toBeVisible();
+  await page.screenshot({ path: `./screenshots/agent-select-visible--agent-select.png`, fullPage: true });
 });
 
 test('provider select is visible in agent mode', async ({ page }) => {

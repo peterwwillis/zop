@@ -9,6 +9,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('TTS button visible when TTS is available', async ({ page }) => {
+  await page.screenshot({ path: './screenshots/tts-btn-visible--after-login.png', fullPage: true });
   const ttsBtn = page.locator('#tts-btn');
   await expect(ttsBtn).toBeVisible();
 });
@@ -56,6 +57,8 @@ test('TTS settings tab visible in settings modal', async ({ page }) => {
   await expect(page.locator('.settings-tab[data-tab="tts"]')).toBeVisible();
   await page.click('.settings-tab[data-tab="tts"]');
   await expect(page.locator('#tts-editor')).toBeVisible();
+
+  await page.screenshot({ path: './screenshots/tts-settings-tab--settings-open.png', fullPage: true });
 });
 
 test('TTS editor shows Test Voice button when available', async ({ page }) => {
@@ -65,6 +68,8 @@ test('TTS editor shows Test Voice button when available', async ({ page }) => {
   await expect(page.locator('#tts-editor')).toBeVisible();
   const testVoiceBtn = page.getByText('Test Voice');
   await expect(testVoiceBtn).toBeVisible();
+
+  await page.screenshot({ path: './screenshots/tts-test-voice--test-voice-visible.png', fullPage: true });
 });
 
 test('Test Voice button triggers TTS stream', async ({ page }) => {

@@ -9,12 +9,16 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('sidebar collapses on mobile viewport', async ({ page }) => {
+  await page.screenshot({ path: `./screenshots/sidebar-mobile--after-login.png`, fullPage: true });
+
   await page.setViewportSize({ width: 375, height: 667 });
 
   await expect(page.locator('#sidebar')).not.toBeVisible();
+  await page.screenshot({ path: `./screenshots/sidebar-mobile--sidebar-hidden.png`, fullPage: true });
 
   await page.click('#sidebar-toggle');
   await expect(page.locator('#sidebar')).toBeVisible();
+  await page.screenshot({ path: `./screenshots/sidebar-mobile--sidebar-open.png`, fullPage: true });
 
   await page.click('#sidebar-toggle');
   await expect(page.locator('#sidebar')).not.toBeVisible();

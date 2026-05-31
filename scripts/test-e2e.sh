@@ -79,6 +79,8 @@ $DOCKER run -d --rm \
   --name zop-e2e-server \
   --network "${NETWORK}" \
   -p "${HOST_PORT}:8080" \
+  -v "${PROJECT_DIR}/playwright-tests/test-config.toml:/root/.config/zop/config.toml:ro" \
+  -e ZOP_TEST_API_KEY=na \
   "${IMAGE}" \
   /usr/local/bin/zop web --addr :8080
 

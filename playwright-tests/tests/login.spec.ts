@@ -4,6 +4,7 @@ test('login with default credentials', async ({ page }) => {
   await page.goto('/');
 
   await expect(page.locator('#login-form')).toBeVisible();
+  await page.screenshot({ path: `./screenshots/login-default--login-form.png`, fullPage: true });
 
   await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'admin');
@@ -11,6 +12,7 @@ test('login with default credentials', async ({ page }) => {
 
   await expect(page.locator('#app')).toBeVisible();
   await expect(page.locator('#login-form')).not.toBeVisible();
+  await page.screenshot({ path: `./screenshots/login-default--app-visible.png`, fullPage: true });
 });
 
 test('login with wrong credentials fails', async ({ page }) => {
@@ -22,6 +24,7 @@ test('login with wrong credentials fails', async ({ page }) => {
 
   await expect(page.locator('#login-form')).toBeVisible();
   await expect(page.locator('#login-error')).toBeVisible();
+  await page.screenshot({ path: `./screenshots/login-wrong--error-visible.png`, fullPage: true });
 });
 
 test('auth session persists across page reload', async ({ page }) => {

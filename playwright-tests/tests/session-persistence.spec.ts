@@ -13,6 +13,8 @@ test('session persists conversation across page reload', async ({ page, context 
   // Wait for config to load and agent select to be populated
   await page.waitForTimeout(1000);
 
+  await page.screenshot({ path: './screenshots/session-persistence--after-login.png', fullPage: true });
+
   // Send a message
   const prompt = 'What is 2+2? Answer with just the number.';
   await page.fill('#message-input', prompt);
@@ -37,6 +39,8 @@ test('session persists conversation across page reload', async ({ page, context 
     await expect(page.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible();
   }
 
+  await page.screenshot({ path: './screenshots/session-persistence--messages-visible.png', fullPage: true });
+
   // --- Reload the page ---
   await page.reload();
   await page.fill('#login-user', 'admin');
@@ -51,6 +55,8 @@ test('session persists conversation across page reload', async ({ page, context 
   const messageCountAfterReload = await messagesAfterReload.count();
   expect(messageCountAfterReload).toBeGreaterThanOrEqual(messageCount);
 
+  await page.screenshot({ path: './screenshots/session-persistence--messages-restored.png', fullPage: true });
+
   // Verify the chat title still shows the session name
   if (sessionName) {
     const titleAfterReload = await page.locator('#chat-title').inputValue();
@@ -60,6 +66,8 @@ test('session persists conversation across page reload', async ({ page, context 
 
 test('new chat saves current session and starts fresh', async ({ page }) => {
   await page.waitForTimeout(1000);
+
+  await page.screenshot({ path: './screenshots/new-chat-session--after-login.png', fullPage: true });
 
   // Send a message first
   await page.fill('#message-input', 'Hello, what is the capital of France?');
@@ -85,6 +93,8 @@ test('new chat saves current session and starts fresh', async ({ page }) => {
   const titleAfterClear = await page.locator('#chat-title').inputValue();
   expect(titleAfterClear).toBe('New chat');
 
+  await page.screenshot({ path: './screenshots/new-chat-session--empty-messages.png', fullPage: true });
+
   // Verify the old session still exists in the sidebar
   if (sessionName && sessionName !== 'New chat') {
     await expect(page.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible();
@@ -93,6 +103,8 @@ test('new chat saves current session and starts fresh', async ({ page }) => {
 
 test('switching sessions preserves history', async ({ page }) => {
   await page.waitForTimeout(1000);
+
+  await page.screenshot({ path: './screenshots/switch-sessions--after-login.png', fullPage: true });
 
   // Create first session by sending a message
   await page.fill('#message-input', 'Message in session A');
@@ -139,6 +151,8 @@ test('switching sessions preserves history', async ({ page }) => {
   // Verify session A messages are shown (should have at least the "Message in session A" prompt)
   const sessionAMessages = await page.locator('#messages .message').count();
   expect(sessionAMessages).toBeGreaterThan(0);
+
+  await page.screenshot({ path: './screenshots/switch-sessions--session-a-messages.png', fullPage: true });
 
   // Verify the chat title shows session A
   const title = await page.locator('#chat-title').inputValue();
