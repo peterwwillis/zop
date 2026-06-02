@@ -351,5 +351,5 @@ setup-linux-android:
 	sudo udevadm control --reload-rules
 	sudo udevadm trigger --name-match=kvm
 
-run-web-local:
-	 ./zop-linux-amd64 web --verbose --debug --addr 127.0.0.1:1337
+web:
+	 ./zop web --verbose --debug --addr 127.0.0.1:1337
