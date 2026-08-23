@@ -3,31 +3,68 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/peterwwillis/zop/internal/config"
 )
 
 // Message represents a single conversation turn.
 type Message struct {
-	Role      string // "system", "user", "assistant", or "tool"
-	Content   string
-	ToolCalls []ToolCall // For role "assistant"
-	ToolID    string     // For role "tool"
+	Role      string     `json:"role"` // "system", "user", "assistant", or "tool"
+	Content   string     `json:"content"`
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"` // For role "assistant"
+	ToolID    string     `json:"tool_id,omitempty"`    // For role "tool"
+}
+
+// UnmarshalJSON decodes a Message, accepting both the current lowercase field
+// names and the legacy capitalized keys ("Role", "Content", "ToolCalls",
+// "ToolID") written by earlier versions so existing session files keep
+// loading.
+func (m *Message) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	for key, val := range raw {
+		// Normalize: current keys use snake_case; legacy capitalized keys
+		// ("ToolCalls", "ToolID") lowercase without separators.
+		norm := strings.ToLower(strings.ReplaceAll(key, "_", ""))
+		switch norm {
+		case "role":
+			if err := json.Unmarshal(val, &m.Role); err != nil {
+				return err
+			}
+		case "content":
+			if err := json.Unmarshal(val, &m.Content); err != nil {
+				return err
+			}
+		case "toolcalls":
+			if err := json.Unmarshal(val, &m.ToolCalls); err != nil {
+				return err
+			}
+		case "toolid":
+			if err := json.Unmarshal(val, &m.ToolID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // ToolCall represents a request from the model to call a tool.
 type ToolCall struct {
-	ID        string
-	Name      string
-	Arguments string // JSON-encoded arguments
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"` // JSON-encoded arguments
 }
 
 // Tool defines a tool that can be called by the model.
 type Tool struct {
-	Name        string
-	Description string
-	Parameters  interface{} // JSON schema for parameters
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Parameters  interface{} `json:"parameters"` // JSON schema for parameters
 }
 
 // CompletionRequest contains all parameters for a completion call.
