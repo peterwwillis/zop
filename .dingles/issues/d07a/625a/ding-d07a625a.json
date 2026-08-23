@@ -1,0 +1,17 @@
+{
+  "id": "ding-d07a625a",
+  "title": "H9: config.LoadRaw fails on shipped default.toml; zop config mutations silently no-op",
+  "description": "RawConfig map[string]map[string]map[string]interface{} cannot decode scalar under [tts] (speed = 1.5 in default.toml). LoadRaw errors -\u003e zop config get/set/unset/remove/list and webui persistAgentField/persistAutoloadedModels silently fail. Fix: decode into map[string]map[string]interface{} with interface{} leaf values or pre-normalize; add regression test calling LoadRaw on default.toml. See CODE_REVIEW.md H9.",
+  "type": "bug",
+  "priority": 1,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "config",
+    "cli"
+  ],
+  "created_at": "2026-08-23T06:58:26.337009903Z",
+  "updated_at": "2026-08-23T06:58:26.337009903Z",
+  "version": 1,
+  "hash": "bc20d11f7ca4fd784148557fb55c79a09668af91ca0851248ab4498b9830becb"
+}
