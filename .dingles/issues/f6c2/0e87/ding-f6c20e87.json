@@ -4,14 +4,15 @@
   "description": "google.go:88-106: tool results sent with role \"function\"; Gemini v1beta accepts only user/model -\u003e rejected on replay. Also _ = json.Unmarshal silently discards malformed tool args/responses (null args). Fix: role \"user\", propagate unmarshal errors, skip contents with empty Parts. See CODE_REVIEW.md H2.",
   "type": "bug",
   "priority": 1,
-  "status": "open",
+  "status": "in_progress",
+  "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
     "provider",
     "google"
   ],
   "created_at": "2026-08-23T06:58:07.799126713Z",
-  "updated_at": "2026-08-23T06:58:07.799126713Z",
-  "version": 1,
-  "hash": "7b65ef36e45e70ef1a6029e1b5bbc3fa53a01aa30be79884c325aaf8c413c141"
+  "updated_at": "2026-08-23T17:53:47.281886281Z",
+  "version": 2,
+  "hash": "fab862d5bb793f2d6956f47a1a02694af941e0ccac61a13c786f18994545b8df"
 }

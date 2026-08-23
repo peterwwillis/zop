@@ -4,14 +4,17 @@
   "description": "anthropic.go:96-118 maps role \"tool\" straight through; Anthropic Messages API only accepts user/assistant -\u003e 400 on every replay containing a tool result. Fix: map tool-\u003euser and merge consecutive same-role messages. See CODE_REVIEW.md H1.",
   "type": "bug",
   "priority": 1,
-  "status": "open",
+  "status": "closed",
+  "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
     "provider",
     "anthropic"
   ],
   "created_at": "2026-08-23T06:57:42.746071969Z",
-  "updated_at": "2026-08-23T06:57:42.746071969Z",
-  "version": 1,
-  "hash": "ea308a16215ccab7998d598277e91ab5d3169130412ad27687fc7e0721c33c4a"
+  "updated_at": "2026-08-23T18:02:53.093189554Z",
+  "closed_at": "2026-08-23T18:02:53.093189554Z",
+  "closed_reason": "Fixed in ce3db7a: tool results mapped to user role, consecutive same-role messages merged, empty payloads skipped. Wire test TestAnthropicWire_ToolResultsUseUserRole encodes the contract.",
+  "version": 3,
+  "hash": "72df5278b733c2bd7b6755b28cfe45bb352c06fb1167c51950ca271937a308a0"
 }
