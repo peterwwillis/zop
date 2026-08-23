@@ -1,0 +1,17 @@
+{
+  "id": "ding-8d09781f",
+  "title": "C3: Add JSON tags to provider.Message/ToolCall/Tool so web UI renders history",
+  "description": "provider.go has no json tags; /api/chat/messages emits Role/Content while app.js:895 reads m.role/m.content -\u003e history never renders (undefined). Add json:\"role\"/\"content\" etc. Also covers M21 (same class for ToolCall/Tool structs). Audit other consumers of the endpoint when changing wire format.",
+  "type": "bug",
+  "priority": 0,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "webui",
+    "provider"
+  ],
+  "created_at": "2026-08-23T06:57:42.129541796Z",
+  "updated_at": "2026-08-23T06:57:42.129541796Z",
+  "version": 1,
+  "hash": "04eae14fb3b6153f2ad97064b98c33ac2d66bec84d5200649bae233f753d53bf"
+}
