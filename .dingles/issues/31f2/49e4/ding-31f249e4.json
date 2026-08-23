@@ -1,0 +1,17 @@
+{
+  "id": "ding-31f249e4",
+  "title": "H7: stdin-watcher goroutine leak breaks voice mode and mobile voice input",
+  "description": "whisper_cgo.go:206-213: unconditional goroutine reads os.Stdin forever, never stopped when recording ends by silence/max-duration -\u003e goroutine leaked per recording competing for stdin next time; piped stdin EOF stops recording instantly; on Android stdin=/dev/null so RecordAndTranscribe always returns no audio captured (mobile record button never works). Fix: scope watcher to capture window with cancellation; gate behind terminal detection. Related L11: SIGTERM swallowed/SIGINT unregistered. See CODE_REVIEW.md H7.",
+  "type": "bug",
+  "priority": 1,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "whisper",
+    "mobile"
+  ],
+  "created_at": "2026-08-23T06:58:56.155487187Z",
+  "updated_at": "2026-08-23T06:58:56.155487187Z",
+  "version": 1,
+  "hash": "ae2abb7c86643aa20538a1933394ad91c203777e623573572f20bebd05e1f7a5"
+}
