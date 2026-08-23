@@ -18,6 +18,14 @@
       <button type="submit">Sign in</button>
       <p id="login-error" class="error"></p>
     </form>
+    <form id="change-password-form" class="hidden">
+      <h2>Set a new password</h2>
+      <p class="muted">For security, the temporary password must be changed before you can continue.</p>
+      <input type="password" id="new-pass" placeholder="New password (min 8 characters)" autocomplete="new-password" required minlength="8">
+      <input type="password" id="new-pass-confirm" placeholder="Confirm new password" autocomplete="new-password" required minlength="8">
+      <button type="submit">Save password</button>
+      <p id="change-password-error" class="error"></p>
+    </form>
   </div>
 </div>
 

@@ -30,18 +30,34 @@ func newTestServer(t *testing.T) *Server {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ctrl.Close() })
 
+	// Isolate the user store per test: a shared default path would only
+	// generate the admin password on first creation and later tests would
+	// have no way to know it.
+	userStore, err := NewUserStore(filepath.Join(t.TempDir(), "users.json"))
+	require.NoError(t, err)
+
 	srv, err := NewServer(":0", ctrl, nil)
 	require.NoError(t, err)
+	srv.userStore = userStore
 	return srv
 }
 
 func login(t *testing.T, srv *Server) *http.Cookie {
 	t.Helper()
-	body, _ := json.Marshal(map[string]string{"username": "admin", "password": "admin"})
+	password, _ := srv.userStore.GeneratedDefaultPassword()
+	body, _ := json.Marshal(map[string]string{"username": "admin", "password": password})
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code, "login failed: %s", rec.Body.String())
+	// Simulate a completed first-login password change so tests exercise the
+	// normal API surface; the forced-change flow itself is covered by
+	// TestChangePasswordEndpoint.
+	srv.userStore.mu.Lock()
+	if u, ok := srv.userStore.users["admin"]; ok {
+		u.MustChangePassword = false
+	}
+	srv.userStore.mu.Unlock()
 	cookies := rec.Result().Cookies()
 	require.Len(t, cookies, 1)
 	return cookies[0]
@@ -53,7 +69,8 @@ func TestHandleLogin(t *testing.T) {
 	srv := newTestServer(t)
 
 	// Valid login
-	body, _ := json.Marshal(map[string]string{"username": "admin", "password": "admin"})
+	password, _ := srv.userStore.GeneratedDefaultPassword()
+	body, _ := json.Marshal(map[string]string{"username": "admin", "password": password})
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
 	srv.ServeHTTP(rec, req)

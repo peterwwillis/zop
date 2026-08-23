@@ -17,9 +17,19 @@ func TestUserStore(t *testing.T) {
 		t.Fatalf("new user store: %v", err)
 	}
 
-	// Default user should exist
-	if !store.Authenticate("admin", "admin") {
-		t.Fatal("default admin should authenticate")
+	// Default admin must NOT use a well-known password
+	if store.Authenticate("admin", "admin") {
+		t.Fatal("default admin must not authenticate with known default password 'admin'")
+	}
+	generated, ok := store.GeneratedDefaultPassword()
+	if !ok || generated == "" || generated == "admin" {
+		t.Fatalf("expected generated non-default password, got %q (ok=%v)", generated, ok)
+	}
+	if !store.Authenticate("admin", generated) {
+		t.Fatal("default admin should authenticate with generated password")
+	}
+	if !store.MustChangePassword("admin") {
+		t.Fatal("default admin should be flagged MustChangePassword")
 	}
 
 	// Wrong password should fail
@@ -38,6 +48,169 @@ func TestUserStore(t *testing.T) {
 	// Duplicate user should fail
 	if err := store.CreateUser("alice", "other"); err == nil {
 		t.Fatal("duplicate user should fail")
+	}
+
+	// SetPassword updates the hash and clears the MustChangePassword flag.
+	if err := store.SetPassword("alice", "newsecret"); err != nil {
+		t.Fatalf("set password: %v", err)
+	}
+	if store.Authenticate("alice", "secret") {
+		t.Fatal("old password should no longer authenticate after SetPassword")
+	}
+	if !store.Authenticate("alice", "newsecret") {
+		t.Fatal("new password should authenticate after SetPassword")
+	}
+	if store.MustChangePassword("alice") {
+		t.Fatal("SetPassword should clear MustChangePassword flag")
+	}
+}
+
+func TestUserStoreLockout(t *testing.T) {
+	store, err := NewUserStore(filepath.Join(t.TempDir(), "users.json"))
+	if err != nil {
+		t.Fatalf("new user store: %v", err)
+	}
+	password, _ := store.GeneratedDefaultPassword()
+	const key = "admin|127.0.0.1"
+
+	for i := 0; i < maxFailedLogins-1; i++ {
+		store.recordLoginFailure(key)
+	}
+	if store.loginLocked(key) {
+		t.Fatal("should not be locked before maxFailedLogins consecutive failures")
+	}
+	// The correct password still works while merely counting failures.
+	if !store.Authenticate("admin", password) {
+		t.Fatal("correct password should authenticate before lockout")
+	}
+
+	store.recordLoginFailure(key) // reaches maxFailedLogins -> lockout
+	if !store.loginLocked(key) {
+		t.Fatal("expected lockout after maxFailedLogins consecutive failures")
+	}
+
+	// Successful login clears the failure counter.
+	store.clearLoginFailures(key)
+	if store.loginLocked(key) {
+		t.Fatal("lockout should clear after clearLoginFailures")
+	}
+}
+
+func TestChangePasswordEndpoint(t *testing.T) {
+	store, err := NewUserStore(filepath.Join(t.TempDir(), "users.json"))
+	if err != nil {
+		t.Fatalf("new user store: %v", err)
+	}
+	generated, _ := store.GeneratedDefaultPassword()
+
+	srv := &Server{addr: "127.0.0.1:8080", userStore: store}
+	srv.setupRoutes()
+
+	login := func(password string) (*httptest.ResponseRecorder, *http.Cookie) {
+		body, _ := json.Marshal(map[string]string{"username": "admin", "password": password})
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body)))
+		var cookies []*http.Cookie
+		if rec.Code == http.StatusOK {
+			cookies = rec.Result().Cookies()
+		}
+		var cookie *http.Cookie
+		if len(cookies) > 0 {
+			cookie = cookies[0]
+		}
+		return rec, cookie
+	}
+
+	// Login with the generated password; response must demand a change.
+	rec, cookie := login(generated)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login with generated password failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var loginResp struct {
+		MustChangePassword bool `json:"must_change_password"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("decoding login response: %v", err)
+	}
+	if !loginResp.MustChangePassword {
+		t.Error("login response should set must_change_password=true for fresh install")
+	}
+
+	// While flagged, other API endpoints must be blocked with 403...
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/send", bytes.NewReader([]byte(`{}`)))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("API while MustChangePassword: got %d, want 403", rec.Code)
+	}
+
+	// ...but /api/password is reachable.
+	changePw := func(current, newPw string) int {
+		body, _ := json.Marshal(map[string]string{"current_password": current, "new_password": newPw})
+		req := httptest.NewRequest(http.MethodPost, "/api/password", bytes.NewReader(body))
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := changePw("wrong-current", "longenough1"); code != http.StatusForbidden {
+		t.Errorf("password change with wrong current password: got %d, want 403", code)
+	}
+	if code := changePw(generated, "short"); code != http.StatusBadRequest {
+		t.Errorf("password change with short password: got %d, want 400", code)
+	}
+	if code := changePw(generated, "longenough1"); code != http.StatusOK {
+		t.Errorf("password change: got %d, want 200 (%s)", code, rec.Body.String())
+	}
+
+	// Flag cleared; API accessible again; old password rejected at login.
+	if store.MustChangePassword("admin") {
+		t.Error("MustChangePassword should be false after successful change")
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/chat/send", bytes.NewReader([]byte(`{}`)))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code == http.StatusForbidden {
+		t.Error("API should be accessible after password change")
+	}
+	if rec2, _ := login(generated); rec2.Code != http.StatusUnauthorized {
+		t.Errorf("old generated password should no longer log in, got %d", rec2.Code)
+	}
+}
+
+func TestLoginRateLimit(t *testing.T) {
+	store, err := NewUserStore(filepath.Join(t.TempDir(), "users.json"))
+	if err != nil {
+		t.Fatalf("new user store: %v", err)
+	}
+	srv := &Server{addr: "127.0.0.1:8080", userStore: store}
+	srv.setupRoutes()
+
+	tryLogin := func(password string) int {
+		body, _ := json.Marshal(map[string]string{"username": "admin", "password": password})
+		req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
+		req.RemoteAddr = "10.9.9.9:1234"
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// maxFailedLogins-1 wrong attempts return 401...
+	for i := 0; i < maxFailedLogins-1; i++ {
+		if code := tryLogin("badpass"); code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: got %d, want 401", i+1, code)
+		}
+	}
+	// ...the final wrong attempt locks the source...
+	if code := tryLogin("badpass"); code != http.StatusUnauthorized {
+		t.Fatalf("locking attempt: got %d, want 401", code)
+	}
+	// ...and further attempts get 429 even with the CORRECT password.
+	generated, _ := store.GeneratedDefaultPassword()
+	if code := tryLogin(generated); code != http.StatusTooManyRequests {
+		t.Errorf("post-lockout login with correct password: got %d, want 429", code)
 	}
 }
 
@@ -69,7 +242,8 @@ func TestAuthMiddleware(t *testing.T) {
 	}
 
 	// Login
-	body, _ := json.Marshal(map[string]string{"username": "admin", "password": "admin"})
+	genPass, _ := store.GeneratedDefaultPassword()
+	body, _ := json.Marshal(map[string]string{"username": "admin", "password": genPass})
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
 	srv.ServeHTTP(rec, req)

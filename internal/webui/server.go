@@ -28,23 +28,23 @@ type modelCacheEntry struct {
 
 // Server is the web UI HTTP server.
 type Server struct {
-	addr               string
-	configPath         string
-	userStore          *UserStore
-	folderStore        *FolderStore
+	addr                string
+	configPath          string
+	userStore           *UserStore
+	folderStore         *FolderStore
 	providerModelsStore *ProviderModelsStore
-	lastSessionStore   *LastSessionStore
-	controllers        map[string]*userController
-	ctrlMu             sync.Mutex
-	modelCache         map[string]modelCacheEntry
-	logManager         *LogManager
-	handler            http.Handler
+	lastSessionStore    *LastSessionStore
+	controllers         map[string]*userController
+	ctrlMu              sync.Mutex
+	modelCache          map[string]modelCacheEntry
+	logManager          *LogManager
+	handler             http.Handler
 }
 
 // NewServer creates a new web UI server.
 func NewServer(addr string, controller *zopapp.Controller, logManager *LogManager) (*Server, error) {
 	if addr == "" {
-		addr = ":8080"
+		addr = "127.0.0.1:8080"
 	}
 	userStore, err := NewUserStore("")
 	if err != nil {
@@ -68,7 +68,7 @@ func NewServer(addr string, controller *zopapp.Controller, logManager *LogManage
 		userStore:           userStore,
 		folderStore:         folderStore,
 		providerModelsStore: providerModelsStore,
-		lastSessionStore:   lastSessionStore,
+		lastSessionStore:    lastSessionStore,
 		controllers:         make(map[string]*userController),
 		modelCache:          make(map[string]modelCacheEntry),
 		logManager:          logManager,
@@ -105,6 +105,7 @@ func (s *Server) setupRoutes() {
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/login", s.handleLogin)
 	mux.HandleFunc("/api/logout", s.handleLogout)
+	mux.HandleFunc("/api/password", s.handlePassword)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/chat/messages", s.handleChatMessages)
 	mux.HandleFunc("/api/chat/clear", s.handleChatClear)

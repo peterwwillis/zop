@@ -38,7 +38,7 @@ func newWebCmd(gf *globalFlags) *cobra.Command {
 			return server.ListenAndServe()
 		},
 	}
-	cmd.Flags().StringVar(&addr, "addr", ":8080", "address to listen on")
+	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "address to listen on (use 0.0.0.0:8080 to expose to the network)")
 	cmd.Flags().StringVar(&logFile, "log-file", "", "path to a log file for persistent logging")
 	return cmd
 }

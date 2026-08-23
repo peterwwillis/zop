@@ -544,3 +544,7 @@ html, body { height: 100%; font-family: system-ui, -apple-system, sans-serif; ba
   .mobile-only { display: inline-block; }
   .header-controls select { max-width: 120px; }
 }
+
+/* Forced first-login password change */
+.login-box .muted { color: var(--text-secondary, #888); font-size: 0.85rem; margin: 4px 0 12px; }
+#change-password-form h2 { margin: 8px 0; font-size: 1.1rem; }

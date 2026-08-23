@@ -121,6 +121,7 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   });
 
   // Login
+  let pendingLogin = null; // {username, password} awaiting forced password change
   loginForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     loginError.textContent = '';
@@ -132,13 +133,46 @@ const manualControlsModel = document.getElementById('manual-controls-model');
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password })
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         throw new Error(data.error || 'Login failed');
+      }
+      if (data.must_change_password) {
+        // Keep the credentials for the change-password call; the server
+        // blocks all other API endpoints until the password is updated.
+        pendingLogin = { username, password };
+        document.getElementById('login-form').classList.add('hidden');
+        document.getElementById('change-password-form').classList.remove('hidden');
+        return;
       }
       showApp();
     } catch (err) {
       loginError.textContent = err.message;
+    }
+  });
+
+  // Forced first-login password change
+  document.getElementById('change-password-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('change-password-error');
+    errEl.textContent = '';
+    const newPass = document.getElementById('new-pass').value;
+    const confirmPass = document.getElementById('new-pass-confirm').value;
+    if (newPass !== confirmPass) {
+      errEl.textContent = 'Passwords do not match';
+      return;
+    }
+    try {
+      const res = await fetch('/api/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current_password: pendingLogin.password, new_password: newPass })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to update password');
+      showApp();
+    } catch (err) {
+      errEl.textContent = err.message;
     }
   });
 
