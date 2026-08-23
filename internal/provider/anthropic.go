@@ -90,6 +90,14 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 	// Split system messages from conversation messages.
 	var system string
 	var msgs []anthropicMessage
+	appendMsg := func(role string, blocks []anthropicBlock) {
+		// Anthropic rejects consecutive messages with the same role; merge.
+		if n := len(msgs); n > 0 && msgs[n-1].Role == role {
+			msgs[n-1].Content = append(msgs[n-1].Content, blocks...)
+			return
+		}
+		msgs = append(msgs, anthropicMessage{Role: role, Content: blocks})
+	}
 	for _, m := range req.Messages {
 		if m.Role == "system" {
 			system = m.Content
@@ -97,6 +105,7 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 		}
 
 		var blocks []anthropicBlock
+		role := m.Role
 		switch m.Role {
 		case "assistant":
 			if m.Content != "" {
@@ -111,6 +120,9 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 				})
 			}
 		case "tool":
+			// The Messages API only accepts user/assistant roles; tool_result
+			// blocks belong in a user message.
+			role = "user"
 			blocks = append(blocks, anthropicBlock{
 				Type:      "tool_result",
 				ToolUseID: m.ToolID,
@@ -119,7 +131,9 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 		default:
 			blocks = append(blocks, anthropicBlock{Type: "text", Text: m.Content})
 		}
-		msgs = append(msgs, anthropicMessage{Role: m.Role, Content: blocks})
+		if len(blocks) > 0 {
+			appendMsg(role, blocks)
+		}
 	}
 
 	var tools []anthropicTool
