@@ -1,0 +1,12 @@
+{
+  "id": "ding-7284b2bd",
+  "title": "Remediate code review findings (CODE_REVIEW.md)",
+  "description": "Fix all findings from the full code review documented in CODE_REVIEW.md at repo root. Work proceeds in the suggested fix order: security criticals first, then broken core features (provider tool calling), small high-impact logic bugs, locking/lifecycle, mediums by subsystem, architectural refactors last.",
+  "type": "epic",
+  "priority": 0,
+  "status": "open",
+  "created_at": "2026-08-23T06:56:31.684433742Z",
+  "updated_at": "2026-08-23T06:56:31.684433742Z",
+  "version": 1,
+  "hash": "6a8207d07d4dec81de01ec03ce5d80fd8ec50d07bf73fb7cc3682dd61198ba18"
+}
