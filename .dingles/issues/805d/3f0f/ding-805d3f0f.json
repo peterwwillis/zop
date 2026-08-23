@@ -1,0 +1,17 @@
+{
+  "id": "ding-805d3f0f",
+  "title": "H4: Per-user session isolation in web UI (shared session dir + global FolderStore)",
+  "description": "Session dir derives from config path only (controller.go:96-99); any authenticated user can read/rename/delete any other user's transcripts. Global FolderStore has no ownership checks (sessions.go). Usernames failing chat.ValidateName silently merge into shared 'mobile' session. Fix: namespace sessions per user, enforce ownership server-side on move/delete/list. See CODE_REVIEW.md H4.",
+  "type": "bug",
+  "priority": 1,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "webui",
+    "security"
+  ],
+  "created_at": "2026-08-23T06:58:55.54981705Z",
+  "updated_at": "2026-08-23T06:58:55.54981705Z",
+  "version": 1,
+  "hash": "b1d174c42d139b4445f07fe4b685cbe348155642cdd105bba82281d8737ec8c9"
+}
