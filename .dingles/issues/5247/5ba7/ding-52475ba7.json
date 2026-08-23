@@ -1,0 +1,17 @@
+{
+  "id": "ding-52475ba7",
+  "title": "M1-M4: Security/policy mediums (tool policy evasion, atomic writes, upload cap, API key in URL)",
+  "description": "From CODE_REVIEW.md Medium section: (M1) policy.go regex compile errors ignored making deny rules inert; deny regexes match raw string but exec via sh -c -\u003e trivially evaded; nil-policy fail-open + dead unpoliced RunCommandTool registration controller.go:122 - enforce at exec point, deny-by-default. (M2) non-atomic os.WriteFile everywhere (sessions, config WriteRaw, webui writeConfigMap, auto-state) -\u003e temp+rename helper. (M3) transcribe.go ParseMultipartForm limits memory only -\u003e http.MaxBytesReader. (M4) google.go API key in URL query -\u003e x-goog-api-key header.",
+  "type": "task",
+  "priority": 2,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "security",
+    "tool-policy"
+  ],
+  "created_at": "2026-08-23T06:59:11.360220645Z",
+  "updated_at": "2026-08-23T06:59:11.360220645Z",
+  "version": 1,
+  "hash": "23d8ab1a5082fc6bba93f30d8c59d46357ca6e614d306d0d93ca15ffb18f2d46"
+}
