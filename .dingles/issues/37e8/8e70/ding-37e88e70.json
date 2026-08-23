@@ -1,0 +1,16 @@
+{
+  "id": "ding-37e88e70",
+  "title": "M5-M8: Provider correctness mediums (params, status codes, candidates, ollama detection, validation)",
+  "description": "From CODE_REVIEW.md: (M5) Anthropic ignores temperature/top_p, serializes max_tokens:0 (400), last-system-wins, no streaming, no HTTP status checks. (M6) Google aggregates all candidates (duplicated output), no streaming, status codes. (M7) Ollama detection heuristic misses 127.0.0.1:11434/docker hostnames. (M8) no config cross-validation (agent.provider refs, empty model_id) - add Validate() pass. See CODE_REVIEW.md Medium/Provider correctness.",
+  "type": "task",
+  "priority": 2,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "provider"
+  ],
+  "created_at": "2026-08-23T06:59:11.959899344Z",
+  "updated_at": "2026-08-23T06:59:11.959899344Z",
+  "version": 1,
+  "hash": "e3042a4e8c4cac57fc0caaddaf61f44b1e5d6a63678d5bc6ca37e7c7607f61a5"
+}
