@@ -1,0 +1,17 @@
+{
+  "id": "ding-b0a00edc",
+  "title": "H6: Data races on shared controller/config state",
+  "description": "Three races: (1) controller.go:526-533 SendPrompt reads c.cfg/c.agentName/c.modelConfig without c.mu while SetAgent/SetProviderByName/ReloadConfig mutate under lock; (2) webui/chat.go:304-394 handlers mutate live cfg.Models map from Controller.Config() unsynchronized; (3) concurrent SendPrompt lost-update on c.messages. Fix: snapshot under lock, deep-copy before mutation, serialize sends per controller (409 if busy). Add go test -race concurrency tests. See CODE_REVIEW.md H6.",
+  "type": "bug",
+  "priority": 1,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "webui",
+    "races"
+  ],
+  "created_at": "2026-08-23T06:58:42.527374953Z",
+  "updated_at": "2026-08-23T06:58:42.527374953Z",
+  "version": 1,
+  "hash": "6b05a00bd2255a14b719bdce8a1c6a540bc662388a0cab934134d2346c351dfc"
+}
