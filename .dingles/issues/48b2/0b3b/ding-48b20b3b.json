@@ -1,0 +1,17 @@
+{
+  "id": "ding-48b20b3b",
+  "title": "M18-M20: Frontend mediums (SSE handling, config save data loss, TTS race, res.ok checks)",
+  "description": "From CODE_REVIEW.md: (M18) SSE client processes data: lines independently (newlines lost) and ignores event: names (server errors rendered as chat text while status says Ready). (M19) Settings Save Config deletes tool_policy/stream from config.toml (editor omits fields; collect step rebuilds from rendered only); tool-policy inputs never read back. (M20) speak() race overlaps unstoppable audio; error paths wipe streamed text; many fetches ignore res.ok; POST /api/folders persists nothing; TTS stream failure returns empty 200.",
+  "type": "task",
+  "priority": 2,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "webui",
+    "frontend"
+  ],
+  "created_at": "2026-08-23T06:59:29.564587524Z",
+  "updated_at": "2026-08-23T06:59:29.564587524Z",
+  "version": 1,
+  "hash": "410150c33cefa4f27d58bdcbfd3513e94fcc0c1b75e2ad9d520bbdd77447e041"
+}
