@@ -1,0 +1,17 @@
+{
+  "id": "ding-11518225",
+  "title": "H5: CircularBuffer corrupts after first wrap",
+  "description": "logger.go:24-35: once full, c.size clamped to len(buf) so size%len(buf) is always 0 -\u003e every byte overwrites buf[0]; /api/logs returns garbage after 2MB. Fix: track write position and total separately. See CODE_REVIEW.md H5.",
+  "type": "bug",
+  "priority": 1,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "webui",
+    "logging"
+  ],
+  "created_at": "2026-08-23T06:58:25.728341188Z",
+  "updated_at": "2026-08-23T06:58:25.728341188Z",
+  "version": 1,
+  "hash": "580e081fe55c0e9e5df95ac607adbeb6621009098e1e994eccccc47269ee9207"
+}
