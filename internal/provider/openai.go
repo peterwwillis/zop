@@ -161,7 +161,6 @@ func (p *openAICompatibleProvider) Complete(ctx context.Context, req CompletionR
 		MaxTokens:   req.Model.MaxTokens,
 		Temperature: req.Model.Temperature,
 		TopP:        req.Model.TopP,
-		Stream:      req.Stream,
 		Tools:       tools,
 	}
 
@@ -172,6 +171,9 @@ func (p *openAICompatibleProvider) Complete(ctx context.Context, req CompletionR
 	if req.Stream && req.StreamFunc != nil {
 		return p.streamCompletion(ctx, oaiReq, req.StreamFunc)
 	}
+	// Only mark the request as streaming when we actually stream; a plain
+	// completion with stream:true makes servers return an SSE response that
+	// the non-streaming client cannot parse.
 	return p.syncCompletion(ctx, oaiReq)
 }
 
@@ -207,6 +209,8 @@ func (p *openAICompatibleProvider) streamCompletion(ctx context.Context, req ope
 	defer stream.Close()
 
 	var full string
+	toolCalls := make(map[int]*ToolCall)
+	var toolOrder []int
 	for {
 		chunk, err := stream.Recv()
 		if err != nil {
@@ -215,11 +219,40 @@ func (p *openAICompatibleProvider) streamCompletion(ctx context.Context, req ope
 			}
 			return CompletionResponse{}, fmt.Errorf("openai stream recv: %w", err)
 		}
-		if len(chunk.Choices) > 0 {
-			delta := chunk.Choices[0].Delta.Content
-			full += delta
-			fn(delta)
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		delta := chunk.Choices[0].Delta
+		if delta.Content != "" {
+			full += delta.Content
+			fn(delta.Content)
+		}
+		// Accumulate streamed tool-call fragments keyed by their index;
+		// dropping these silently broke tool calling while streaming.
+		for _, tc := range delta.ToolCalls {
+			idx := 0
+			if tc.Index != nil {
+				idx = *tc.Index
+			}
+			cur, ok := toolCalls[idx]
+			if !ok {
+				cur = &ToolCall{}
+				toolCalls[idx] = cur
+				toolOrder = append(toolOrder, idx)
+			}
+			if tc.ID != "" {
+				cur.ID = tc.ID
+			}
+			if tc.Function.Name != "" {
+				cur.Name += tc.Function.Name
+			}
+			cur.Arguments += tc.Function.Arguments
 		}
 	}
-	return CompletionResponse{Content: full}, nil
+
+	var calls []ToolCall
+	for _, idx := range toolOrder {
+		calls = append(calls, *toolCalls[idx])
+	}
+	return CompletionResponse{Content: full, ToolCalls: calls}, nil
 }
