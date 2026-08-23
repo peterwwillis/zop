@@ -1,0 +1,22 @@
+{
+  "id": "ding-daf618cb",
+  "title": "Add golden-file round-trip tests for all providers",
+  "description": "Provider wire translation is hand-rolled per engine and untested - this is where H1/H2/H3 live. Add per-provider tests: Messages[] -\u003e request JSON (golden file), response JSON -\u003e CompletionResponse, including tool-call cases and streaming. See CODE_REVIEW.md Architectural theme 3.",
+  "type": "task",
+  "priority": 1,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "depends_on": [
+    "ding-cfed0d42",
+    "ding-f6c20e87",
+    "ding-79d1cdd4"
+  ],
+  "tags": [
+    "provider",
+    "testing"
+  ],
+  "created_at": "2026-08-23T06:58:25.123276524Z",
+  "updated_at": "2026-08-23T06:58:25.123276524Z",
+  "version": 1,
+  "hash": "13993150c8602ab48a5c32d8ab7a1852b5552e31abf88d564d2395ec6023e94e"
+}
