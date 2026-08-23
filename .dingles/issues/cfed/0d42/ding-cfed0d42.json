@@ -1,0 +1,17 @@
+{
+  "id": "ding-cfed0d42",
+  "title": "H1: Anthropic sends tool results with invalid role \"tool\"",
+  "description": "anthropic.go:96-118 maps role \"tool\" straight through; Anthropic Messages API only accepts user/assistant -\u003e 400 on every replay containing a tool result. Fix: map tool-\u003euser and merge consecutive same-role messages. See CODE_REVIEW.md H1.",
+  "type": "bug",
+  "priority": 1,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "provider",
+    "anthropic"
+  ],
+  "created_at": "2026-08-23T06:57:42.746071969Z",
+  "updated_at": "2026-08-23T06:57:42.746071969Z",
+  "version": 1,
+  "hash": "ea308a16215ccab7998d598277e91ab5d3169130412ad27687fc7e0721c33c4a"
+}
