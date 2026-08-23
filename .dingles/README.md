@@ -51,3 +51,5 @@
 - Always close issues when finished.
 - Do NOT create markdown TODO lists
 - **Never read or handle dingles jsonl files directly. Only use the dingles cli tool.**
+- **Never check out or switch to any dingles-related branch (e.g. an "issues" branch).**
+  Issues are managed only through the `dingles` CLI from your normal working branch.
