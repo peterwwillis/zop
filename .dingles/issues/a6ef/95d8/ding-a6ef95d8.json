@@ -1,0 +1,16 @@
+{
+  "id": "ding-a6ef95d8",
+  "title": "L: Low-severity cleanup sweep",
+  "description": "From CODE_REVIEW.md Low section: dead code (m.ModelID=m.ModelID, UserStore.save, duplicated engine dispatch New/NewProvider, unpoliced RunCommandTool registration, duplicated env-default logic, duplicated resume block root.go:461-510, dead audio_helpers funcs, Wrapping set twice, unused fullText/GET /api/models); UTF-8 unsafe chat show truncation; --tts-speed 0 ignored; stringly-typed error matching -\u003e sentinels; nondeterministic Registry.List order; unbounded CombinedOutput; MCP client leak on failed Initialize; handleConfigFull method check; allowList null vs []; 500 vs 401 cookie errors; Secure cookie behind proxy; whisper signal handling; italic regex vs snake_case; ignored Flags().Set errors.",
+  "type": "task",
+  "priority": 3,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "cleanup"
+  ],
+  "created_at": "2026-08-23T06:59:30.17518677Z",
+  "updated_at": "2026-08-23T06:59:30.17518677Z",
+  "version": 1,
+  "hash": "728e6c3ff21ce1473caad787ae6ac1b6122c499110d12a968426bc17c7c88af1"
+}
