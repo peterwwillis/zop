@@ -1,0 +1,17 @@
+{
+  "id": "ding-50d5af37",
+  "title": "C2: Remove default admin/admin credentials and bind localhost by default",
+  "description": "auth.go:60-70 auto-creates admin/admin; cli/web.go:23 defaults --addr :8080 (all interfaces). Fresh deployments remotely accessible with known creds -\u003e chat history, config overwrite, shell tools. Fix: bind 127.0.0.1 default, generate+print random password instead of admin/admin, force password change on first login, add login rate limiting (M10 part of review finding 10).",
+  "type": "bug",
+  "priority": 0,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "security",
+    "webui"
+  ],
+  "created_at": "2026-08-23T06:57:41.526078621Z",
+  "updated_at": "2026-08-23T06:57:41.526078621Z",
+  "version": 1,
+  "hash": "760395bf819aefc50b98a1617ae5973ed39f8c662f5d909300ede7b865f96b23"
+}
