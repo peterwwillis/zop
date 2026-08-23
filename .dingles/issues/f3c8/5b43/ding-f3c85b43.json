@@ -1,0 +1,16 @@
+{
+  "id": "ding-f3c85b43",
+  "title": "Architectural refactors: shared prompt engine, per-user web context, atomicfile helper",
+  "description": "From CODE_REVIEW.md Architectural themes: (1) extract shared engine from root.go inline sendPrompt and app.Controller.SendPrompt (two drifting pipelines cause M9-M11/H6 classes); (2) give web Controller a scoped session root and config-write lock (fake multi-user problem behind H4/M19); (3) atomicfile helper (temp+rename+fsync, 0600) used by sessions/config/auto-state. Do last - subsumes several medium findings.",
+  "type": "task",
+  "priority": 4,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "architecture"
+  ],
+  "created_at": "2026-08-23T06:59:30.788667234Z",
+  "updated_at": "2026-08-23T06:59:30.788667234Z",
+  "version": 1,
+  "hash": "682bb9fe31bf3ce8bf44e40b4514afb1814afb76e89e9d5452c83e0d9c63a984"
+}
