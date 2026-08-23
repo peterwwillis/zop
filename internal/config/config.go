@@ -344,8 +344,6 @@ func (c *Config) ResolveModel(modelName string, availableModels []string) (Model
 
 	if matched != "" {
 		m.ModelID = matched
-	} else {
-		m.ModelID = m.ModelID
 	}
 
 	return m, nil

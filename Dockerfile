@@ -92,6 +92,8 @@ COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/build/src/libwhi
 COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/include /build/internal/whisper/whisper.cpp/include
 
 COPY --from=sherpa-builder /build/sherpa-onnx/build/lib/*.a /build/internal/tts/_lib/build/lib/
+# onnxruntime ships as a prebuilt static lib under _deps, not build/lib.
+COPY --from=sherpa-builder /build/sherpa-onnx/build/_deps/onnxruntime-src/lib/libonnxruntime.a /build/internal/tts/_lib/build/lib/
 COPY --from=sherpa-builder /build/sherpa-onnx/sherpa-onnx/c-api/c-api.h /build/internal/tts/_lib/include/
 
 ARG BUILD_TAGS="whisper tts"
@@ -130,6 +132,8 @@ COPY internal/tts/_lib /test/internal/tts/_lib
 COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/build/src/libwhisper.a /test/internal/whisper/whisper.cpp/build/src/
 COPY --from=whisper-builder /build/internal/whisper/whisper.cpp/include /test/internal/whisper/whisper.cpp/include
 COPY --from=sherpa-builder /build/sherpa-onnx/build/lib/*.a /test/internal/tts/_lib/build/lib/
+# onnxruntime ships as a prebuilt static lib under _deps, not build/lib.
+COPY --from=sherpa-builder /build/sherpa-onnx/build/_deps/onnxruntime-src/lib/libonnxruntime.a /test/internal/tts/_lib/build/lib/
 COPY --from=sherpa-builder /build/sherpa-onnx/sherpa-onnx/c-api/c-api.h /test/internal/tts/_lib/include/
 
 ENV CGO_ENABLED=1

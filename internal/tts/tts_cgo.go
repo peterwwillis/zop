@@ -21,7 +21,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/peterwwillis/zop/internal/config"
@@ -43,7 +45,7 @@ type cgoSpeaker struct {
 
 func newSpeaker(cfg config.TTSConfig) (Speaker, error) {
 	modelPath := defaultModelPath()
-	
+
 	// Override defaults if provided in config
 	url := defaultModelURL
 	if cfg.ModelURL != "" {
@@ -67,7 +69,7 @@ func newSpeaker(cfg config.TTSConfig) (Speaker, error) {
 	C.memset(unsafe.Pointer(&cConfig), 0, C.sizeof_SherpaOnnxOfflineTtsConfig)
 
 	modelDir := filepath.Join(modelPath, name)
-	
+
 	cModel := C.CString(filepath.Join(modelDir, piperModel))
 	defer C.free(unsafe.Pointer(cModel))
 	cTokens := C.CString(filepath.Join(modelDir, "tokens.txt"))
@@ -80,7 +82,7 @@ func newSpeaker(cfg config.TTSConfig) (Speaker, error) {
 	cConfig.model.vits.data_dir = cDataDir
 	cConfig.model.num_threads = 1
 	cConfig.model.debug = 0
-	
+
 	provider := "cpu"
 	if cfg.Provider != "" {
 		provider = cfg.Provider
@@ -325,6 +327,10 @@ func defaultModelPath() string {
 	return filepath.Join(home, ".local", "share", "zop", "tts")
 }
 
+// downloadHTTPTimeout bounds model archive downloads so a stalled connection
+// cannot hang speaker initialization indefinitely.
+const downloadHTTPTimeout = 30 * time.Minute
+
 func ensureModel(path, url, name string) error {
 	if _, err := os.Stat(filepath.Join(path, name)); err == nil {
 		return nil // already present
@@ -336,7 +342,14 @@ func ensureModel(path, url, name string) error {
 		return fmt.Errorf("creating model directory: %w", err)
 	}
 
-	resp, err := http.Get(url)
+	ctx, cancel := context.WithTimeout(context.Background(), downloadHTTPTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("downloading model: %w", err)
+	}
+	client := &http.Client{Timeout: downloadHTTPTimeout}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("downloading model: %w", err)
 	}
@@ -346,16 +359,74 @@ func ensureModel(path, url, name string) error {
 		return fmt.Errorf("downloading model: HTTP %d from %s", resp.StatusCode, url)
 	}
 
-	if err := extractTarBz2(resp.Body, path); err != nil {
+	if err := installModelArchive(resp.Body, path); err != nil {
+		return fmt.Errorf("installing model: %w", err)
+	}
+	return nil
+}
+
+// installModelArchive extracts a tar.bz2 archive into a temporary staging
+// directory and moves the extracted entries into path only after a successful
+// extraction. An interrupted download/extraction therefore cannot leave a
+// half-populated directory that the existence check would treat as a
+// complete install.
+func installModelArchive(archive io.Reader, path string) error {
+	return installFromTar(bzip2.NewReader(archive), path)
+}
+
+// installFromTar stages and installs an uncompressed tar stream.
+func installFromTar(r io.Reader, path string) error {
+	tmpDir, err := os.MkdirTemp(path, ".download-")
+	if err != nil {
+		return fmt.Errorf("creating staging directory: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	if err := extractTar(r, tmpDir); err != nil {
 		return fmt.Errorf("extracting model: %w", err)
+	}
+
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		return fmt.Errorf("reading staged extraction: %w", err)
+	}
+	for _, entry := range entries {
+		dst := filepath.Join(path, entry.Name())
+		// Replace any stale partial copy of this entry from earlier runs.
+		if err := os.RemoveAll(dst); err != nil {
+			return fmt.Errorf("replacing %q: %w", entry.Name(), err)
+		}
+		if err := os.Rename(filepath.Join(tmpDir, entry.Name()), dst); err != nil {
+			return fmt.Errorf("installing %q: %w", entry.Name(), err)
+		}
 	}
 
 	return nil
 }
-
 func extractTarBz2(r io.Reader, dest string) error {
-	bzr := bzip2.NewReader(r)
-	tr := tar.NewReader(bzr)
+	return extractTar(bzip2.NewReader(r), dest)
+}
+
+// safeJoinIn joins name onto dest and verifies the result stays inside dest.
+// It rejects empty names, absolute paths, and any traversal ("..") that would
+// escape the destination directory (Zip Slip).
+func safeJoinIn(dest, name string) (string, error) {
+	cleanDest := filepath.Clean(dest)
+	if name == "" || strings.ContainsRune(name, 0) {
+		return "", fmt.Errorf("invalid tar entry name %q", name)
+	}
+	if strings.HasPrefix(name, "/") {
+		return "", fmt.Errorf("tar entry %q escapes destination directory", name)
+	}
+	target := filepath.Join(cleanDest, filepath.FromSlash(name))
+	if target != cleanDest && !strings.HasPrefix(target, cleanDest+string(os.PathSeparator)) {
+		return "", fmt.Errorf("tar entry %q escapes destination directory", name)
+	}
+	return target, nil
+}
+
+func extractTar(r io.Reader, dest string) error {
+	tr := tar.NewReader(r)
 
 	for {
 		header, err := tr.Next()
@@ -366,10 +437,15 @@ func extractTarBz2(r io.Reader, dest string) error {
 			return err
 		}
 
-		target := filepath.Join(dest, header.Name)
-
+		target, err := safeJoinIn(dest, header.Name)
+		if err != nil {
+			return err
+		}
 		switch header.Typeflag {
 		case tar.TypeDir:
+			if target == filepath.Clean(dest) {
+				continue
+			}
 			if err := os.MkdirAll(target, 0755); err != nil {
 				return err
 			}
@@ -377,15 +453,20 @@ func extractTarBz2(r io.Reader, dest string) error {
 			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 				return err
 			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode))
+			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, os.FileMode(header.Mode))
 			if err != nil {
 				return err
 			}
-			if _, err := io.Copy(f, tr); err != nil {
+			// Copy exactly header.Size bytes so a truncated archive surfaces
+			// as an error instead of silently writing a short file.
+			if _, err := io.CopyN(f, tr, header.Size); err != nil {
 				f.Close()
-				return err
+				return fmt.Errorf("reading %q: %w", header.Name, err)
 			}
 			f.Close()
+		default:
+			// Skip symlinks, hardlinks, devices etc.; models only need dirs
+			// and regular files, and skipping avoids symlink-based escapes.
 		}
 	}
 	return nil

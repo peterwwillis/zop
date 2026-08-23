@@ -2,16 +2,25 @@
   "id": "ding-4a504e68",
   "title": "C1: Fix Zip Slip path traversal in TTS tar extraction",
   "description": "tts_cgo.go:369 extractTarBz2 joins header.Name onto dest without containment check; model URL fetched over plain HTTP (http.Get, tts_cgo.go:339) -\u003e malicious/MITM model server gives arbitrary file write. Fix: reject entries whose cleaned join path escapes dest, reject absolute names, prefer HTTPS. Also extract to temp dir + atomic rename so interrupted downloads don't permanently break install (M16), add http timeout.",
-  "type": "bug",
-  "priority": 0,
-  "status": "open",
+  "type": "task",
+  "priority": 1,
+  "status": "in_progress",
+  "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
     "security",
     "tts"
   ],
+  "comments": [
+    {
+      "id": "cmt-cc6cb03d",
+      "author": "ai",
+      "body": "Implemented: safeJoinIn containment check (rejects absolute paths, traversal, NUL), extractTar skips non-file/dir entries (symlink escape hardening), O_TRUNC on file extraction, installModelArchive stages to temp dir then atomically moves into place (replaces stale partial installs), download now has 30min timeout via context+client. Tests in internal/tts/download_test.go cover: safeJoinIn table cases, normal extraction, traversal rejection with out-of-dir canary checks, overwrite semantics, symlink skipping, atomic install, stale partial replacement, truncated-archive leaves no state.",
+      "created_at": "2026-08-23T07:08:28.529486628Z"
+    }
+  ],
   "created_at": "2026-08-23T06:57:40.825989148Z",
-  "updated_at": "2026-08-23T06:57:40.825989148Z",
-  "version": 1,
-  "hash": "431a056938a2dd2326efdca5372a3a5e9a4e71cf67fb0ce2c9dc4007b0ad96f4"
+  "updated_at": "2026-08-23T07:08:28.52949291Z",
+  "version": 4,
+  "hash": "b457879695fdac79d50e0dd274b92699627a3e1e368a4e4ef08d7eb1e528359f"
 }
