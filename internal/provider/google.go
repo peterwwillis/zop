@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/peterwwillis/zop/internal/config"
 )
@@ -121,8 +122,6 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 		var parts []googlePart
 		role := m.Role
 		switch m.Role {
-		case "user":
-			parts = append(parts, googlePart{Text: m.Content})
 		case "assistant":
 			role = "model"
 			if m.Content != "" {
@@ -130,21 +129,34 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 			}
 			for _, tc := range m.ToolCalls {
 				var args map[string]interface{}
-				_ = json.Unmarshal([]byte(tc.Arguments), &args)
+				if err := json.Unmarshal([]byte(tc.Arguments), &args); err != nil {
+					return CompletionResponse{}, fmt.Errorf("decoding tool call arguments for %q: %w", tc.Name, err)
+				}
 				parts = append(parts, googlePart{
 					FunctionCall: &googleFunctionCall{Name: tc.Name, Args: args},
 				})
 			}
 		case "tool":
-			role = "function" // Google uses 'function' role for tool results in some API versions, but usually it's model -> functionResponse
-			// Actually, Google's structure is a bit different. Tool results go into 'parts' with 'functionResponse'.
+			// The generateContent API only accepts user/model roles;
+			// functionResponse parts belong in a user-role content.
+			role = "user"
 			var resp map[string]interface{}
-			_ = json.Unmarshal([]byte(m.Content), &resp)
+			if len(strings.TrimSpace(m.Content)) > 0 {
+				if err := json.Unmarshal([]byte(m.Content), &resp); err != nil {
+					return CompletionResponse{}, fmt.Errorf("decoding tool result for %q: %w", m.ToolID, err)
+				}
+			} else {
+				resp = map[string]interface{}{}
+			}
 			parts = append(parts, googlePart{
 				FunctionResponse: &googleFunctionResponse{Name: m.ToolID, Response: resp},
 			})
+		default:
+			parts = append(parts, googlePart{Text: m.Content})
 		}
-		contents = append(contents, googleContent{Role: role, Parts: parts})
+		if len(parts) > 0 {
+			contents = append(contents, googleContent{Role: role, Parts: parts})
+		}
 	}
 
 	var funcDecls []googleFunctionDeclaration
