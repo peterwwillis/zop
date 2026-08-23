@@ -1,0 +1,17 @@
+{
+  "id": "ding-4a504e68",
+  "title": "C1: Fix Zip Slip path traversal in TTS tar extraction",
+  "description": "tts_cgo.go:369 extractTarBz2 joins header.Name onto dest without containment check; model URL fetched over plain HTTP (http.Get, tts_cgo.go:339) -\u003e malicious/MITM model server gives arbitrary file write. Fix: reject entries whose cleaned join path escapes dest, reject absolute names, prefer HTTPS. Also extract to temp dir + atomic rename so interrupted downloads don't permanently break install (M16), add http timeout.",
+  "type": "bug",
+  "priority": 0,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "security",
+    "tts"
+  ],
+  "created_at": "2026-08-23T06:57:40.825989148Z",
+  "updated_at": "2026-08-23T06:57:40.825989148Z",
+  "version": 1,
+  "hash": "431a056938a2dd2326efdca5372a3a5e9a4e71cf67fb0ce2c9dc4007b0ad96f4"
+}
