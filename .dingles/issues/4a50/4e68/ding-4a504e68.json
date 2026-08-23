@@ -4,7 +4,7 @@
   "description": "tts_cgo.go:369 extractTarBz2 joins header.Name onto dest without containment check; model URL fetched over plain HTTP (http.Get, tts_cgo.go:339) -\u003e malicious/MITM model server gives arbitrary file write. Fix: reject entries whose cleaned join path escapes dest, reject absolute names, prefer HTTPS. Also extract to temp dir + atomic rename so interrupted downloads don't permanently break install (M16), add http timeout.",
   "type": "task",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
@@ -20,7 +20,9 @@
     }
   ],
   "created_at": "2026-08-23T06:57:40.825989148Z",
-  "updated_at": "2026-08-23T07:08:28.52949291Z",
-  "version": 4,
-  "hash": "b457879695fdac79d50e0dd274b92699627a3e1e368a4e4ef08d7eb1e528359f"
+  "updated_at": "2026-08-23T08:27:59.138366588Z",
+  "closed_at": "2026-08-23T08:27:59.138366588Z",
+  "closed_reason": "Fixed in eddc1c6: safeJoinIn containment (traversal/absolute/NUL rejection), symlink+device entry skipping, io.CopyN size verification for truncated archives, staged atomic install replacing stale partials, 30min download timeout. 9 new test cases in download_test.go, full suite+vet+build green in Docker. Also fixed blocking infra: Dockerfile missing libonnxruntime COPY, whisper TestMain os.Exit(1) making skips unreachable, config.go vet self-assignment.",
+  "version": 5,
+  "hash": "5b927d4bb49afddc079838e583248901e0378d7cd186d313bc9ff8abfa10efb8"
 }
