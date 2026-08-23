@@ -1,0 +1,17 @@
+{
+  "id": "ding-c9ede8fd",
+  "title": "H10: session List() returns phantom .meta.json sessions; Delete leaves orphans",
+  "description": "session.go:229-242 List() matches any *.json including \u003cname\u003e.meta.json -\u003e phantom sessions like foo.meta that then fail ValidateName. Also Delete (session.go:268-276) leaves orphaned \u003cname\u003e.meta.json, and auto-state read-modify-write is unsynchronized. Fix: skip .meta.json suffix in List; remove metadata on Delete; add Manager mutex + atomic rename. See CODE_REVIEW.md H10 and M13.",
+  "type": "bug",
+  "priority": 1,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "chat",
+    "sessions"
+  ],
+  "created_at": "2026-08-23T06:58:41.929700401Z",
+  "updated_at": "2026-08-23T06:58:41.929700401Z",
+  "version": 1,
+  "hash": "475c91d5c5d0a7d7ad0cffd534576f2af54e252d46bfe31ea19f9b2deb5fca9f"
+}
