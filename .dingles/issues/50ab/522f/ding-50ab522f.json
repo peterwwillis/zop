@@ -1,0 +1,17 @@
+{
+  "id": "ding-50ab522f",
+  "title": "H8: WebUI locking/lifecycle: ctrlMu held across network I/O; controllers leak; Shutdown no-op",
+  "description": "chat.go:27-44 holds ctrlMu across NewController (provider ListModels network call + MCP connects) stalling all requests. Controllers created per cookie only destroyed on explicit logout - expired sessions leak controllers/TTS/MCP clients forever. Server.Shutdown is a no-op and does not own its http.Server. Controller.Close never closes MCP clients. Fix: create outside lock, real http.Server.Shutdown closing all controllers, close MCP clients, reap expired-session controllers. See CODE_REVIEW.md H8.",
+  "type": "bug",
+  "priority": 1,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "webui",
+    "lifecycle"
+  ],
+  "created_at": "2026-08-23T06:58:43.128104611Z",
+  "updated_at": "2026-08-23T06:58:43.128104611Z",
+  "version": 1,
+  "hash": "2b58c52eb239c17a100cd105dee656cb7c713f4a0e473124a73d37adc3a5ffc4"
+}
