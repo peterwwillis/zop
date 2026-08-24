@@ -15,6 +15,7 @@ import (
 
 	"github.com/peterh/liner"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/chat"
@@ -118,6 +119,18 @@ func normalizeText(s string) string {
 	return strings.Join(strings.Fields(sb.String()), " ")
 }
 
+// applyTTSTimingOverrides applies --tts-speed/--tts-delay to the config only
+// when the flags were explicitly changed. Using Changed() (not truthiness) is
+// what lets an explicit `--tts-speed 0` reset the configured speed.
+func applyTTSTimingOverrides(cfg *config.Config, flags *pflag.FlagSet, speed float32, delay int) {
+	if flags.Changed("tts-delay") {
+		cfg.TTS.SafetyDelayMS = delay
+	}
+	if flags.Changed("tts-speed") {
+		cfg.TTS.Speed = speed
+	}
+}
+
 func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	resumeSession, _ := cmd.Flags().GetString("resume")
 
@@ -141,17 +154,25 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 			return err
 		}
 		if meta != nil {
+			// setFlag records failures so ignored flag-set errors cannot silently
+			// drop resumed-session settings.
+			var flagErrs []error
+			setFlag := func(name, value string) {
+				if err := cmd.Flags().Set(name, value); err != nil {
+					flagErrs = append(flagErrs, fmt.Errorf("setting --%s: %w", name, err))
+				}
+			}
 			if meta.Verbose {
 				gf.verbose = true
-				cmd.Flags().Set("verbose", "true")
+				setFlag("verbose", "true")
 			}
 			if meta.Debug {
 				gf.debug = true
-				cmd.Flags().Set("debug", "true")
+				setFlag("debug", "true")
 			}
 			if meta.NoTools {
 				gf.noTools = true
-				cmd.Flags().Set("no-tools", "true")
+				setFlag("no-tools", "true")
 			}
 			if meta.Agent != "" {
 				gf.agent = meta.Agent
@@ -159,36 +180,39 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 			if meta.ConfigFile != "" {
 				gf.configFile = meta.ConfigFile
 			}
-			cmd.Flags().Set("interactive", "true")
+			setFlag("interactive", "true")
 			if meta.NoStream {
-				cmd.Flags().Set("no-stream", "true")
+				setFlag("no-stream", "true")
 			}
 			if meta.Voice {
-				cmd.Flags().Set("voice", "true")
+				setFlag("voice", "true")
 			}
 			if meta.VoiceManual {
-				cmd.Flags().Set("voice-manual", "true")
+				setFlag("voice-manual", "true")
 			}
 			if meta.TTS {
-				cmd.Flags().Set("tts", "true")
+				setFlag("tts", "true")
 			}
 			if meta.TTSSpeed > 0 {
-				cmd.Flags().Set("tts-speed", fmt.Sprintf("%v", meta.TTSSpeed))
+				setFlag("tts-speed", fmt.Sprintf("%v", meta.TTSSpeed))
 			}
 			if meta.TTSDelay > 0 {
-				cmd.Flags().Set("tts-delay", fmt.Sprintf("%v", meta.TTSDelay))
+				setFlag("tts-delay", fmt.Sprintf("%v", meta.TTSDelay))
 			}
 			if meta.TTSModel != "" {
-				cmd.Flags().Set("tts-model", meta.TTSModel)
+				setFlag("tts-model", meta.TTSModel)
 			}
 			if meta.WakeWord != "" {
-				cmd.Flags().Set("wake-word", meta.WakeWord)
+				setFlag("wake-word", meta.WakeWord)
 			}
 			if meta.StopWord != "" {
-				cmd.Flags().Set("stop-word", meta.StopWord)
+				setFlag("stop-word", meta.StopWord)
 			}
 			if meta.System != "" {
-				cmd.Flags().Set("system", meta.System)
+				setFlag("system", meta.System)
+			}
+			if err := errors.Join(flagErrs...); err != nil {
+				return err
 			}
 		}
 	}
@@ -309,12 +333,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	promptFlag, _ := cmd.Flags().GetString("prompt")
 	interactive, _ := cmd.Flags().GetBool("interactive")
 
-	if cmd.Flags().Changed("tts-delay") {
-		cfg.TTS.SafetyDelayMS = ttsDelay
-	}
-	if ttsSpeed > 0 {
-		cfg.TTS.Speed = ttsSpeed
-	}
+	applyTTSTimingOverrides(cfg, cmd.Flags(), ttsSpeed, ttsDelay)
 	if ttsModel != "" {
 		cfg.TTS.ModelName = ttsModel
 	}

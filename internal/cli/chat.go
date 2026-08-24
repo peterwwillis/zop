@@ -48,6 +48,17 @@ func newChatListCmd(_ *globalFlags) *cobra.Command {
 	}
 }
 
+// truncateForDisplay caps content to max runes, appending an ellipsis when
+// truncated. It operates on runes so multi-byte characters are never split
+// mid-sequence.
+func truncateForDisplay(s string, max int) string {
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "..."
+}
+
 func newChatShowCmd(_ *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "show <session>",
@@ -71,7 +82,7 @@ func newChatShowCmd(_ *globalFlags) *cobra.Command {
 			for _, m := range msgs {
 				content := m.Content
 				if len(content) > 80 {
-					content = content[:77] + "..."
+					content = truncateForDisplay(content, 77)
 				}
 				fmt.Fprintf(w, "%s\t%s\n", m.Role, content)
 			}
