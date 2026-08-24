@@ -211,9 +211,38 @@ func (c *Controller) SetProviderByName(name string) error {
 	if err != nil {
 		return err
 	}
+	agent, err := c.cfg.GetAgent(c.agentName)
+	if err != nil {
+		return err
+	}
+
+	// Resolve model against the NEW provider's model list so the switcher
+	// does not leave a stale model config from the previous provider (M13).
+	var availableModels []string
+	if models, err := prov.ListModels(context.Background()); err == nil {
+		for _, m := range models {
+			availableModels = append(availableModels, m.ID)
+		}
+	}
+	modelCfg, err := c.cfg.ResolveModel(agent.Model, availableModels)
+	if err != nil {
+		return err
+	}
 
 	c.prov = prov
 	c.providerConfig = provCfg
+	c.modelConfig = modelCfg
+	c.systemPrompt = ""
+	tmplStr, err := c.resolveSystemPromptLocked()
+	if err != nil {
+		return err
+	}
+	if tmplStr != "" {
+		c.systemPrompt, err = c.executeTemplateLocked(tmplStr, "")
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -395,19 +424,29 @@ func (c *Controller) ReloadConfig() error {
 	if err != nil {
 		return err
 	}
+
+	// Build the new speaker BEFORE closing the old one so a failure leaves
+	// the working speaker installed (M13).
+	speaker, spErr := tts.NewSpeaker(cfg.TTS)
+	if spErr != nil && c.ttsEnabled {
+		return fmt.Errorf("re-initializing TTS speaker: %w", spErr)
+	}
+	if spErr != nil {
+		// TTS is optional; log and continue without voice output.
+		fmt.Fprintf(os.Stderr, "[zop] TTS initialization failed: %v\n", spErr)
+	}
+
 	c.cfg = cfg
 	if _, ok := c.cfg.Agents[c.agentName]; !ok {
 		c.agentName = defaultAgentName(c.cfg)
 	}
 
-	if c.speaker != nil {
-		_ = c.speaker.Close()
-	}
-	speaker, err := tts.NewSpeaker(c.cfg.TTS)
-	if err != nil {
-		return fmt.Errorf("re-initializing TTS speaker: %w", err)
-	}
+	// Swap in the new speaker only after everything above succeeded.
+	oldSpeaker := c.speaker
 	c.speaker = speaker
+	if oldSpeaker != nil {
+		_ = oldSpeaker.Close()
+	}
 
 	return c.reloadProviderLocked()
 }

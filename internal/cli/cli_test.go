@@ -548,7 +548,6 @@ prompt = "On {{ date }}, summarize: {{ .Input }}"
 	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 	cfg, err := config.Load(path)
 	require.NoError(t, err)
-	cfg.Templates = cfg.Templates
 	if len(cfg.Templates) == 0 {
 		// Load may merge defaults; inject directly if needed.
 		cfg.Templates = map[string]config.TemplateConfig{
