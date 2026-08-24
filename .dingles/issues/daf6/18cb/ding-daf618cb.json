@@ -4,7 +4,7 @@
   "description": "Provider wire translation is hand-rolled per engine and untested - this is where H1/H2/H3 live. Add per-provider tests: Messages[] -\u003e request JSON (golden file), response JSON -\u003e CompletionResponse, including tool-call cases and streaming. See CODE_REVIEW.md Architectural theme 3.",
   "type": "task",
   "priority": 1,
-  "status": "open",
+  "status": "closed",
   "parent": "ding-7284b2bd",
   "depends_on": [
     "ding-cfed0d42",
@@ -16,7 +16,9 @@
     "testing"
   ],
   "created_at": "2026-08-23T06:58:25.123276524Z",
-  "updated_at": "2026-08-23T06:58:25.123276524Z",
-  "version": 1,
-  "hash": "13993150c8602ab48a5c32d8ab7a1852b5552e31abf88d564d2395ec6023e94e"
+  "updated_at": "2026-08-24T00:59:29.378852715Z",
+  "closed_at": "2026-08-24T00:59:29.378852715Z",
+  "closed_reason": "Delivered in 64ac3fb: internal/provider/wire_test.go captures outgoing request JSON and parses mock responses for all three engines - Anthropic tool_result/user-role + consecutive merge + response blocks; Gemini functionResponse placement + malformed-arg errors; OpenAI sync stream-flag omission + streamed tool-call reassembly.",
+  "version": 2,
+  "hash": "63a7abae1a391e3438e8258588809fba770ae6eb673cdb8b98124bc79e1bdef6"
 }
