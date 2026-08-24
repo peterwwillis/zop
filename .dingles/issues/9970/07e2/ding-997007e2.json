@@ -4,7 +4,7 @@
   "description": "Found by restored Playwright suite (commit 3d17806): tts-debug 'multiple text lengths produce valid OGG' fails; server logs 'TTS ffmpeg encode error: context canceled, stderr:' then 500. r.Context() is canceled while StreamAudio/ffmpeg still running -\u003e client disconnected or timeout interaction. Short texts pass, longer fail. Check webui/tts.go handleTTSStream, http.Server timeouts (H8 added httpSrv), and spec fetch abort behavior.",
   "type": "task",
   "priority": 1,
-  "status": "open",
+  "status": "closed",
   "parent": "ding-7284b2bd",
   "tags": [
     "tts",
@@ -25,7 +25,9 @@
     }
   ],
   "created_at": "2026-08-24T09:19:49.555860408Z",
-  "updated_at": "2026-08-24T20:26:40.654241085Z",
-  "version": 5,
-  "hash": "f74551db506d0a85936e98cd928bc9b644a1058d21bf5a2b23bbff9754cd1068"
+  "updated_at": "2026-08-24T20:32:07.257681033Z",
+  "closed_at": "2026-08-24T20:32:07.257681033Z",
+  "closed_reason": "Fixed in 5eecb24: /api/tts/stream synthesized the whole utterance before responding, so longer texts left clients silent until timeouts/aborts canceled r.Context() mid-ffmpeg-encode (500 'context canceled'). Handler now flushes 200 + audio/ogg + X-TTS-Sample-Rate headers immediately and streams PCM through ffmpeg to the client chunk-by-chunk. Covered by TestHandleTTSStream_HeadersBeforeAudio and green e2e tts-debug specs (53/53, E2E_RC=0); earlier 400s were Playwright page.request.fetch mangling POST bodies over remote WS - specs now fetch in-page.",
+  "version": 6,
+  "hash": "8da93cf2b4d94b78c5169b46ae64af7d1365197a5b5a6fb507385ca91fa08928"
 }
