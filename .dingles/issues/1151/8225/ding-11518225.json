@@ -2,16 +2,27 @@
   "id": "ding-11518225",
   "title": "H5: CircularBuffer corrupts after first wrap",
   "description": "logger.go:24-35: once full, c.size clamped to len(buf) so size%len(buf) is always 0 -\u003e every byte overwrites buf[0]; /api/logs returns garbage after 2MB. Fix: track write position and total separately. See CODE_REVIEW.md H5.",
-  "type": "bug",
+  "type": "task",
   "priority": 1,
-  "status": "open",
+  "status": "closed",
+  "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
     "webui",
     "logging"
   ],
+  "comments": [
+    {
+      "id": "cmt-a7997587",
+      "author": "ai",
+      "body": "Implemented: rewrote CircularBuffer with independent pos/total tracking (old code clamped size at capacity so every byte after the first 2MB overwrote buf[0]); String() returns oldest-first window; fixed exact-fill off-by-one. Also LogManager.Close now restores os.Stderr/log.SetOutput before closing the pipe so stray logs after shutdown don't vanish. Tests: logger_test.go with wrap/ordering/large-write/zero-capacity/concurrency cases.",
+      "created_at": "2026-08-24T00:56:05.274108227Z"
+    }
+  ],
   "created_at": "2026-08-23T06:58:25.728341188Z",
-  "updated_at": "2026-08-23T06:58:25.728341188Z",
-  "version": 1,
-  "hash": "580e081fe55c0e9e5df95ac607adbeb6621009098e1e994eccccc47269ee9207"
+  "updated_at": "2026-08-24T00:59:13.278556169Z",
+  "closed_at": "2026-08-24T00:59:13.278556169Z",
+  "closed_reason": "Fixed in d25a660: independent pos/total tracking in CircularBuffer (old code overwrote buf[0] forever after first wrap); Close restores stderr/log output. Tests in logger_test.go.",
+  "version": 5,
+  "hash": "82da75cf584c3d8f003d42c5a0f3d18908e42fca613c178f5d6de0cc48b9a4b5"
 }

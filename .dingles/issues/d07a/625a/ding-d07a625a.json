@@ -2,16 +2,25 @@
   "id": "ding-d07a625a",
   "title": "H9: config.LoadRaw fails on shipped default.toml; zop config mutations silently no-op",
   "description": "RawConfig map[string]map[string]map[string]interface{} cannot decode scalar under [tts] (speed = 1.5 in default.toml). LoadRaw errors -\u003e zop config get/set/unset/remove/list and webui persistAgentField/persistAutoloadedModels silently fail. Fix: decode into map[string]map[string]interface{} with interface{} leaf values or pre-normalize; add regression test calling LoadRaw on default.toml. See CODE_REVIEW.md H9.",
-  "type": "bug",
+  "type": "task",
   "priority": 1,
-  "status": "open",
+  "status": "in_progress",
+  "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
     "config",
     "cli"
   ],
+  "comments": [
+    {
+      "id": "cmt-72104211",
+      "author": "ai",
+      "body": "Implemented: RawConfig is now map[string]interface{} mirroring raw TOML so scalars ([tts] speed=1.5) and arrays decode losslessly; added EnsureSection/SectionTable helpers whose returned maps alias the underlying config so mutations persist through WriteRaw. Updated callers: cli/config.go (configSection + set), webui persistAgentField/persistAutoloadedModels, mobileui validator unaffected. Regression tests: TestLoadRawOnDefaultConfig, TestRawConfigLosslessRoundTrip (verifies [tts]/[models]/[templates] survive + agent mutation applied), TestSectionTable, plus CLI-level TestConfigSetGetOnDefaultShapeConfig.",
+      "created_at": "2026-08-24T00:56:06.228529798Z"
+    }
+  ],
   "created_at": "2026-08-23T06:58:26.337009903Z",
-  "updated_at": "2026-08-23T06:58:26.337009903Z",
-  "version": 1,
-  "hash": "bc20d11f7ca4fd784148557fb55c79a09668af91ca0851248ab4498b9830becb"
+  "updated_at": "2026-08-24T00:56:06.22853079Z",
+  "version": 4,
+  "hash": "7b4c32a5b94c18e603cb28685446d0c096186a7606333faced3d9f046937c48b"
 }
