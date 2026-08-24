@@ -110,6 +110,23 @@ func (st promptState) readTemplateFile(path string) (string, error) {
 	return string(data), nil
 }
 
+// TemplateFuncs returns the shared template FuncMap available to all prompt
+// templates (CLI @templates and app/system prompts alike).
+func TemplateFuncs() template.FuncMap {
+	return template.FuncMap{
+		"now":   time.Now,
+		"date":  func() string { return time.Now().Format("2006-01-02") },
+		"time":  func() string { return time.Now().Format("15:04:05") },
+		"upper": strings.ToUpper,
+		"lower": strings.ToLower,
+		"trim":  strings.TrimSpace,
+		"indent": func(n int, s string) string {
+			indent := strings.Repeat(" ", n)
+			return strings.ReplaceAll(s, "\n", "\n"+indent)
+		},
+	}
+}
+
 func (st promptState) executeTemplate(tmplStr string, input string) (string, error) {
 	if tmplStr == "" {
 		return input, nil
@@ -134,18 +151,7 @@ func (st promptState) executeTemplate(tmplStr string, input string) (string, err
 		}
 	}
 
-	tmpl, err := template.New("prompt").Funcs(template.FuncMap{
-		"now":   time.Now,
-		"date":  func() string { return time.Now().Format("2006-01-02") },
-		"time":  func() string { return time.Now().Format("15:04:05") },
-		"upper": strings.ToUpper,
-		"lower": strings.ToLower,
-		"trim":  strings.TrimSpace,
-		"indent": func(n int, s string) string {
-			indent := strings.Repeat(" ", n)
-			return strings.ReplaceAll(s, "\n", "\n"+indent)
-		},
-	}).Parse(tmplStr)
+	tmpl, err := template.New("prompt").Funcs(TemplateFuncs()).Parse(tmplStr)
 	if err != nil {
 		return "", fmt.Errorf("parsing template: %w", err)
 	}

@@ -514,3 +514,73 @@ model = "gpt-4o"
 	assert.Contains(t, string(data), "disable_tools")
 	assert.Contains(t, string(data), "speed = 1.5")
 }
+
+// M10: system-role messages must be stripped from resumed history so the
+// system prompt does not grow on every resume.
+func TestWithoutSystemMessages(t *testing.T) {
+	history := []provider.Message{
+		{Role: "system", Content: "old system"},
+		{Role: "user", Content: "hi"},
+		{Role: "assistant", Content: "hello"},
+		{Role: "system", Content: "zop instructions"},
+		{Role: "user", Content: "again"},
+	}
+	got := cli.WithoutSystemMessages(history)
+	require.Len(t, got, 3)
+	assert.Equal(t, []provider.Message{
+		{Role: "user", Content: "hi"},
+		{Role: "assistant", Content: "hello"},
+		{Role: "user", Content: "again"},
+	}, got)
+
+	assert.Empty(t, cli.WithoutSystemMessages(nil))
+}
+
+// M11: @templates render with the shared FuncMap ({{date}} etc.) instead of
+// silently producing an empty prompt.
+func TestResolvePromptTemplateFuncMap(t *testing.T) {
+	content := `
+[templates.dated]
+prompt = "On {{ date }}, summarize: {{ .Input }}"
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+	cfg, err := config.Load(path)
+	require.NoError(t, err)
+	cfg.Templates = cfg.Templates
+	if len(cfg.Templates) == 0 {
+		// Load may merge defaults; inject directly if needed.
+		cfg.Templates = map[string]config.TemplateConfig{
+			"dated": {Prompt: "On {{ date }}, summarize: {{ .Input }}"},
+		}
+	}
+	agent := config.AgentConfig{}
+	modelCfg := config.ModelConfig{ModelID: "m"}
+
+	prompt, _ := cli.ResolvePromptTemplate("@dated hello world", cfg, agent, modelCfg)
+	assert.Contains(t, prompt, "hello world")
+	assert.Contains(t, prompt, "summarize:")
+	assert.Regexp(t, `On \d{4}-\d{2}-\d{2},`, prompt, "{{date}} func should render")
+
+	// A broken template must not panic or wipe the original prompt.
+	cfgBroken := &config.Config{
+		Templates: map[string]config.TemplateConfig{
+			"bad": {Prompt: "ok {{ .Nope | bogusfunc }}"},
+			"sys": {SystemPrompt: "{{ broken"},
+		},
+	}
+	prompt2, sys := cli.ResolvePromptTemplate("@bad do things", cfgBroken, agent, modelCfg)
+	assert.Equal(t, "@bad do things", prompt2, "original prompt should survive a failed template render")
+	assert.Empty(t, sys)
+
+	// System template with valid funcs renders.
+	cfgSys := &config.Config{
+		Templates: map[string]config.TemplateConfig{
+			"sys": {SystemPrompt: "You are helpful. Today is {{ date }}."},
+		},
+	}
+	prompt3, sys3 := cli.ResolvePromptTemplate("@sys go", cfgSys, agent, modelCfg)
+	assert.Equal(t, "@sys go", prompt3)
+	assert.Regexp(t, `Today is \d{4}-\d{2}-\d{2}\.`, sys3)
+}

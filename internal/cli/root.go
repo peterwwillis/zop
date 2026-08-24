@@ -119,13 +119,11 @@ func normalizeText(s string) string {
 }
 
 func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
-	// Load config
-	cfg, err := config.Load(gf.configFile)
-	if err != nil {
-		return err
-	}
-
 	resumeSession, _ := cmd.Flags().GetString("resume")
+
+	// Read resumed session metadata FIRST so its settings apply before the
+	// config is loaded (meta.ConfigFile selects the config) and before any
+	// flags are read into locals below (M9).
 	if resumeSession != "" {
 		sessionMgr, err := chat.NewManager("")
 		if err != nil {
@@ -193,6 +191,12 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 				cmd.Flags().Set("system", meta.System)
 			}
 		}
+	}
+
+	// Load config
+	cfg, err := config.Load(gf.configFile)
+	if err != nil {
+		return err
 	}
 
 	// Resolve agent + provider + model
@@ -400,7 +404,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	case !interactive:
 		data, rerr := io.ReadAll(cmd.InOrStdin())
 		if rerr != nil {
-			return fmt.Errorf("reading stdin: %w", err)
+			return fmt.Errorf("reading stdin: %w", rerr)
 		}
 		initialPrompt = strings.TrimRight(string(data), "\n")
 	}
@@ -466,50 +470,8 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	}
 
 	if resumeSession != "" {
-		exists, err := sessionMgr.Exists(resumeSession)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			return fmt.Errorf("session %q does not exist", resumeSession)
-		}
+		// Existence was verified and metadata applied before config load.
 		chatName = resumeSession
-		meta, err := sessionMgr.GetMetadata(resumeSession)
-		if err != nil {
-			return err
-		}
-		if meta != nil {
-			if meta.NoStream {
-				cmd.Flags().Set("no-stream", "true")
-			}
-			if meta.Voice {
-				cmd.Flags().Set("voice", "true")
-			}
-			if meta.VoiceManual {
-				cmd.Flags().Set("voice-manual", "true")
-			}
-			if meta.TTS {
-				cmd.Flags().Set("tts", "true")
-			}
-			if meta.TTSSpeed > 0 {
-				cmd.Flags().Set("tts-speed", fmt.Sprintf("%v", meta.TTSSpeed))
-			}
-			if meta.TTSDelay > 0 {
-				cmd.Flags().Set("tts-delay", fmt.Sprintf("%v", meta.TTSDelay))
-			}
-			if meta.TTSModel != "" {
-				cmd.Flags().Set("tts-model", meta.TTSModel)
-			}
-			if meta.WakeWord != "" {
-				cmd.Flags().Set("wake-word", meta.WakeWord)
-			}
-			if meta.StopWord != "" {
-				cmd.Flags().Set("stop-word", meta.StopWord)
-			}
-			if meta.System != "" {
-				cmd.Flags().Set("system", meta.System)
-			}
-		}
 	}
 
 	if interactive && chatName == "" && resumeSession == "" {
@@ -529,7 +491,10 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		if herr != nil {
 			return herr
 		}
-		messages = append(messages, history...)
+		// Strip system-role messages from loaded history: fresh system
+		// prompt/ZOP.md/tool instructions are added below, and re-appending
+		// the saved ones made the prompt grow on every resume (M10).
+		messages = append(messages, WithoutSystemMessages(history)...)
 		for _, msg := range history {
 			if msg.Role == "user" && msg.Content != "" {
 				historyPrompts = append(historyPrompts, msg.Content)
@@ -706,7 +671,42 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		return nil
 	}
 
+	// persistMetadata saves session metadata so a session can be resumed
+	// even if the process never reaches a normal exit (e.g. the voice loop,
+	// which runs until killed).
+	persistMetadata := func() {
+		if chatName != "" && sessionMgr != nil {
+			meta := chat.SessionMetadata{
+				SessionID:   chatName,
+				Agent:       gf.agent,
+				ConfigFile:  gf.configFile,
+				Verbose:     gf.verbose,
+				Debug:       gf.debug,
+				NoTools:     gf.noTools,
+				NoStream:    noStream,
+				Voice:       voice,
+				VoiceManual: voiceManual,
+				TTS:         voiceOut,
+				TTSSpeed:    cfg.TTS.Speed,
+				TTSDelay:    cfg.TTS.SafetyDelayMS,
+				TTSModel:    cfg.TTS.ModelName,
+				WakeWord:    wakeWord,
+				StopWord:    stopWord,
+				System:      systemOverride,
+				Interactive: true,
+			}
+			if err := sessionMgr.SaveMetadata(chatName, meta); err != nil {
+				fmt.Fprintf(errOut, "[zop] warning: could not save session metadata: %v\n", err)
+			}
+			fmt.Fprintf(out, "To resume this session: zop --resume %s\n", chatName)
+		}
+	}
+
 	if voice {
+		// The voice loop has no normal exit path; persist metadata up front
+		// so resumed voice sessions keep wake/stop-word/TTS settings (M12).
+		persistMetadata()
+
 		isAwake := wakeWord == "" // If no wake word, always awake
 		for {
 			if !isAwake && gf.verbose {
@@ -793,31 +793,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		}
 	}
 
-	if chatName != "" && sessionMgr != nil {
-		meta := chat.SessionMetadata{
-			SessionID:   chatName,
-			Agent:       gf.agent,
-			ConfigFile:  gf.configFile,
-			Verbose:     gf.verbose,
-			Debug:       gf.debug,
-			NoTools:     gf.noTools,
-			NoStream:    noStream,
-			Voice:       voice,
-			VoiceManual: voiceManual,
-			TTS:         voiceOut,
-			TTSSpeed:    cfg.TTS.Speed,
-			TTSDelay:    cfg.TTS.SafetyDelayMS,
-			TTSModel:    cfg.TTS.ModelName,
-			WakeWord:    wakeWord,
-			StopWord:    stopWord,
-			System:      systemOverride,
-			Interactive: true,
-		}
-		if err := sessionMgr.SaveMetadata(chatName, meta); err != nil {
-			fmt.Fprintf(errOut, "[zop] warning: could not save session metadata: %v\n", err)
-		}
-		fmt.Fprintf(out, "To resume this session: zop --resume %s\n", chatName)
-	}
+	persistMetadata()
 
 	return nil
 }
@@ -870,8 +846,7 @@ func nextUniqueSessionName(mgr *chat.Manager, prefix string) (string, error) {
 	return "", fmt.Errorf("could not allocate unique session name for prefix %q", prefix)
 }
 
-func ResolvePromptTemplate(prompt string, cfg *config.Config, agent config.AgentConfig, modelCfg config.ModelConfig) (string, string) {
-	prompt = strings.TrimSpace(prompt)
+func ResolvePromptTemplate(prompt string, cfg *config.Config, agent config.AgentConfig, modelCfg config.ModelConfig) (string, string) {	prompt = strings.TrimSpace(prompt)
 	var systemPrompt string
 
 	// Check for @template syntax
@@ -914,23 +889,15 @@ func ResolvePromptTemplate(prompt string, cfg *config.Config, agent config.Agent
 		}
 
 		if t.Prompt != "" {
-			tmpl, err := template.New("prompt").Parse(t.Prompt)
-			if err == nil {
-				var buf bytes.Buffer
-				if err := tmpl.Execute(&buf, data); err == nil {
-					prompt = buf.String()
-				}
+			if out, ok := renderTemplate("prompt", t.Prompt, data); ok {
+				prompt = out
 			}
 		}
 
 		// Also apply system prompt from template
 		if t.SystemPrompt != "" {
-			tmpl, err := template.New("system").Parse(t.SystemPrompt)
-			if err == nil {
-				var buf bytes.Buffer
-				if err := tmpl.Execute(&buf, data); err == nil {
-					systemPrompt = buf.String()
-				}
+			if out, ok := renderTemplate("system", t.SystemPrompt, data); ok {
+				systemPrompt = out
 			}
 		}
 
@@ -963,4 +930,33 @@ func isContextOverflowError(err error) bool {
 		}
 	}
 	return false
+}
+
+// renderTemplate parses and executes a prompt template using the shared
+// app.FuncMap, reporting parse/execute errors as warnings instead of
+// silently dropping the template (M11).
+func renderTemplate(name, tmplStr string, data app.TemplateData) (string, bool) {
+	tmpl, err := template.New(name).Funcs(app.TemplateFuncs()).Parse(tmplStr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[zop] warning: parsing %s template: %v\n", name, err)
+		return "", false
+	}
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, data); err != nil {
+		fmt.Fprintf(os.Stderr, "[zop] warning: executing %s template: %v\n", name, err)
+		return "", false
+	}
+	return buf.String(), true
+}
+
+// WithoutSystemMessages returns history minus system-role messages.
+func WithoutSystemMessages(history []provider.Message) []provider.Message {
+	out := make([]provider.Message, 0, len(history))
+	for _, msg := range history {
+		if msg.Role == "system" {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
 }

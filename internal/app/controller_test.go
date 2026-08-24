@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -519,4 +522,69 @@ func TestControllerWithSessionDir(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(configDir, "sessions"))
 	require.NoError(t, err)
 	require.NotEmpty(t, entries, "default session dir should be next to config")
+}
+
+// M13: SetProviderByName must resolve the model against the NEW provider's
+// model list instead of leaving the previous provider's model config.
+func TestSetProviderByNameResolvesModel(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	// Two mock OpenAI-compatible servers exposing different model lists.
+	newProvSrv := func(models ...string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/models" {
+				http.NotFound(w, r)
+				return
+			}
+			type mdl struct {
+				ID string `json:"id"`
+			}
+			type list struct {
+				Object string `json:"object"`
+				Data   []mdl  `json:"data"`
+			}
+			data := make([]mdl, len(models))
+			for i, m := range models {
+				data[i] = mdl{ID: m}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(list{Object: "list", Data: data})
+		}))
+	}
+	srvA := newProvSrv("model-a")
+	defer srvA.Close()
+	srvB := newProvSrv("model-b")
+	defer srvB.Close()
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	content := fmt.Sprintf(`
+[agents.default]
+provider = "provA"
+model = "m"
+
+[providers.provA]
+engine = "openai"
+base_url = "%s"
+
+[providers.provB]
+engine = "openai"
+base_url = "%s"
+
+[models.m]
+model_id = "model-[ab]"
+match_mode = "regex"
+`, srvA.URL, srvB.URL)
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0600))
+
+	ctrl, err := NewController(configPath, "mobile", "")
+	require.NoError(t, err)
+	defer func() { _ = ctrl.Close() }()
+
+	assert.Equal(t, "model-a", ctrl.CurrentModelName())
+
+	require.NoError(t, ctrl.SetProviderByName("provB"))
+	assert.Equal(t, "model-b", ctrl.CurrentModelName(),
+		"switching provider must re-resolve the model against the new provider")
 }
