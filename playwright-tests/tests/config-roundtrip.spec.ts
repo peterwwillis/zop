@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { waitForAppReady } from '../fixtures';
 
 test.beforeEach(async ({ page }) => {
   // Auth comes from the shared storageState (see auth.setup.ts); logging in
@@ -6,6 +7,7 @@ test.beforeEach(async ({ page }) => {
   // for every test and OOM the container.
   await page.goto('/');
   await expect(page.locator('#chat-title')).toBeVisible();
+  await waitForAppReady(page);
 });
 
 test('settings modal opens and shows all tabs', async ({ page }) => {
@@ -57,7 +59,8 @@ test('all settings tabs have visible content when clicked', async ({ page }) => 
 
   for (const { tab, panel } of tabPanels) {
     await page.click(`.settings-tab[data-tab="${tab}"]`);
-    await page.waitForTimeout(200);
-    await expect(page.locator(panel)).toBeVisible();
+    // Panel content renders after the async /api/config/full load; toBeVisible
+    // retries until the populated panel has a bounding box.
+    await expect(page.locator(panel)).toBeVisible({ timeout: 10000 });
   }
 });
