@@ -3,15 +3,24 @@
   "title": "M18-M20: Frontend mediums (SSE handling, config save data loss, TTS race, res.ok checks)",
   "description": "From CODE_REVIEW.md: (M18) SSE client processes data: lines independently (newlines lost) and ignores event: names (server errors rendered as chat text while status says Ready). (M19) Settings Save Config deletes tool_policy/stream from config.toml (editor omits fields; collect step rebuilds from rendered only); tool-policy inputs never read back. (M20) speak() race overlaps unstoppable audio; error paths wipe streamed text; many fetches ignore res.ok; POST /api/folders persists nothing; TTS stream failure returns empty 200.",
   "type": "task",
-  "priority": 2,
-  "status": "open",
+  "priority": 1,
+  "status": "in_progress",
+  "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
     "webui",
     "frontend"
   ],
+  "comments": [
+    {
+      "id": "cmt-1d48ad49",
+      "author": "peterw",
+      "body": "=== SESSION HANDOFF (M18-M20 code complete, e2e verification pending) ===\nDONE \u0026 COMMITTED: commits 70c9846 + 0bd21e1 —\n- M18: app.js SSE client rewritten to spec-compliant event accumulation (blank-line delimited, data: lines joined with newlines); event: names honored ('error' renders as error notice + status, not chat text).\n- M19: collectConfigFromEditors preserves unrendered fields per entry (agent stream, tool_policy survive saves); tool-policy allow-list inputs read back.\n- M20: speak() token-check after every await (no overlapping unstoppable audio); sendMessage error/stop paths append instead of wiping; POST /api/folders persists via FolderStore.CreateFolder (structured store file + legacy flat-map migration); move/create fetches check res.ok.\nAll Go tests green locally incl. -race; new tests TestCreateFolderPersists / TestFolderStoreLegacyFormatLoad / TestCreateFolderEndpointPersists.\n\nREMAINING for this ticket:\n1. Run full Docker gate on HEAD (pattern on ding-50ab522f; NOTE gate must run go vet too — a prior gate caught cli_test self-assignment, fixed in 70c9846).\n2. Run Playwright e2e: docker --context colima-ai-agent-1 compose -f playwright-tests/docker-compose.playwright.yml up -d --build, then playwright-tests/run.sh http://localhost:18580. CAUTION: the e2e container startup may hang/fail downloading the TTS model (sherpa tar.bz2 from github) if colima DNS/TLS blocks it — seen 'x509: certificate signed by unknown authority' and slow downloads; test-config.toml may need tts disabled or model pre-baked into the image. Do NOT let it run unbounded — set timeouts.\n3. Frontend behavior spot-checks (SSE multi-line chunks, error event rendering, config save round-trip incl. stream/tool_policy fields).\n\nAlso note: commit b391175 (M9-M14) accidentally omitted the M13 SetProviderByName change from internal/app/controller.go; it landed separately in 70c9846.",
+      "created_at": "2026-08-24T07:40:59.122235689Z"
+    }
+  ],
   "created_at": "2026-08-23T06:59:29.564587524Z",
-  "updated_at": "2026-08-23T06:59:29.564587524Z",
-  "version": 1,
-  "hash": "410150c33cefa4f27d58bdcbfd3513e94fcc0c1b75e2ad9d520bbdd77447e041"
+  "updated_at": "2026-08-24T07:40:59.122242131Z",
+  "version": 5,
+  "hash": "034e0fb25fd4a6342aa34db96dde8fd92c4bf3ea070e6b0f8e11d90741a02d34"
 }
