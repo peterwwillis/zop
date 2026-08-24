@@ -4,14 +4,15 @@
   "description": "From CODE_REVIEW.md: (M9) resume logic applied twice/out of order root.go:126 vs 161-162 and duplicated block 461-510 - restructure read metadata -\u003e load config -\u003e apply flags once. (M10) system prompt re-appended every resume until context overflow - strip system-role from loaded history. (M11) -p @template drops templated system prompts (root.go:910-925 lacks FuncMap, swallows errors) - share template helper. (M12) voice interactive mode never persists session metadata (no normal exit path). (M13) ReloadConfig closes old speaker before new one succeeds + ignores WithTTS(false); SetProviderByName leaves model/agent inconsistent. (M14) root.go:396 wraps stale err instead of rerr.",
   "type": "task",
   "priority": 2,
-  "status": "open",
+  "status": "closed",
   "parent": "ding-7284b2bd",
   "tags": [
     "cli",
     "app"
   ],
   "created_at": "2026-08-23T06:59:12.587459284Z",
-  "updated_at": "2026-08-23T06:59:12.587459284Z",
-  "version": 1,
-  "hash": "8fb86b55e43e80bdd2f04bc8944cc0bd0c0cbfd7af1eabe3e1404a73b77c2605"
+  "updated_at": "2026-08-24T02:40:04.541098627Z",
+  "closed_at": "2026-08-24T02:40:04.541098627Z",
+  "version": 2,
+  "hash": "d418e1b290b731729a793c7a3c56f5d81fe31dc11f99d5bc47e805b5adf13a85"
 }
