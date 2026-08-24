@@ -1,0 +1,17 @@
+{
+  "id": "ding-a6c8cf72",
+  "title": "ARCH-1: persistence hygiene - Manager locking + atomic writes everywhere",
+  "description": "CODE_REVIEW theme 4 completion. fsutil.WriteFileAtomic exists (temp+rename+fsync) and is used by config/webui stores, but gaps remain: (a) chat.Manager.Save/SaveMetadata/Delete are not serialized - Manager.mu only guards auto-state read-modify-write; concurrent web requests race session files. Add Manager-level locking around all file ops. (b) Audit every remaining direct os.WriteFile/WriteFile in internal/ for non-atomic writes (chat sessions, metadata sidecars, folder store, user store) and route through WriteFileAtomic with 0600. Tests: concurrent Save/Delete/Get under -race; interrupted-write leaves prior file intact.",
+  "type": "task",
+  "priority": 3,
+  "status": "open",
+  "parent": "ding-f3c85b43",
+  "tags": [
+    "architecture",
+    "persistence"
+  ],
+  "created_at": "2026-08-24T22:33:35.272097933Z",
+  "updated_at": "2026-08-24T22:33:35.272097933Z",
+  "version": 1,
+  "hash": "92f49a4946773d4edb88d50d73307fd7c08a30fb350d8c6e4f8ddb5c0ccdf8b6"
+}
