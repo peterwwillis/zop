@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"parts":[{"text":"Hel"}]}}]}
+
+data: {"candidates":[{"content":{"parts":[{"text":"lo!"},{"functionCall":{"name":"get_time","args":{"tz":"UTC"}}}]}}]}
+
