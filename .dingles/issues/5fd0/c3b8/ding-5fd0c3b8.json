@@ -1,0 +1,20 @@
+{
+  "id": "ding-5fd0c3b8",
+  "title": "ARCH-4: real multi-user scoping - session roots + config-write lock",
+  "description": "CODE_REVIEW theme 2 remainder: per-cookie controllers still sit over shared single-user global state (shared config file writes, global folder store), the root cause of H4/M19-class persistence bugs and races. Give Controller a scoped session root (WithSessionDir exists - make it authoritative for ALL per-user state incl auto-state) plus a config-write lock so concurrent web users saving settings cannot clobber each other (serialize via process-level mutex + WriteFileAtomic; document single-host scope). FolderStore: verify per-user keying end-to-end. Depends on ARCH-1 (locking/atomic-write primitives). Tests: two simulated users writing config/sessions concurrently under -race see no lost updates.",
+  "type": "task",
+  "priority": 4,
+  "status": "open",
+  "parent": "ding-f3c85b43",
+  "depends_on": [
+    "ding-a6c8cf72"
+  ],
+  "tags": [
+    "architecture",
+    "webui"
+  ],
+  "created_at": "2026-08-24T22:34:07.705819435Z",
+  "updated_at": "2026-08-24T22:34:07.705819435Z",
+  "version": 1,
+  "hash": "de3d62e50aeb79bb592372c27e949435c7c1d972b380845c997f6633da4f1be6"
+}
