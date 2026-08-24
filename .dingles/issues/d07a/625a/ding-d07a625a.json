@@ -4,7 +4,7 @@
   "description": "RawConfig map[string]map[string]map[string]interface{} cannot decode scalar under [tts] (speed = 1.5 in default.toml). LoadRaw errors -\u003e zop config get/set/unset/remove/list and webui persistAgentField/persistAutoloadedModels silently fail. Fix: decode into map[string]map[string]interface{} with interface{} leaf values or pre-normalize; add regression test calling LoadRaw on default.toml. See CODE_REVIEW.md H9.",
   "type": "task",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
@@ -20,7 +20,9 @@
     }
   ],
   "created_at": "2026-08-23T06:58:26.337009903Z",
-  "updated_at": "2026-08-24T00:56:06.22853079Z",
-  "version": 4,
-  "hash": "7b4c32a5b94c18e603cb28685446d0c096186a7606333faced3d9f046937c48b"
+  "updated_at": "2026-08-24T00:59:13.823956661Z",
+  "closed_at": "2026-08-24T00:59:13.823956661Z",
+  "closed_reason": "Fixed in 1cdef36: RawConfig decodes losslessly as map[string]interface{} with aliasing EnsureSection/SectionTable helpers; all callers migrated. Regression tests prove default.toml loads and round-trips without losing [tts]/[models]/[templates]; CLI set/get verified against default-shaped config.",
+  "version": 5,
+  "hash": "0fb5816d597ac09ffbb5db5a9a6ce1901b199c16b9755675b033987fdbf9dcca"
 }
