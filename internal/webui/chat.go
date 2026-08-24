@@ -85,9 +85,24 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	// or delete another user's transcripts. Usernames are validated to be
 	// path-safe (see CreateUser).
 	sessionDir := filepath.Join(filepath.Dir(s.configPath), "sessions", username)
-	ctrl, err := zopapp.NewController(s.configPath, username, "", zopapp.WithTTS(true), zopapp.WithSessionDir(sessionDir))
-	if err != nil {
-		err = fmt.Errorf("creating controller: %w", err)
+	var ctrl *zopapp.Controller
+	var buildErr error
+	for attempt := 1; attempt <= 2; attempt++ {
+		ctrl, buildErr = zopapp.NewController(s.configPath, username, "", zopapp.WithTTS(true), zopapp.WithSessionDir(sessionDir))
+		if buildErr == nil {
+			break
+		}
+		log.Printf("[webui] controller build failed for %q (attempt %d): %v", username, attempt, buildErr)
+		if attempt == 1 {
+			select {
+			case <-time.After(300 * time.Millisecond):
+			case <-r.Context().Done():
+				return nil, fmt.Errorf("client disconnected while building controller")
+			}
+		}
+	}
+	if buildErr != nil {
+		err = fmt.Errorf("creating controller: %w", buildErr)
 	} else if last := s.lastSessionStore.Get(username); last != "" {
 		// Restore the last active session for this user, if any.
 		if serr := ctrl.SwitchSession(last); serr != nil {
