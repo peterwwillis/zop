@@ -12,8 +12,8 @@ import (
 type CircularBuffer struct {
 	mu    sync.Mutex
 	buf   []byte
-	size  int
-	total int64
+	pos   int   // next write position
+	total int64 // total bytes ever written
 }
 
 // NewCircularBuffer creates a new circular buffer with the given capacity.
@@ -29,25 +29,24 @@ func (c *CircularBuffer) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	for _, b := range p {
-		c.buf[c.size%len(c.buf)] = b
-		c.size++
-		if c.size > len(c.buf) {
-			c.size = len(c.buf)
-		}
+		c.buf[c.pos] = b
+		c.pos = (c.pos + 1) % len(c.buf)
 	}
 	c.total += int64(len(p))
 	return len(p), nil
 }
 
-// String returns the current content of the buffer as a string.
+// String returns the current content of the buffer, oldest first.
 func (c *CircularBuffer) String() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.total <= int64(len(c.buf)) {
-		return string(c.buf[:c.size])
+	if c.total < int64(len(c.buf)) {
+		return string(c.buf[:c.pos])
 	}
-	start := c.size % len(c.buf)
-	return string(c.buf[start:]) + string(c.buf[:start])
+	out := make([]byte, 0, len(c.buf))
+	out = append(out, c.buf[c.pos:]...)
+	out = append(out, c.buf[:c.pos]...)
+	return string(out)
 }
 
 // LogManager manages a circular log buffer, optional file logging, and stderr capture.
@@ -147,13 +146,19 @@ func (lm *LogManager) ReadLogFileTail(n int) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// Close releases resources.
+// Close releases resources and restores stderr/log output so stray writes
+// after shutdown do not vanish into a closed pipe.
 func (lm *LogManager) Close() error {
 	if lm.stderrW != nil {
+		os.Stderr = lm.origStderr
+		log.SetOutput(lm.origStderr)
 		lm.stderrW.Close()
+		lm.stderrW = nil
 	}
 	if lm.logFile != nil {
-		return lm.logFile.Close()
+		err := lm.logFile.Close()
+		lm.logFile = nil
+		return err
 	}
 	return nil
 }
