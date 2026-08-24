@@ -363,40 +363,9 @@ func (s *Server) handleProviderModelsDiscover(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	// Add discovered models to config's models section.
-	// Remove previously auto-loaded models for this provider first,
-	// so models removed from the provider are cleaned up.
-	if cfg.Models == nil {
-		cfg.Models = make(map[string]config.ModelConfig)
-	}
-	for mName, mCfg := range cfg.Models {
-		if mCfg.AutoLoaded && mCfg.Provider == name {
-			delete(cfg.Models, mName)
-		}
-	}
-	for _, m := range models {
-		modelName := m.ID
-		if modelName == "" {
-			modelName = m.Name
-		}
-		if modelName == "" {
-			continue
-		}
-		// Only add if not already present (manually configured models take precedence)
-		if _, exists := cfg.Models[modelName]; !exists {
-			cfg.Models[modelName] = config.ModelConfig{
-				ModelID:       modelName,
-				MatchMode:     "glob",
-				MaxTokens:     4096,
-				Temperature:   1.0,
-				TopP:          1.0,
-				TopK:          0,
-				RepeatPenalty: 0,
-				AutoLoaded:    true,
-				Provider:      name,
-			}
-		}
-	}
+	// Add discovered models to config's models section via the controller
+	// (mutating shared config maps outside the controller lock races readers).
+	uc.ctrl.ReplaceAutoLoadedModels(name, models)
 
 	// Persist autoloaded models to config file
 	if err := persistAutoloadedModels(uc.ctrl, name, models); err != nil {

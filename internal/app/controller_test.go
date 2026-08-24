@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/peterwwillis/zop/internal/config"
 	"github.com/peterwwillis/zop/internal/provider"
@@ -189,4 +191,189 @@ func TestCombineSystemMessagesNoSystem(t *testing.T) {
 	assert.Len(t, result, 2)
 	assert.Equal(t, "user", result[0].Role)
 	assert.Equal(t, "assistant", result[1].Role)
+}
+
+// TestSendPromptRejectsConcurrent verifies that a second SendPrompt while one
+// is in flight fails with ErrSendInProgress instead of interleaving history
+// mutations (H6 lost-update fix).
+func TestSendPromptRejectsConcurrent(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	controller, err := NewController(configPath, "race-test", "")
+	require.NoError(t, err)
+	defer func() { _ = controller.Close() }()
+
+	release := make(chan struct{})
+	mockProv := &MockProvider{
+		CompleteFunc: func(ctx context.Context, req provider.CompletionRequest) (provider.CompletionResponse, error) {
+			<-release
+			return provider.CompletionResponse{Content: "done"}, nil
+		},
+	}
+	controller.SetProvider(mockProv)
+
+	finished := make(chan error, 1)
+	go func() {
+		_, err := controller.SendPrompt(context.Background(), "first", nil)
+		finished <- err
+	}()
+
+	// Wait until the first send is actually inside the provider call.
+	time.Sleep(100 * time.Millisecond)
+
+	_, err = controller.SendPrompt(context.Background(), "second", nil)
+	require.ErrorIs(t, err, ErrSendInProgress,
+		"concurrent SendPrompt must be rejected, not interleaved")
+
+	close(release)
+	select {
+	case err := <-finished:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first SendPrompt did not complete")
+	}
+}
+
+// TestReplaceAutoLoadedModels verifies auto-loaded models are swapped
+// atomically per provider and manual models are preserved.
+func TestReplaceAutoLoadedModels(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	controller, err := NewController(configPath, "models-test", "")
+	require.NoError(t, err)
+	defer func() { _ = controller.Close() }()
+
+	controller.mu.Lock()
+	controller.cfg.Models["manual-model"] = config.ModelConfig{ModelID: "manual-model"}
+	controller.cfg.Models["old-auto"] = config.ModelConfig{ModelID: "old-auto", AutoLoaded: true, Provider: "provA"}
+	controller.mu.Unlock()
+
+	// Replacing provA's autos with an empty list clears its previous autos.
+	controller.ReplaceAutoLoadedModels("provA", nil)
+	cfg := controller.Config()
+	if _, ok := cfg.Models["old-auto"]; ok {
+		t.Error("previous auto-loaded model of provA should have been removed")
+	}
+
+	// Replacing for provB adds its models without touching manual entries.
+	controller.ReplaceAutoLoadedModels("provB", []provider.ModelInfo{
+		{ID: "new-auto-1", Provider: "provB"},
+		{ID: "new-auto-2", Provider: "provB"},
+	})
+	cfg = controller.Config()
+	for _, name := range []string{"new-auto-1", "new-auto-2"} {
+		m, ok := cfg.Models[name]
+		if !ok || !m.AutoLoaded || m.Provider != "provB" {
+			t.Errorf("model %q missing or wrong: %+v", name, m)
+		}
+	}
+	if _, ok := cfg.Models["manual-model"]; !ok {
+		t.Error("manually configured model must be preserved")
+	}
+
+	// Replacing again for provB removes its previous autos but keeps manual.
+	controller.ReplaceAutoLoadedModels("provB", []provider.ModelInfo{{ID: "new-auto-3"}})
+	cfg = controller.Config()
+	for _, gone := range []string{"new-auto-1", "new-auto-2"} {
+		if _, ok := cfg.Models[gone]; ok {
+			t.Errorf("%q should have been replaced", gone)
+		}
+	}
+	if _, ok := cfg.Models["new-auto-3"]; !ok {
+		t.Error("new-auto-3 should be present")
+	}
+	if _, ok := cfg.Models["manual-model"]; !ok {
+		t.Error("manual model lost after replace")
+	}
+}
+
+// TestConfigSnapshotIsIndependent verifies Config() returns a copy whose map
+// mutations do not affect live controller state (H6 shared-config fix).
+func TestConfigSnapshotIsIndependent(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	controller, err := NewController(configPath, "snap-test", "")
+	require.NoError(t, err)
+	defer func() { _ = controller.Close() }()
+
+	snap := controller.Config()
+	before := len(snap.Agents)
+	if before == 0 {
+		t.Fatal("expected at least one agent in config")
+	}
+	names := snap.SortedAgentNames()
+	delete(snap.Agents, names[0])
+
+	live := controller.Config()
+	if len(live.Agents) != before {
+		t.Fatalf("mutating the snapshot changed live state: %d -> %d agents", before, len(live.Agents))
+	}
+}
+
+func agentNameForTest(cfg *config.Config) string {
+	names := cfg.SortedAgentNames()
+	if len(names) == 0 {
+		return ""
+	}
+	return names[0]
+}
+
+// TestConcurrentSwitchAndPrompt is a -race smoke test: agent switches racing
+// in-flight prompts must not produce data races (H6). Template resolution now
+// operates on snapshots taken under the controller lock.
+func TestConcurrentSwitchAndPrompt(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	controller, err := NewController(configPath, "switch-race", "")
+	require.NoError(t, err)
+	defer func() { _ = controller.Close() }()
+
+	mockProv := &MockProvider{
+		CompleteFunc: func(ctx context.Context, req provider.CompletionRequest) (provider.CompletionResponse, error) {
+			return provider.CompletionResponse{Content: "ok"}, nil
+		},
+	}
+	controller.SetProvider(mockProv)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = controller.SendPrompt(context.Background(), "prompt", nil)
+		}()
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			names := controller.AgentNames()
+			if len(names) > 0 {
+				_ = controller.SetAgent(names[i%len(names)])
+			}
+		}(i)
+	}
+	wg.Wait()
 }

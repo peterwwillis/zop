@@ -21,43 +21,62 @@ type TemplateData struct {
 	Env    map[string]string
 }
 
-func (c *Controller) resolveSystemPrompt() (string, error) {
-	agent, err := c.cfg.GetAgent(c.agentName)
+// promptState is an immutable snapshot of controller state needed for
+// template resolution. Taking it under the controller lock (cloneConfigLocked
+// copies the top-level maps) means template execution cannot race agent,
+// provider, or model switches.
+type promptState struct {
+	cfg        *config.Config
+	configPath string
+	agentName  string
+	modelCfg   config.ModelConfig
+}
+
+// snapshotPromptState captures controller state under the lock. Callers must
+// not hold c.mu.
+func (c *Controller) snapshotPromptState() promptState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return promptState{
+		cfg:        cloneConfigLocked(c.cfg),
+		configPath: c.configPath,
+		agentName:  c.agentName,
+		modelCfg:   c.modelConfig,
+	}
+}
+
+func (st promptState) systemPrompt() (string, error) {
+	agent, err := st.cfg.GetAgent(st.agentName)
 	if err != nil {
 		return "", fmt.Errorf("getting agent for system prompt: %w", err)
 	}
 
-	// Try Agent
-	if p, err := c.resolvePromptSource(agent.SystemPrompt, agent.SystemPromptFile, agent.SystemPromptTemplate, true); p != "" || err != nil {
+	if p, err := st.resolvePromptSource(agent.SystemPrompt, agent.SystemPromptFile, agent.SystemPromptTemplate, true); p != "" || err != nil {
 		return p, err
 	}
-
-	// Try Model from resolved model config
-	if p, err := c.resolvePromptSource(c.modelConfig.SystemPrompt, c.modelConfig.SystemPromptFile, c.modelConfig.SystemPromptTemplate, true); p != "" || err != nil {
+	if p, err := st.resolvePromptSource(st.modelCfg.SystemPrompt, st.modelCfg.SystemPromptFile, st.modelCfg.SystemPromptTemplate, true); p != "" || err != nil {
 		return p, err
 	}
-
 	return "", nil
 }
 
-func (c *Controller) resolveUserPromptTemplate() (string, error) {
-	agent, err := c.cfg.GetAgent(c.agentName)
+func (st promptState) userPromptTemplate() (string, error) {
+	agent, err := st.cfg.GetAgent(st.agentName)
 	if err != nil {
 		return "", fmt.Errorf("getting agent for user prompt template: %w", err)
 	}
-
-	return c.resolvePromptSource(agent.Prompt, agent.PromptFile, agent.PromptTemplate, false)
+	return st.resolvePromptSource(agent.Prompt, agent.PromptFile, agent.PromptTemplate, false)
 }
 
-func (c *Controller) resolvePromptSource(prompt, file, templateName string, isSystem bool) (string, error) {
+func (st promptState) resolvePromptSource(prompt, file, templateName string, isSystem bool) (string, error) {
 	if prompt != "" {
 		return prompt, nil
 	}
 	if file != "" {
-		return c.readTemplateFile(file)
+		return st.readTemplateFile(file)
 	}
 	if templateName != "" {
-		t, ok := c.cfg.Templates[templateName]
+		t, ok := st.cfg.Templates[templateName]
 		if !ok {
 			return "", fmt.Errorf("prompt_template %q not found", templateName)
 		}
@@ -66,23 +85,23 @@ func (c *Controller) resolvePromptSource(prompt, file, templateName string, isSy
 				return t.SystemPrompt, nil
 			}
 			if t.SystemPromptFile != "" {
-				return c.readTemplateFile(t.SystemPromptFile)
+				return st.readTemplateFile(t.SystemPromptFile)
 			}
 		} else {
 			if t.Prompt != "" {
 				return t.Prompt, nil
 			}
 			if t.PromptFile != "" {
-				return c.readTemplateFile(t.PromptFile)
+				return st.readTemplateFile(t.PromptFile)
 			}
 		}
 	}
 	return "", nil
 }
 
-func (c *Controller) readTemplateFile(path string) (string, error) {
+func (st promptState) readTemplateFile(path string) (string, error) {
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(filepath.Dir(c.configPath), path)
+		path = filepath.Join(filepath.Dir(st.configPath), path)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -91,21 +110,21 @@ func (c *Controller) readTemplateFile(path string) (string, error) {
 	return string(data), nil
 }
 
-func (c *Controller) executeTemplate(tmplStr string, input string) (string, error) {
+func (st promptState) executeTemplate(tmplStr string, input string) (string, error) {
 	if tmplStr == "" {
 		return input, nil
 	}
 
-	agent, err := c.cfg.GetAgent(c.agentName)
+	agent, err := st.cfg.GetAgent(st.agentName)
 	if err != nil {
 		return "", fmt.Errorf("getting agent for template: %w", err)
 	}
 
 	data := TemplateData{
 		Input:  input,
-		Config: c.cfg,
+		Config: st.cfg,
 		Agent:  agent,
-		Model:  c.modelConfig,
+		Model:  st.modelCfg,
 		Env:    make(map[string]string),
 	}
 
@@ -136,4 +155,35 @@ func (c *Controller) executeTemplate(tmplStr string, input string) (string, erro
 		return "", fmt.Errorf("executing template: %w", err)
 	}
 	return buf.String(), nil
+}
+
+// resolveSystemPrompt resolves the system prompt from a consistent snapshot.
+// A locked variant is used by reloadProviderLocked, which already holds c.mu.
+func (c *Controller) resolveSystemPrompt() (string, error) {
+	st := c.snapshotPromptState()
+	return st.systemPrompt()
+}
+
+func (c *Controller) resolveSystemPromptLocked() (string, error) {
+	st := promptState{cfg: c.cfg, configPath: c.configPath, agentName: c.agentName, modelCfg: c.modelConfig}
+	return st.systemPrompt()
+}
+
+func (c *Controller) executeTemplateLocked(tmplStr string, input string) (string, error) {
+	st := promptState{cfg: c.cfg, configPath: c.configPath, agentName: c.agentName, modelCfg: c.modelConfig}
+	return st.executeTemplate(tmplStr, input)
+}
+
+// resolveUserPromptTemplate resolves the user prompt template from a
+// consistent snapshot.
+func (c *Controller) resolveUserPromptTemplate() (string, error) {
+	st := c.snapshotPromptState()
+	return st.userPromptTemplate()
+}
+
+// executeTemplate renders tmplStr with a consistent snapshot of controller
+// state.
+func (c *Controller) executeTemplate(tmplStr string, input string) (string, error) {
+	st := c.snapshotPromptState()
+	return st.executeTemplate(tmplStr, input)
 }

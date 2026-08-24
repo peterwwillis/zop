@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,9 +24,14 @@ const (
 	defaultWhisperModelFilename = "ggml-base.en.bin"
 )
 
+// ErrSendInProgress is returned by SendPrompt when another prompt is already
+// being processed on this controller.
+var ErrSendInProgress = errors.New("another prompt is already in progress")
+
 // Controller coordinates config, providers, and chat history for the mobile UI.
 type Controller struct {
 	mu             sync.Mutex
+	sendMu         sync.Mutex // serializes SendPrompt; TryLock rejects concurrent sends
 	cfg            *config.Config
 	configPath     string
 	agentName      string
@@ -230,11 +236,83 @@ func (c *Controller) CurrentModelName() string {
 	return c.modelConfig.ModelID
 }
 
-// Config returns the current configuration.
+// Config returns a snapshot of the active configuration. The returned value
+// is a copy whose top-level maps are independent of the live config, so
+// callers may read (and locally mutate) it without racing controller updates.
 func (c *Controller) Config() *config.Config {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.cfg
+	return cloneConfigLocked(c.cfg)
+}
+
+// cloneConfigLocked copies cfg together with its top-level maps. It must be
+// called with c.mu held. Entry values are shared but treated as immutable;
+// updates replace map entries rather than mutating them in place.
+func cloneConfigLocked(cfg *config.Config) *config.Config {
+	if cfg == nil {
+		return nil
+	}
+	out := *cfg
+	out.Agents = make(map[string]config.AgentConfig, len(cfg.Agents))
+	for k, v := range cfg.Agents {
+		out.Agents[k] = v
+	}
+	out.Providers = make(map[string]config.ProviderConfig, len(cfg.Providers))
+	for k, v := range cfg.Providers {
+		out.Providers[k] = v
+	}
+	out.Models = make(map[string]config.ModelConfig, len(cfg.Models))
+	for k, v := range cfg.Models {
+		out.Models[k] = v
+	}
+	out.Templates = make(map[string]config.TemplateConfig, len(cfg.Templates))
+	for k, v := range cfg.Templates {
+		out.Templates[k] = v
+	}
+	out.MCPServers = make(map[string]config.MCPServerConfig, len(cfg.MCPServers))
+	for k, v := range cfg.MCPServers {
+		out.MCPServers[k] = v
+	}
+	return &out
+}
+
+// ReplaceAutoLoadedModels atomically replaces the auto-loaded models of a
+// provider in the live config. It exists so web handlers do not mutate the
+// shared config maps outside the controller lock.
+func (c *Controller) ReplaceAutoLoadedModels(providerName string, models []provider.ModelInfo) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cfg.Models == nil {
+		c.cfg.Models = make(map[string]config.ModelConfig)
+	}
+	for mName, mCfg := range c.cfg.Models {
+		if mCfg.AutoLoaded && mCfg.Provider == providerName {
+			delete(c.cfg.Models, mName)
+		}
+	}
+	for _, m := range models {
+		modelName := m.ID
+		if modelName == "" {
+			modelName = m.Name
+		}
+		if modelName == "" {
+			continue
+		}
+		// Manually configured models take precedence.
+		if _, exists := c.cfg.Models[modelName]; !exists {
+			c.cfg.Models[modelName] = config.ModelConfig{
+				ModelID:       modelName,
+				MatchMode:     "glob",
+				MaxTokens:     4096,
+				Temperature:   1.0,
+				TopP:          1.0,
+				TopK:          0,
+				RepeatPenalty: 0,
+				AutoLoaded:    true,
+				Provider:      providerName,
+			}
+		}
+	}
 }
 
 // ProviderNames returns available provider names in sorted order.
@@ -514,20 +592,31 @@ func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc f
 		return "", nil
 	}
 
+	// Reject concurrent sends: interleaved sends snapshot/append/commit the
+	// shared message history and would silently drop one caller's exchange.
+	if !c.sendMu.TryLock() {
+		return "", ErrSendInProgress
+	}
+	defer c.sendMu.Unlock()
+
+	// Snapshot all mutable controller state once, up front, so template
+	// resolution and completion cannot race agent/provider switches.
 	c.mu.Lock()
 	modelCfg := c.modelConfig
 	prov := c.prov
 	sessionMgr := c.sessionMgr
 	sessionName := c.sessionNameLocked()
-	registry := c.toolRegistry
-	toolsEnabled := c.toolsEnabled
+	configPath := c.configPath
+	cfgSnap := cloneConfigLocked(c.cfg)
+	agentName := c.agentName
 	c.mu.Unlock()
 
-	tmplStr, err := c.resolveUserPromptTemplate()
+	st := promptState{cfg: cfgSnap, configPath: configPath, agentName: agentName, modelCfg: modelCfg}
+	tmplStr, err := st.userPromptTemplate()
 	if err != nil {
 		return "", err
 	}
-	finalPrompt, err := c.executeTemplate(tmplStr, prompt)
+	finalPrompt, err := st.executeTemplate(tmplStr, prompt)
 	if err != nil {
 		return "", err
 	}
@@ -536,6 +625,8 @@ func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc f
 
 	c.mu.Lock()
 	messages := append([]provider.Message(nil), c.messages...)
+	registry := c.toolRegistry
+	toolsEnabled := c.toolsEnabled
 	messages = append(messages, userMsg)
 	messages = CombineSystemMessages(messages)
 	c.messages = messages
@@ -717,12 +808,12 @@ func (c *Controller) reloadProviderLocked() error {
 	c.prov = prov
 	c.systemPrompt = ""
 
-	tmplStr, err := c.resolveSystemPrompt()
+	tmplStr, err := c.resolveSystemPromptLocked()
 	if err != nil {
 		return err
 	}
 	if tmplStr != "" {
-		c.systemPrompt, err = c.executeTemplate(tmplStr, "")
+		c.systemPrompt, err = c.executeTemplateLocked(tmplStr, "")
 		if err != nil {
 			return err
 		}
