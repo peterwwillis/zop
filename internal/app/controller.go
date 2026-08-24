@@ -857,10 +857,17 @@ func (c *Controller) reloadProviderLocked() error {
 	}
 	c.toolsEnabled = !agent.DisableTools && !c.cfg.DisableTools && len(policy.AllowList) > 0
 
+	pc, err := tool.NewPolicyChecker(policy)
+	if err != nil {
+		return fmt.Errorf("invalid tool policy: %w", err)
+	}
 	c.toolRegistry.Register(&tool.RunCommandTool{
-		Policy: tool.NewPolicyChecker(policy),
+		Policy: pc,
 	})
-	checker := tool.NewPolicyChecker(policy)
+	checker, err := tool.NewPolicyChecker(policy)
+	if err != nil {
+		return fmt.Errorf("invalid tool policy: %w", err)
+	}
 	for name, mcpCfg := range c.cfg.MCPServers {
 		mcpClient, err := mcp.NewClient(context.Background(), mcpCfg.URL, mcpCfg.Command, mcpCfg.Args...)
 		if err != nil {

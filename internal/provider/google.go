@@ -187,14 +187,14 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 		return CompletionResponse{}, fmt.Errorf("google marshal: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s",
-		p.baseURL, req.Model.ModelID, p.apiKey)
+	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent", p.baseURL, req.Model.ModelID)
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
 	if err != nil {
 		return CompletionResponse{}, fmt.Errorf("google request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	p.setAPIKey(httpReq)
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
@@ -239,13 +239,14 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 }
 
 func (p *googleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
-	url := fmt.Sprintf("%s/v1beta/models?key=%s", p.baseURL, p.apiKey)
+	url := fmt.Sprintf("%s/v1beta/models", p.baseURL)
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("google request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	p.setAPIKey(httpReq)
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
@@ -272,4 +273,10 @@ func (p *googleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 		}
 	}
 	return result, nil
+}
+
+// setAPIKey attaches the API key via header rather than a URL query string,
+// so the key cannot leak into logs, proxies, or referrer headers.
+func (p *googleProvider) setAPIKey(req *http.Request) {
+	req.Header.Set("x-goog-api-key", p.apiKey)
 }

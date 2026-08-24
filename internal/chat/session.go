@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/peterwwillis/zop/internal/fsutil"
 	"github.com/peterwwillis/zop/internal/provider"
 )
 
@@ -92,7 +93,7 @@ func (m *Manager) SaveMetadata(name string, meta SessionMetadata) error {
 	if err != nil {
 		return fmt.Errorf("encoding session metadata: %w", err)
 	}
-	return os.WriteFile(m.metadataPath(name), data, 0600)
+	return fsutil.WriteFileAtomic(m.metadataPath(name), data, 0600)
 }
 
 // GetMetadata loads session metadata for a given session name.
@@ -165,7 +166,7 @@ func (m *Manager) saveAutoState(state autoSessionState) error {
 	if err != nil {
 		return fmt.Errorf("encoding auto session state: %w", err)
 	}
-	return os.WriteFile(m.autoStatePath(), data, 0600)
+	return fsutil.WriteFileAtomic(m.autoStatePath(), data, 0600)
 }
 
 // GetLastAutoSession returns the last auto-managed interactive session name for
@@ -257,7 +258,7 @@ func (m *Manager) Save(name string, msgs []provider.Message) error {
 		sb.Write(data)
 		sb.WriteByte('\n')
 	}
-	return os.WriteFile(m.sessionPath(name), []byte(sb.String()), 0600)
+	return fsutil.WriteFileAtomic(m.sessionPath(name), []byte(sb.String()), 0600)
 }
 
 // List returns all session names stored in the manager directory.

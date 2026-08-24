@@ -10,12 +10,50 @@ import (
 
 // PolicyChecker handles tool call validation against a policy.
 type PolicyChecker struct {
-	policy config.ToolPolicy
+	policy  config.ToolPolicy
+	regexps map[string]*regexp.Regexp // compiled pattern cache
 }
 
-// NewPolicyChecker creates a new PolicyChecker.
-func NewPolicyChecker(policy config.ToolPolicy) *PolicyChecker {
-	return &PolicyChecker{policy: policy}
+// NewPolicyChecker creates a new PolicyChecker, precompiling every regex in
+// the policy. An invalid pattern is reported here instead of silently making
+// a rule inert at match time.
+func NewPolicyChecker(policy config.ToolPolicy) (*PolicyChecker, error) {
+	pc := &PolicyChecker{policy: policy, regexps: make(map[string]*regexp.Regexp)}
+	for _, entry := range append(append([]config.ToolEntry{}, policy.DenyList...), policy.AllowList...) {
+		if err := pc.compile(entry.Regex); err != nil {
+			return nil, err
+		}
+		for _, pattern := range entry.RegexArray {
+			if err := pc.compile(pattern); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return pc, nil
+}
+
+func (pc *PolicyChecker) compile(pattern string) error {
+	if pattern == "" {
+		return nil
+	}
+	if _, ok := pc.regexps[pattern]; ok {
+		return nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return err
+	}
+	pc.regexps[pattern] = re
+	return nil
+}
+
+// lookup returns the compiled pattern, or nil if it was not precompiled
+// (callers treat that as "no match", failing closed).
+func (pc *PolicyChecker) lookup(pattern string) *regexp.Regexp {
+	if pattern == "" {
+		return nil
+	}
+	return pc.regexps[pattern]
 }
 
 // IsAllowed checks if a tool call is allowed by the policy.
@@ -26,9 +64,11 @@ func (pc *PolicyChecker) IsAllowed(toolName string, args string) bool {
 		return false
 	}
 
-	// 1. Check DenyList (deny always trumps allow)
+	// 1. Check DenyList (deny always trumps allow). Deny matching is done on
+	// an expanded set of command forms so trivial shell shapeshifting ("true;
+	// sudo rm -rf /") cannot evade a deny rule.
 	for _, entry := range pc.policy.DenyList {
-		if pc.matches(entry, toolName, args) {
+		if pc.matchesDeny(entry, toolName, args) {
 			return false
 		}
 	}
@@ -36,7 +76,7 @@ func (pc *PolicyChecker) IsAllowed(toolName string, args string) bool {
 	// 2. Check for DenyTags
 	allowed := false
 	for _, entry := range pc.policy.AllowList {
-		if pc.matches(entry, toolName, args) {
+		if pc.matchesAllow(entry, toolName, args) {
 			// If it matches an allow entry, we still check if it has a denied tag
 			if pc.hasDeniedTag(entry.Tags) {
 				return false
@@ -55,7 +95,9 @@ func (pc *PolicyChecker) IsAllowed(toolName string, args string) bool {
 	return allowed
 }
 
-func (pc *PolicyChecker) matches(entry config.ToolEntry, toolName string, args string) bool {
+// matches reports whether the entry targets toolName and applies the given
+// match function to its filters.
+func (pc *PolicyChecker) matches(entry config.ToolEntry, toolName string, args string, match func(command string, parts []string, rawArgs string) bool) bool {
 	// If entry specifies a tool name, it must match.
 	// If entry.Tool is empty, we assume it's for 'run_command' for backward compatibility.
 	targetTool := entry.Tool
@@ -71,7 +113,11 @@ func (pc *PolicyChecker) matches(entry config.ToolEntry, toolName string, args s
 		return true
 	}
 
+	command := ""
+	var parts []string
+
 	// Special handling for 'run_command' to match against the 'command' argument.
+	// For other tools (MCP), regex filters apply to the raw JSON arguments string.
 	if toolName == "run_command" {
 		var input struct {
 			Command string `json:"command"`
@@ -79,64 +125,112 @@ func (pc *PolicyChecker) matches(entry config.ToolEntry, toolName string, args s
 		if err := json.Unmarshal([]byte(args), &input); err != nil {
 			return false
 		}
-		command := input.Command
-		parts := pc.detokenize(command)
+		command = input.Command
+		parts = pc.detokenize(command)
+	}
 
-		// Exact match (array-based)
-		if len(entry.Exact) > 0 {
-			if len(entry.Exact) == len(parts) {
-				match := true
-				for i, p := range parts {
-					if p != entry.Exact[i] {
-						match = false
-						break
-					}
-				}
-				if match {
-					return true
+	if len(entry.Exact) > 0 {
+		if len(entry.Exact) == len(parts) {
+			match := true
+			for i, p := range parts {
+				if p != entry.Exact[i] {
+					match = false
+					break
 				}
 			}
-		}
-
-		// String-based regex
-		if entry.Regex != "" {
-			matched, _ := regexp.MatchString(entry.Regex, command)
-			if matched {
+			if match {
 				return true
 			}
 		}
+	}
 
-		// Array-based regex
-		if len(entry.RegexArray) > 0 {
-			if len(entry.RegexArray) <= len(parts) {
-				match := true
-				for i, pattern := range entry.RegexArray {
-					matched, _ := regexp.MatchString(pattern, parts[i])
-					if !matched {
-						match = false
-						break
-					}
+	if entry.Regex != "" && match(command, parts, args) {
+		return true
+	}
+
+	if len(entry.RegexArray) > 0 {
+		if len(entry.RegexArray) <= len(parts) {
+			match := true
+			for i, pattern := range entry.RegexArray {
+				re := pc.lookup(pattern)
+				if re == nil || !re.MatchString(parts[i]) {
+					match = false
+					break
 				}
-				if match {
-					return true
-				}
+			}
+			if match {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// matchesAllow applies allow-list matching. For run_command the pattern is
+// matched against the raw command only, preserving user-facing allow-rule
+// semantics; for other tools (MCP) it is matched against the raw JSON args.
+func (pc *PolicyChecker) matchesAllow(entry config.ToolEntry, toolName string, args string) bool {
+	return pc.matches(entry, toolName, args, func(command string, _ []string, rawArgs string) bool {
+		re := pc.lookup(entry.Regex)
+		if re == nil {
+			return false
+		}
+		if toolName == "run_command" {
+			return re.MatchString(command)
+		}
+		return re.MatchString(rawArgs)
+	})
+}
+
+// matchesDeny applies deny-list matching against the raw command plus shell
+// separator segments and individual tokens, so deny rules cannot be evaded by
+// prefixing innocuous commands ("true; sudo ...") or quoting tricks.
+func (pc *PolicyChecker) matchesDeny(entry config.ToolEntry, toolName string, args string) bool {
+	return pc.matches(entry, toolName, args, func(command string, parts []string, rawArgs string) bool {
+		re := pc.lookup(entry.Regex)
+		if re == nil {
+			return false
+		}
+		target := command
+		if toolName != "run_command" {
+			target = rawArgs
+			if re.MatchString(target) {
+				return true
+			}
+			return false
+		}
+		if re.MatchString(target) {
+			return true
+		}
+		for _, segment := range splitShellSegments(target) {
+			if re.MatchString(segment) {
+				return true
+			}
+		}
+		for _, part := range parts {
+			if re.MatchString(part) {
+				return true
 			}
 		}
 		return false
-	}
+	})
+}
 
-	// For other tools (MCP), match filters against the raw JSON arguments string.
-	if entry.Regex != "" {
-		matched, _ := regexp.MatchString(entry.Regex, args)
-		if matched {
-			return true
+// splitShellSegments splits a command line on shell list separators
+// (;, |, &, and newlines), including their doubled forms, trimming whitespace.
+func splitShellSegments(command string) []string {
+	segments := strings.FieldsFunc(command, func(r rune) bool {
+		return r == ';' || r == '|' || r == '&' || r == '\n'
+	})
+	var out []string
+	for _, s := range segments {
+		s = strings.TrimSpace(s)
+		if s != "" {
+			out = append(out, s)
 		}
 	}
-	// Exact and RegexArray don't have a clear mapping for arbitrary JSON objects yet,
-	// so for now we only support Regex for MCP argument filtering.
-	// Matching against the whole JSON string is quite flexible though.
-
-	return false
+	return out
 }
 
 func (pc *PolicyChecker) hasDeniedTag(tags []string) bool {

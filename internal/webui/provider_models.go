@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/peterwwillis/zop/internal/fsutil"
 	"github.com/peterwwillis/zop/internal/provider"
 )
 
@@ -70,7 +71,7 @@ func (s *ProviderModelsStore) Save() error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.path, data, 0600); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path, data, 0600); err != nil {
 		return err
 	}
 	s.changed = false

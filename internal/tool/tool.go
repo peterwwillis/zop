@@ -95,10 +95,13 @@ func (t *RunCommandTool) Execute(ctx context.Context, args string) (string, erro
 		return "", fmt.Errorf("unmarshaling arguments: %w", err)
 	}
 
-	if t.Policy != nil {
-		if !t.Policy.IsAllowed(t.Name(), args) {
-			return "", fmt.Errorf("command is denied by tool policy")
-		}
+	// Deny by default when no policy is configured: an unpoliced command
+	// execution tool must never fall open.
+	if t.Policy == nil {
+		return "", fmt.Errorf("run_command requires a tool policy (deny by default)")
+	}
+	if !t.Policy.IsAllowed(t.Name(), args) {
+		return "", fmt.Errorf("command is denied by tool policy")
 	}
 
 	// For safety, in a real tool we might want to ask the user, but for now we'll just execute.

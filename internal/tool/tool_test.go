@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/peterwwillis/zop/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -27,7 +28,11 @@ func TestRegistry(t *testing.T) {
 }
 
 func TestRunCommandTool(t *testing.T) {
-	tool := &RunCommandTool{}
+	pc, err := NewPolicyChecker(config.ToolPolicy{
+		AllowList: []config.ToolEntry{{Regex: `.*`}},
+	})
+	require.NoError(t, err)
+	tool := &RunCommandTool{Policy: pc}
 	assert.Equal(t, "run_command", tool.Name())
 	assert.NotEmpty(t, tool.Description())
 	assert.NotNil(t, tool.Parameters())

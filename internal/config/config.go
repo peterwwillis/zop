@@ -13,6 +13,7 @@ import (
 
 	_ "embed"
 	"github.com/BurntSushi/toml"
+	"github.com/peterwwillis/zop/internal/fsutil"
 )
 
 // defaultConfigTOML is embedded from configs/default.toml
@@ -512,7 +513,7 @@ func WriteRaw(path string, raw RawConfig) error {
 	if err := encoder.Encode(raw); err != nil {
 		return fmt.Errorf("encoding config %q: %w", path, err)
 	}
-	return os.WriteFile(path, buf.Bytes(), 0600)
+	return fsutil.WriteFileAtomic(path, buf.Bytes(), 0600)
 }
 
 func ensureSection(raw RawConfig, name string) {
@@ -525,7 +526,7 @@ func writeDefaultConfig(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("creating config dir: %w", err)
 	}
-	if err := os.WriteFile(path, []byte(defaultConfigTOML), 0600); err != nil {
+	if err := fsutil.WriteFileAtomic(path, []byte(defaultConfigTOML), 0600); err != nil {
 		return fmt.Errorf("writing default config %q: %w", path, err)
 	}
 	return nil

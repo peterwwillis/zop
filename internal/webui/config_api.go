@@ -10,6 +10,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/peterwwillis/zop/internal/config"
+	"github.com/peterwwillis/zop/internal/fsutil"
 )
 
 func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
@@ -100,11 +101,11 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, map[string]interface{}{
-		"agents":        agents,
-		"providers":     providers,
-		"models":        models,
-		"templates":     templates,
-		"mcp_servers":   mcpServers,
+		"agents":      agents,
+		"providers":   providers,
+		"models":      models,
+		"templates":   templates,
+		"mcp_servers": mcpServers,
 		"tool_policy": map[string]interface{}{
 			"allow_list": allowList,
 			"deny_list":  cfg.ToolPolicy.DenyList,
@@ -113,15 +114,15 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 		},
 		"disable_tools": cfg.DisableTools,
 		"tts": map[string]interface{}{
-			"model_url":          cfg.TTS.ModelURL,
-			"model_name":         cfg.TTS.ModelName,
-			"piper_model":        cfg.TTS.PiperModel,
-			"provider":           cfg.TTS.Provider,
-			"chunk_size":         cfg.TTS.ChunkSize,
-			"sanitize_markdown":  cfg.TTS.SanitizeMarkdown,
-			"speed":              cfg.TTS.Speed,
-			"safety_delay_ms":    cfg.TTS.SafetyDelayMS,
-			"prebuffer_ms":       cfg.TTS.PrebufferMS,
+			"model_url":         cfg.TTS.ModelURL,
+			"model_name":        cfg.TTS.ModelName,
+			"piper_model":       cfg.TTS.PiperModel,
+			"provider":          cfg.TTS.Provider,
+			"chunk_size":        cfg.TTS.ChunkSize,
+			"sanitize_markdown": cfg.TTS.SanitizeMarkdown,
+			"speed":             cfg.TTS.Speed,
+			"safety_delay_ms":   cfg.TTS.SafetyDelayMS,
+			"prebuffer_ms":      cfg.TTS.PrebufferMS,
 		},
 	})
 }
@@ -208,5 +209,5 @@ func writeConfigMap(path string, raw map[string]interface{}) error {
 	if err := enc.Encode(raw); err != nil {
 		return fmt.Errorf("encoding config: %w", err)
 	}
-	return os.WriteFile(path, buf.Bytes(), 0600)
+	return fsutil.WriteFileAtomic(path, buf.Bytes(), 0600)
 }

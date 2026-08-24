@@ -19,7 +19,11 @@ func (s *Server) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse multipart form (max 10MB)
+	// Hard-cap the request body: ParseMultipartForm's limit only controls
+	// memory; without a body cap, uploads spill to unlimited disk temp files.
+	r.Body = http.MaxBytesReader(w, r.Body, maxTranscribeUpload)
+
+	// Parse multipart form (max 10MB in memory)
 	if err := r.ParseMultipartForm(10 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid multipart form")
 		return
@@ -171,3 +175,7 @@ func readWAVFloat32(path string) ([]float32, error) {
 	}
 	return samples, nil
 }
+
+// maxTranscribeUpload caps the total transcribe request body (audio plus
+// multipart overhead).
+const maxTranscribeUpload = 20 << 20 // 20 MiB

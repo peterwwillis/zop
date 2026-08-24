@@ -17,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/BurntSushi/toml"
+	"github.com/peterwwillis/zop/internal/fsutil"
 
 	zopapp "github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/config"
@@ -298,7 +299,7 @@ func showConfigWindow(app fyne.App, parent fyne.Window, controller *zopapp.Contr
 			dialog.NewError(fmt.Errorf("invalid config: %w", err), parent).Show()
 			return
 		}
-		if err := os.WriteFile(path, []byte(configEntry.Text), 0600); err != nil {
+		if err := fsutil.WriteFileAtomic(path, []byte(configEntry.Text), 0600); err != nil {
 			dialog.NewError(err, parent).Show()
 			return
 		}

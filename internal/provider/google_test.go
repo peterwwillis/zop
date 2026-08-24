@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -131,4 +133,43 @@ func TestGoogleProvider_DefaultBaseURL(t *testing.T) {
 	prov, err := newGoogle(config.ProviderConfig{APIKeyEnv: "ZOP_MOCK_KEY"})
 	require.NoError(t, err)
 	assert.Equal(t, "google", prov.Name())
+}
+
+// TestGoogleAPIKeyInHeader verifies the API key is sent via the
+// x-goog-api-key header and never appears in the request URL (M4).
+func TestGoogleAPIKeyInHeader(t *testing.T) {
+	var gotPath string
+	var gotKeyHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotKeyHeader = r.Header.Get("x-goog-api-key")
+		if strings.Contains(r.URL.RawQuery, "mock-api-key") {
+			t.Errorf("API key leaked into query string: %s", r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1beta/models" {
+			_, _ = w.Write([]byte(`{"models":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}`))
+	}))
+	defer srv.Close()
+
+	prov, err := newGoogle(newMockProviderConfig("google-header-test", srv.URL))
+	require.NoError(t, err)
+
+	_, err = prov.ListModels(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "/v1beta/models", gotPath)
+	assert.Equal(t, "mock-api-key", gotKeyHeader)
+
+	_, err = prov.Complete(context.Background(), CompletionRequest{
+		Model: config.ModelConfig{ModelID: "gemini-pro"},
+		Messages: []Message{
+			{Role: "user", Content: "hello"},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "/v1beta/models/gemini-pro:generateContent", gotPath)
+	assert.Equal(t, "mock-api-key", gotKeyHeader)
 }

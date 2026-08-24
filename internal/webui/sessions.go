@@ -3,6 +3,7 @@ package webui
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/peterwwillis/zop/internal/fsutil"
 	"log"
 	"net/http"
 	"os"
@@ -50,7 +51,7 @@ func (f *FolderStore) save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(f.path, data, 0600)
+	return fsutil.WriteFileAtomic(f.path, data, 0600)
 }
 
 // folderKey builds the composite store key. Usernames and session names are
@@ -162,7 +163,7 @@ func (l *LastSessionStore) save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(l.path, data, 0600)
+	return fsutil.WriteFileAtomic(l.path, data, 0600)
 }
 
 func (l *LastSessionStore) Get(username string) string {

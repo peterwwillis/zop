@@ -243,10 +243,17 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	if agent.ToolPolicy != nil {
 		policy = *agent.ToolPolicy
 	}
+	pc, err := tool.NewPolicyChecker(policy)
+	if err != nil {
+		return fmt.Errorf("invalid tool policy: %w", err)
+	}
 	registry.Register(&tool.RunCommandTool{
-		Policy: tool.NewPolicyChecker(policy),
+		Policy: pc,
 	})
-	checker := tool.NewPolicyChecker(policy)
+	checker, err := tool.NewPolicyChecker(policy)
+	if err != nil {
+		return fmt.Errorf("invalid tool policy: %w", err)
+	}
 	for name, mcpCfg := range cfg.MCPServers {
 		mcpClient, err := mcp.NewClient(context.Background(), mcpCfg.URL, mcpCfg.Command, mcpCfg.Args...)
 		if err != nil {
