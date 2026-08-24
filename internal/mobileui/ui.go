@@ -39,6 +39,8 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 	statusLabel.Wrapping = fyne.TextTruncate
 
 	outputEntry := newDebounceMultiLineEntry()
+	// Chat output wraps at word boundaries; the constructor's TruncateClip
+	// default is intentionally overridden here (configEntry keeps the default).
 	outputEntry.Wrapping = fyne.TextWrapWord
 	outputEntry.Disable()
 

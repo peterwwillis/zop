@@ -127,10 +127,7 @@ func (s *UserStore) load() error {
 	return nil
 }
 
-func (s *UserStore) save() error {
-	return s.saveLocked()
-}
-
+// saveLocked persists the user store. Callers must hold s.mu.
 func (s *UserStore) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
 		return err

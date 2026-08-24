@@ -1093,7 +1093,6 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     setStatus('Sending message to LLM...', 'busy');
 
     const assistantMsg = appendMessage('assistant', '');
-    let fullText = '';
     currentAbortCtrl = new AbortController();
 
     try {

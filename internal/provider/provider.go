@@ -133,25 +133,7 @@ func New(agentName string, cfg *config.Config) (Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	provCfg, err := cfg.GetProvider(agent.Provider)
-	if err != nil {
-		return nil, err
-	}
 
-	// Determine the engine type: explicit engine field, or fall back to provider name
-	engine := provCfg.Engine
-	if engine == "" {
-		engine = agent.Provider
-	}
-
-	switch engine {
-	case "openai", "openrouter", "ollama", "azure":
-		return newOpenAICompatible(agent.Provider, provCfg)
-	case "anthropic":
-		return newAnthropic(provCfg)
-	case "google":
-		return newGoogle(provCfg)
-	default:
-		return nil, fmt.Errorf("unknown provider engine %q", engine)
-	}
+	// NewProvider owns the engine dispatch so both entry points stay in sync.
+	return NewProvider(agent.Provider, cfg)
 }
