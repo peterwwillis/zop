@@ -198,8 +198,10 @@ func recordAndTranscribe(progress func(string), stopOnSilence bool) (string, err
 	recordCtx, stopRecording := context.WithCancel(context.Background())
 	defer stopRecording()
 
-	// Handle SIGTERM so the OS can cleanly stop a recording in progress.
-	sigCtx, sigStop := signal.NotifyContext(recordCtx, syscall.SIGTERM)
+	// Handle SIGTERM and SIGINT so a kill (or Ctrl-C, as the comments below
+	// claim) cleanly stops a recording in progress instead of either being
+	// swallowed mid-inference or terminating the whole process.
+	sigCtx, sigStop := signal.NotifyContext(recordCtx, syscall.SIGTERM, syscall.SIGINT)
 	defer sigStop()
 
 	// Watch for Ctrl+D (EOF on stdin) to stop recording without exiting.
