@@ -3,14 +3,22 @@
   "title": "Architectural refactors: shared prompt engine, per-user web context, atomicfile helper",
   "description": "From CODE_REVIEW.md Architectural themes: (1) extract shared engine from root.go inline sendPrompt and app.Controller.SendPrompt (two drifting pipelines cause M9-M11/H6 classes); (2) give web Controller a scoped session root and config-write lock (fake multi-user problem behind H4/M19); (3) atomicfile helper (temp+rename+fsync, 0600) used by sessions/config/auto-state. Do last - subsumes several medium findings.",
   "type": "task",
-  "priority": 4,
+  "priority": 1,
   "status": "open",
   "parent": "ding-7284b2bd",
   "tags": [
     "architecture"
   ],
+  "comments": [
+    {
+      "id": "cmt-d80ceaed",
+      "author": "peterw",
+      "body": "Split into sub-tasks (see tree). Theme 4 (atomicfile) partially done by M2: fsutil.WriteFileAtomic exists and is used by config/webui stores - remainder tracked in ARCH-1. Theme 5 (policy at exec boundary) already satisfied: RunCommandTool and the MCP tool wrapper both enforce IsAllowed inside Execute with deny-by-default; no separate ticket needed. Theme 3 -\u003e ARCH-2, theme 6 remainder -\u003e ARCH-3, theme 2 remainder -\u003e ARCH-4, theme 1 -\u003e ARCH-5 (last, biggest).",
+      "created_at": "2026-08-24T22:34:37.548108689Z"
+    }
+  ],
   "created_at": "2026-08-23T06:59:30.788667234Z",
-  "updated_at": "2026-08-23T06:59:30.788667234Z",
-  "version": 1,
-  "hash": "682bb9fe31bf3ce8bf44e40b4514afb1814afb76e89e9d5452c83e0d9c63a984"
+  "updated_at": "2026-08-24T22:34:37.548109511Z",
+  "version": 3,
+  "hash": "b327190d4a55862ce55f05b997154f20e15ca4524385851b752809f47d2d7db9"
 }
