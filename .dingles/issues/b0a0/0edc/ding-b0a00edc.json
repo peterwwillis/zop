@@ -4,7 +4,7 @@
   "description": "Three races: (1) controller.go:526-533 SendPrompt reads c.cfg/c.agentName/c.modelConfig without c.mu while SetAgent/SetProviderByName/ReloadConfig mutate under lock; (2) webui/chat.go:304-394 handlers mutate live cfg.Models map from Controller.Config() unsynchronized; (3) concurrent SendPrompt lost-update on c.messages. Fix: snapshot under lock, deep-copy before mutation, serialize sends per controller (409 if busy). Add go test -race concurrency tests. See CODE_REVIEW.md H6.",
   "type": "task",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
@@ -20,7 +20,9 @@
     }
   ],
   "created_at": "2026-08-23T06:58:42.527374953Z",
-  "updated_at": "2026-08-24T01:18:47.992154594Z",
-  "version": 4,
-  "hash": "7ebb34f8ec0eead243a6337c5b1ab998168e5c7c855379bdc29107c39f952f6d"
+  "updated_at": "2026-08-24T01:21:27.96940634Z",
+  "closed_at": "2026-08-24T01:21:27.96940634Z",
+  "closed_reason": "Fixed in previous commit: snapshot-based prompt resolution, Config() deep-ish copy, ReplaceAutoLoadedModels under lock, TryLock send serialization with ErrSendInProgress. Race-clean tests included.",
+  "version": 5,
+  "hash": "2b3001deb879b94fd02e6c07959fdf37269b665dd75a27bd5890c13fa4091070"
 }
