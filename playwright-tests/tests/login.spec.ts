@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
 
+// Start logged out: this spec exercises the login flow itself.
+test.use({ storageState: { cookies: [], origins: [] } });
+
 test('login with default credentials', async ({ page }) => {
   await page.goto('/');
 
@@ -7,7 +10,7 @@ test('login with default credentials', async ({ page }) => {
   await page.screenshot({ path: `./screenshots/login-default--login-form.png`, fullPage: true });
 
   await page.fill('#login-user', 'admin');
-  await page.fill('#login-pass', 'admin');
+  await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.click('#login-form button[type="submit"]');
 
   await expect(page.locator('#app')).toBeVisible();
@@ -31,7 +34,7 @@ test('auth session persists across page reload', async ({ page }) => {
   await page.goto('/');
 
   await page.fill('#login-user', 'admin');
-  await page.fill('#login-pass', 'admin');
+  await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.click('#login-form button[type="submit"]');
   await expect(page.locator('#app')).toBeVisible();
 

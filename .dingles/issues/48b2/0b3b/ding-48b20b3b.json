@@ -23,10 +23,22 @@
       "author": "peterw",
       "body": "NOTE: a full Docker gate for HEAD (commits 70c9846+0bd21e1) was launched as bg task bc99ff5d8 before handoff; if this session is gone, check .pi/tasks/session-721122-721122/bc99ff5d8.output for ALL_GREEN before re-running.",
       "created_at": "2026-08-24T07:41:28.069280092Z"
+    },
+    {
+      "id": "cmt-01bf2a1f",
+      "author": "peterw",
+      "body": "Full Docker gate for HEAD (70c9846+0bd21e1) re-run and ALL_GREEN (bg task b899def66): go test ./... all packages ok incl webui+whisper, go vet clean, go build clean. Note: original gate bc99ff5d8 was SIGTERM-killed during prior session shutdown mid-run; its orphaned --rm container finished but was auto-removed before its result could be salvaged, so the gate was re-run fresh. Remaining item: Playwright e2e.",
+      "created_at": "2026-08-24T07:49:30.441281523Z"
+    },
+    {
+      "id": "cmt-6e5f803e",
+      "author": "peterw",
+      "body": "E2E INFRA RESTORED + BASELINE ESTABLISHED (runs 8-19). Playwright e2e was silently broken since C1 (eddc1c6 added ENTRYPOINT [zop]; compose still passed full binary path -\u003e 'unknown flag: --addr'). Fixed, plus: compose now uses args-only command with explicit 0.0.0.0 bind (C2 changed default to 127.0.0.1); test-config.toml model key quoted (unquoted TOML dots nested the table -\u003e empty model_id rejected by M5-M8 validation); config+TTS-cache seeded via named volumes streamed over stdin (colima shared-FS serves stale/truncated inode content for edited files; in-container TTS download fails x509 even with CA certs); runtime image gains ca-certificates; script removes old container before volume rm (stopped container pins volume); Playwright WS endpoint discovered via network gateway (stale hardcoded IP in .env ZOP_E2E_PLAYWRIGHT_WORKS around it with reachability probe); browser-server container attached to ai-agent-lab so remote pages resolve zop-e2e. SPECS UPDATED for C2 auth: admin/admin removed -\u003e script provisions known e2e password via /api/login+/api/password using generated pw from container logs; config volume reset per run for deterministic auth; specs refactored to storageState setup-project so all tests share ONE session/controller (per-test logins OOM'd the 2GB VM: each H4 per-user controller loads TTS stack; ~50 controllers = OOM kill mid-run). RESULT: 44/52 PASS deterministically (2 identical runs), 1.5m faster. REMAINING 9 FAILURES need triage: (a) likely REAL BUGS: session persistence across reload/switch (messages lost, title reverts to New chat - suspect H4 per-user namespacing broke last-session restore) x3 specs; TTS /api/tts/stream 500 on longer texts (ffmpeg 'context canceled' mid-encode - client abort or timeout interaction); login reload persistence. (b) likely SPEC DRIFT: stop-btn visibility (LLM streams too fast), folders-move selector, sessions rename/delete selectors, responsive sidebar CSS. Infra commits incoming.",
+      "created_at": "2026-08-24T09:16:24.175341023Z"
     }
   ],
   "created_at": "2026-08-23T06:59:29.564587524Z",
-  "updated_at": "2026-08-24T07:41:28.069280342Z",
-  "version": 7,
-  "hash": "c9852547a295342928a33fbc67de64624c937b64f3ee4efd6cbac74d806ccf12"
+  "updated_at": "2026-08-24T09:16:24.175341433Z",
+  "version": 11,
+  "hash": "3a7503b4303694ce898585c758cae683ece0ce6818d721a1cb4d83ff7deabb32"
 }

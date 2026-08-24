@@ -162,7 +162,7 @@ CMD ["go", "test", "-tags", "whisper tts", "./..."]
 FROM debian:unstable-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libasound2t64 ffmpeg \
+    libasound2t64 ffmpeg ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=go-builder /build/zop /usr/local/bin/zop

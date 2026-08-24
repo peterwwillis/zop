@@ -1,7 +1,7 @@
 import { Page, expect } from '@playwright/test';
 
 export const TEST_USER = 'admin';
-export const TEST_PASS = 'admin';
+export const TEST_PASS = 'e2e-test-password!2025';
 
 /** Log in with the default test credentials and wait for the app to load. */
 export async function login(page: Page) {

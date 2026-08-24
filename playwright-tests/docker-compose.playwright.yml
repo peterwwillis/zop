@@ -12,11 +12,20 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - ./test-config.toml:/root/.config/zop/config.toml:ro
+      - zop-e2e-config:/root/.config/zop
+      - zop-e2e-cache:/root/.cache/zop
     environment:
       - ZOP_TEST_API_KEY=not-needed
-    command: ["/usr/local/bin/zop", "web", "--addr", ":8080"]
+    # Entrypoint is already "zop" (set in Dockerfile); must bind 0.0.0.0 for the published port.
+    # --log-file feeds the log-viewer UI specs.
+    command: ["web", "--log-file", "/root/.config/zop/zop.log", "--addr", "0.0.0.0:8080"]
 
 networks:
   ai-agent-lab:
     external: true
+
+volumes:
+  zop-e2e-config:
+    name: zop-e2e-config
+  zop-e2e-cache:
+    name: zop-e2e-cache

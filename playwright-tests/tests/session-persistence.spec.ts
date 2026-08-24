@@ -1,12 +1,11 @@
 import { test, expect } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
+  // Auth comes from the shared storageState (see auth.setup.ts); logging in
+  // per-test would create a fresh server-side controller (and TTS model load)
+  // for every test and OOM the container.
   await page.goto('/');
-  await page.fill('#login-user', 'admin');
-  await page.fill('#login-pass', 'admin');
-  await page.click('#login-form button[type="submit"]');
-  // Wait for the app to be visible
-  await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('#chat-title')).toBeVisible();
 });
 
 // Regression test for ding-c5dbadfc (chat sessions not persisting conversations).
@@ -49,7 +48,7 @@ test('session persists conversation across page reload', async ({ page, context 
   await context.clearCookies();
   await page.reload();
   await page.fill('#login-user', 'admin');
-  await page.fill('#login-pass', 'admin');
+  await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.click('#login-form button[type="submit"]');
   await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
   await page.waitForTimeout(1000);
@@ -167,7 +166,7 @@ test('switching sessions preserves history', async ({ page, context }) => {
   await context.clearCookies();
   await page.reload();
   await page.fill('#login-user', 'admin');
-  await page.fill('#login-pass', 'admin');
+  await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.click('#login-form button[type="submit"]');
   await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
   await page.waitForTimeout(1000);

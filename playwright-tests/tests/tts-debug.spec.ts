@@ -1,9 +1,12 @@
 import { test, expect } from '@playwright/test';
 
+// Start logged out: this spec exercises the login flow itself.
+test.use({ storageState: { cookies: [], origins: [] } });
+
 test('TTS diagnostic: stream response headers and data integrity', async ({ page }) => {
   await page.goto('/');
   await page.fill('#login-user', 'admin');
-  await page.fill('#login-pass', 'admin');
+  await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.locator('#login-form button[type="submit"]').click();
   await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });
 
@@ -106,7 +109,7 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
 test('TTS stream: multiple text lengths produce valid OGG data', async ({ page }) => {
   await page.goto('/');
   await page.fill('#login-user', 'admin');
-  await page.fill('#login-pass', 'admin');
+  await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.locator('#login-form button[type="submit"]').click();
   await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });
 
@@ -143,7 +146,7 @@ test('TTS stream: long text completes without data loss', async ({ page }) => {
   // Long text (3+ sentences, >5 seconds of audio) must stream all data.
   await page.goto('/');
   await page.fill('#login-user', 'admin');
-  await page.fill('#login-pass', 'admin');
+  await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.locator('#login-form button[type="submit"]').click();
   await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });
 
@@ -179,7 +182,7 @@ test('TTS stream: long text completes without data loss', async ({ page }) => {
 test('TTS stream: verify no client-side abort on Read Aloud click', async ({ page }) => {
   await page.goto('/');
   await page.fill('#login-user', 'admin');
-  await page.fill('#login-pass', 'admin');
+  await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.locator('#login-form button[type="submit"]').click();
   await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });
 

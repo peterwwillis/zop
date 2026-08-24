@@ -19,7 +19,7 @@ fi
 
 : "${ZOP_E2E_DOCKER_CONTEXT:=colima-ai-agent-1}"
 : "${ZOP_E2E_NETWORK:=ai-agent-lab}"
-: "${ZOP_E2E_PLAYWRIGHT_WS:=http://172.20.0.21:3000/ws}"
+: "${ZOP_E2E_PLAYWRIGHT_WS:=}"
 : "${ZOP_E2E_WEB_PORT:=18580}"
 : "${ZOP_E2E_LLM_URL:=http://host.docker.internal:11400/v1}"
 : "${ZOP_E2E_MODEL:=unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL}"
@@ -34,28 +34,108 @@ trap cleanup EXIT
 
 echo "=== Building runtime image ==="
 $DOCKER build --target runtime -t zop-e2e "${PROJECT_DIR}"
+# Test-runner image: node + @playwright/test + a COPY-fresh snapshot of the
+# specs (avoids colima bind-mount staleness for frequently-edited files).
+$DOCKER build --target test -t zop-test "${PROJECT_DIR}"
+
+# Locate the Playwright browser server via the network gateway (its port is
+# published on the Docker host) instead of a hardcoded container IP.
+# A configured ZOP_E2E_PLAYWRIGHT_WS is honored, but if it is unreachable
+# (e.g. a stale container IP in .env), fall back to gateway discovery.
+if [ -n "${ZOP_E2E_PLAYWRIGHT_WS}" ]; then
+  WS_HTTP="$(echo "${ZOP_E2E_PLAYWRIGHT_WS}" | sed 's|^ws|http|')"
+  if ! curl -s --max-time 3 "${WS_HTTP%/}/json" >/dev/null 2>&1 && \
+     ! curl -s --max-time 3 "${WS_HTTP}" >/dev/null 2>&1; then
+    echo "WARNING: Playwright browser server at ${ZOP_E2E_PLAYWRIGHT_WS} unreachable; discovering via network gateway"
+    ZOP_E2E_PLAYWRIGHT_WS=""
+  fi
+fi
+if [ -z "${ZOP_E2E_PLAYWRIGHT_WS}" ]; then
+  GW=$($DOCKER network inspect "${ZOP_E2E_NETWORK}" --format '{{(index .IPAM.Config 0).Gateway}}')
+  ZOP_E2E_PLAYWRIGHT_WS="http://${GW}:3000/"
+  echo "Playwright browser server: ${ZOP_E2E_PLAYWRIGHT_WS}"
+fi
 
 echo "=== Starting zop-e2e ==="
-$DOCKER compose -f "${PROJECT_DIR}/playwright-tests/docker-compose.playwright.yml" up -d
+# Seed config volume via stdin so colima's stale-file cache can't serve an
+# outdated copy of test-config.toml to the container.
+echo "=== Seeding e2e config volume ==="
+# Recreate the volume so auth state is pristine and the generated admin
+# password is guaranteed to be in THIS container's logs.
+# The old container must be removed first or it keeps the volume "in use"
+# and the rm silently fails, leaving stale web_users.json behind.
+$DOCKER rm -f zop-e2e >/dev/null 2>&1 || true
+$DOCKER volume rm zop-e2e-config >/dev/null 2>&1 || true
+$DOCKER volume create zop-e2e-config >/dev/null
+$DOCKER run --rm -i -v zop-e2e-config:/cfg --entrypoint sh zop-e2e \
+  -c 'cat > /cfg/config.toml' < "${PROJECT_DIR}/playwright-tests/test-config.toml"
+
+# Seed the TTS model cache if needed: in-container downloads fail with x509
+# under colima even with CA certs installed, so install from a host archive.
+if ! $DOCKER run --rm -v zop-e2e-cache:/c --entrypoint sh zop-e2e \
+     -c 'test -d /c/tts/vits-piper-en_US-amy-low' 2>/dev/null; then
+  ARCHIVE="${ZOP_E2E_TTS_ARCHIVE:-$HOME/.cache/zop-e2e/vits-piper-en_US-amy-low.tar.bz2}"
+  if [ -f "${ARCHIVE}" ]; then
+    echo "Seeding TTS model from ${ARCHIVE}"
+    # decompress host-side: the runtime image ships no bzip2
+    bzcat "${ARCHIVE}" | $DOCKER run --rm -i -v zop-e2e-cache:/c --entrypoint sh zop-e2e \
+      -c 'mkdir -p /c/tts && tar xf - -C /c/tts'
+  else
+    echo "WARNING: TTS model archive not found at ${ARCHIVE}"
+    echo "         (fetch it from ${ZOP_TTS_MODEL_URL:-https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-low.tar.bz2}); TTS specs may fail"
+  fi
+fi
+$DOCKER compose -f "${PROJECT_DIR}/playwright-tests/docker-compose.playwright.yml" up -d --force-recreate
 
 echo "=== Waiting for /api/health ==="
-for i in $(seq 1 30); do
+for i in $(seq 1 120); do
   if curl -s --max-time 1 "http://localhost:${ZOP_E2E_WEB_PORT}/api/health" >/dev/null 2>&1; then
     echo "Server ready."
     break
   fi
-  [ $i -eq 30 ] && { echo "Server failed to start."; exit 1; }
+  [ $i -eq 120 ] && { echo "Server failed to start."; exit 1; }
   sleep 1
 done
 
+echo "=== Ensuring known test credentials ==="
+# C2 removed admin/admin; on first boot zop generates a random password
+# (logged once) and forces a change. Provision the known e2e password via
+# the API so specs can log in regardless of volume state.
+E2E_USER="admin"
+E2E_PASS="e2e-test-password!2025"
+TMPD="$(mktemp -d .tmp.XXXXXXXXXX)"
+JAR="${TMPD}/cookies.txt"
+login_ok() {
+  curl -s -c "$JAR" -H 'Content-Type: application/json' \
+    -d "{\"username\":\"${E2E_USER}\",\"password\":\"$1\"}" \
+    "http://localhost:${ZOP_E2E_WEB_PORT}/api/login" | grep -q '"status":"ok"'
+}
+if ! login_ok "${E2E_PASS}"; then
+  GEN="$($DOCKER logs zop-e2e 2>&1 | grep -oP 'generated password: \K\S+' | head -1)"
+  if [ -z "${GEN}" ]; then
+    echo "Could not obtain the generated admin password from container logs."
+    rm -r "${TMPD}"; exit 1
+  fi
+  login_ok "${GEN}" || { echo "Login with generated password failed."; rm -r "${TMPD}"; exit 1; }
+  curl -s -b "$JAR" -H 'Content-Type: application/json' \
+    -d "{\"current_password\":\"${GEN}\",\"new_password\":\"${E2E_PASS}\"}" \
+    "http://localhost:${ZOP_E2E_WEB_PORT}/api/password"
+  echo
+  login_ok "${E2E_PASS}" || { echo "Known password provisioning failed."; rm -r "${TMPD}"; exit 1; }
+fi
+rm -r "${TMPD}"
+echo "Test credentials ready."
+
 echo "=== Running Playwright tests ==="
+RC=0
 $DOCKER run --rm \
   --network "${ZOP_E2E_NETWORK}" \
   -e PLAYWRIGHT_WS_URI="${ZOP_E2E_PLAYWRIGHT_WS}" \
   -e ZOP_WEB_URL="http://zop-e2e:8080" \
-  --workdir /test \
-  "$(grep 'image:' "${PROJECT_DIR}/playwright-tests/docker-compose.playwright.yml" | head -1 | awk '{print $2}')" \
-  bash -c "cd /playwright-tests && npx playwright test --config=playwright.config.ts" 2>&1 || true
+  --workdir /playwright-tests \
+  zop-test \
+  bash -c "npx playwright test --config=playwright.config.ts" 2>&1 || RC=$?
 
 echo ""
-echo "=== Playwright tests complete ==="
+echo "=== Playwright tests complete (rc=${RC}) ==="
+exit "${RC}"

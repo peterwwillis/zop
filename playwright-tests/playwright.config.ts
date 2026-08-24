@@ -27,9 +27,14 @@ export default defineConfig({
     },
   },
   projects: [
+    // Logs in once and saves the session cookie so every test reuses ONE
+    // server-side per-user controller instead of forcing a fresh controller
+    // (and TTS model load) per login — dozens of logins OOM the container.
+    { name: 'setup', testMatch: /auth\.setup\.ts/ },
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...devices['Desktop Chrome'], storageState: '.auth/user.json' },
+      dependencies: ['setup'],
     },
   ],
 });
