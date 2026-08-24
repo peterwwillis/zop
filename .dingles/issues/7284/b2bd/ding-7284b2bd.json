@@ -4,7 +4,7 @@
   "description": "Fix all findings from the full code review documented in CODE_REVIEW.md at repo root. Work proceeds in the suggested fix order: security criticals first, then broken core features (provider tool calling), small high-impact logic bugs, locking/lifecycle, mediums by subsystem, architectural refactors last.",
   "type": "task",
   "priority": 1,
-  "status": "open",
+  "status": "closed",
   "comments": [
     {
       "id": "cmt-de77fb4c",
@@ -26,7 +26,9 @@
     }
   ],
   "created_at": "2026-08-23T06:56:31.684433742Z",
-  "updated_at": "2026-08-24T07:41:12.472578982Z",
-  "version": 7,
-  "hash": "98ad3bb67489038caef2cf9d3b5ca0bd0ac4dd2927d05ab01b0edf9d4e4375e5"
+  "updated_at": "2026-08-24T23:48:11.637181835Z",
+  "closed_at": "2026-08-24T23:48:11.637181835Z",
+  "closed_reason": "Complete: every finding from CODE_REVIEW.md is remediated. Criticals C1-C3 (ding-4a504e68, ding-50d5af37, ding-8d09781f), Highs H1-H10 (incl provider tool calling daf618cb/wire tests, ding-11518225, ding-b0a00edc, ding-d07a625a, ding-c9ede8fd, ding-31f249e4, ding-50ab522f, ding-805d3f0f), Mediums M1-M20 (ding-52475ba7, ding-37e88e70, ding-9e37eadf, ding-fadad4fa, ding-48b20b3b with 53/53 Playwright e2e green), Low sweep ding-a6ef95d8, and architecture themes ding-f3c85b43 (ARCH-1..5: 981783b, c5a311f, d4d4262, ad6f36a, 77e8d44). Final state: full Docker gate (go test -tags 'whisper tts' ./... + go vet + go build) ALL_GREEN on HEAD (bg task bf2cacb40); e2e suite 53/53.",
+  "version": 8,
+  "hash": "c8d92def0ca01f2dda9c34f5ead1ac75412007040120e66d2c2f587b96eb40c3"
 }

@@ -4,7 +4,7 @@
   "description": "CODE_REVIEW theme 3: each provider engine (openai/openrouter/ollama/azure via openai.go, anthropic.go, google.go) hand-rolls wire translation - the home of C3/H1/H2/H3/M5-M6. wire_test.go has targeted tests but no golden-file round-trip coverage. Add per-provider golden-file fixtures: (a) request marshaling - messages w/ system+user+assistant+tool roles, tool definitions, stream flag -\u003e exact expected JSON; (b) response parsing - sync JSON and streamed SSE chunks (incl tool-call accumulation, multi-chunk text, error payloads) -\u003e expected provider.Message/ToolCall output; (c) round-trip: recorded fixture in -\u003e parsed -\u003e re-marshaled stays stable where format allows. Golden files under internal/provider/testdata/\u003cengine\u003e/. Regeneration helper documented so new cases are cheap to add.",
   "type": "task",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "parent": "ding-f3c85b43",
   "tags": [
@@ -21,7 +21,9 @@
     }
   ],
   "created_at": "2026-08-24T22:33:48.993364959Z",
-  "updated_at": "2026-08-24T23:45:07.352126782Z",
-  "version": 4,
-  "hash": "9deaa63067cca812c8a33dc831472d986842453b3990f7c12846060af443cab2"
+  "updated_at": "2026-08-24T23:47:52.406604837Z",
+  "closed_at": "2026-08-24T23:47:52.406604837Z",
+  "closed_reason": "Complete (d4d4262). Golden-file round-trip harness in internal/provider/golden_test.go with fixtures under testdata/{openai,anthropic,google}/: canonical multi-role request wire bodies (sync+stream) byte-compared; recorded sync JSON + SSE streams (multi-chunk text, tool-call accumulation) vs expected parsed CompletionResponse; streamed deltas must reassemble content; error payloads must fail; decode/re-encode round-trip stability. Regeneration via -update-golden documented in testdata/README.md. Full Docker gate ALL_GREEN (bg task bf2cacb40).",
+  "version": 5,
+  "hash": "713b71f6dbd97edcf4d6891e3f415677c06c6b7776d6e78bdc248c0e4b496bcf"
 }
