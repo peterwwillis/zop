@@ -4,7 +4,7 @@
   "description": "CODE_REVIEW theme 4 completion. fsutil.WriteFileAtomic exists (temp+rename+fsync) and is used by config/webui stores, but gaps remain: (a) chat.Manager.Save/SaveMetadata/Delete are not serialized - Manager.mu only guards auto-state read-modify-write; concurrent web requests race session files. Add Manager-level locking around all file ops. (b) Audit every remaining direct os.WriteFile/WriteFile in internal/ for non-atomic writes (chat sessions, metadata sidecars, folder store, user store) and route through WriteFileAtomic with 0600. Tests: concurrent Save/Delete/Get under -race; interrupted-write leaves prior file intact.",
   "type": "task",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "parent": "ding-f3c85b43",
   "tags": [
@@ -20,7 +20,9 @@
     }
   ],
   "created_at": "2026-08-24T22:33:35.272097933Z",
-  "updated_at": "2026-08-24T23:05:51.428837855Z",
-  "version": 4,
-  "hash": "bcf95cc4d5829bb1166da5562f173b5dd6ccab128e609326c59ba5ee79e8cf05"
+  "updated_at": "2026-08-24T23:09:27.70868529Z",
+  "closed_at": "2026-08-24T23:09:27.70868529Z",
+  "closed_reason": "Complete (981783b). (a) chat.Manager: all exported methods serialize on Manager mutex (was auto-state-only), internal deleteLocked/getMetadataLocked helpers added; -race clean under concurrent Save/Get/Delete/List/metadata. (b) Write-path audit: all persistence stores already use fsutil.WriteFileAtomic 0600; remaining direct writes are scratch/temp/append paths (tts tar extraction, whisper download tmp+rename, transcribe scratch dir, append logger) - no atomicity needed. New tests: TestManagerConcurrentSessionOperations, TestManagerIgnoresStaleTempFiles; prior-file-intact covered by existing fsutil rename-failure test. Full Docker gate ALL_GREEN (bg task bb5110a3d): go test -tags 'whisper tts' ./... + go vet + go build.",
+  "version": 5,
+  "hash": "90048e04766a22dff46be0747adcfd5ecc031f0fdcef4a7364a10d3dab6cc636"
 }
