@@ -3,7 +3,7 @@
   "title": "ARCH-1: persistence hygiene - Manager locking + atomic writes everywhere",
   "description": "CODE_REVIEW theme 4 completion. fsutil.WriteFileAtomic exists (temp+rename+fsync) and is used by config/webui stores, but gaps remain: (a) chat.Manager.Save/SaveMetadata/Delete are not serialized - Manager.mu only guards auto-state read-modify-write; concurrent web requests race session files. Add Manager-level locking around all file ops. (b) Audit every remaining direct os.WriteFile/WriteFile in internal/ for non-atomic writes (chat sessions, metadata sidecars, folder store, user store) and route through WriteFileAtomic with 0600. Tests: concurrent Save/Delete/Get under -race; interrupted-write leaves prior file intact.",
   "type": "task",
-  "priority": 3,
+  "priority": 1,
   "status": "in_progress",
   "assignee": "peterw",
   "parent": "ding-f3c85b43",
@@ -11,8 +11,16 @@
     "architecture",
     "persistence"
   ],
+  "comments": [
+    {
+      "id": "cmt-2fc11118",
+      "author": "ai",
+      "body": "ARCH-1 implementation committed (981783b). (a) chat.Manager: all exported methods (Save/Get/Delete/List/Exists/SaveMetadata/GetMetadata + existing auto-state ops) now serialize on the Manager mutex; internal helpers deleteLocked/getMetadataLocked added. (b) Write-path audit complete: every persistence store (config, webui session/folder/user stores, provider-models cache, chat sessions/meta/auto-state) already routes through fsutil.WriteFileAtomic 0600; remaining direct writes (tts_cgo tar extraction, whisper model download temp, transcribe upload scratch dir, webui append-only logger) are scratch/temp/append paths where atomicity does not apply - no change needed; whisper download already uses tmp+rename semantics with deferred cleanup. New tests: TestManagerConcurrentSessionOperations (overlapping Save/Get/Delete/List/metadata across 8 goroutines, -race clean), TestManagerIgnoresStaleTempFiles (interrupted-write temp leftover never surfaces via List nor affects Get); interrupted-write prior-file-intact already covered by TestWriteFileAtomicRenameFailureLeavesTargetIntact in fsutil. Full Docker gate (test -tags 'whisper tts' + vet + build) launched as bg task bb5110a3d.",
+      "created_at": "2026-08-24T23:05:51.428825622Z"
+    }
+  ],
   "created_at": "2026-08-24T22:33:35.272097933Z",
-  "updated_at": "2026-08-24T23:01:53.839188436Z",
-  "version": 2,
-  "hash": "b3a2ac6263440a3fabaaadeb7a0ea9e17035c6949a1f88e1e5bd2d603fd73f1f"
+  "updated_at": "2026-08-24T23:05:51.428837855Z",
+  "version": 4,
+  "hash": "bcf95cc4d5829bb1166da5562f173b5dd6ccab128e609326c59ba5ee79e8cf05"
 }
