@@ -4,7 +4,7 @@
   "description": "From CODE_REVIEW.md: (M18) SSE client processes data: lines independently (newlines lost) and ignores event: names (server errors rendered as chat text while status says Ready). (M19) Settings Save Config deletes tool_policy/stream from config.toml (editor omits fields; collect step rebuilds from rendered only); tool-policy inputs never read back. (M20) speak() race overlaps unstoppable audio; error paths wipe streamed text; many fetches ignore res.ok; POST /api/folders persists nothing; TTS stream failure returns empty 200.",
   "type": "task",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
@@ -44,7 +44,9 @@
     }
   ],
   "created_at": "2026-08-23T06:59:29.564587524Z",
-  "updated_at": "2026-08-24T20:30:09.118990477Z",
-  "version": 14,
-  "hash": "f690491834cfcea1a83ae46dca83bc352d1e7f9c9862eaebe4940500665ab23a"
+  "updated_at": "2026-08-24T20:32:07.797292788Z",
+  "closed_at": "2026-08-24T20:32:07.797292788Z",
+  "closed_reason": "Complete: all M18-M20 code fixes landed (0bd21e1, 70c9846), Playwright e2e infra restored after being broken since C1 (ENTRYPOINT/compose args, per-run volume reset, image staleness guard in scripts/test-playwright.sh), all 9 baseline failures triaged to root cause and fixed - real bugs (session rename suffix fork ding-d0f9be7d, TTS buffering ding-997007e2, singleflight OOM 2cafe32) plus spec drift (hover-only session actions, translateX sidebar, stop-btn race, in-page fetch). Final state: 53/53 e2e specs pass deterministically + Docker gate ALL_GREEN on HEAD. Remaining open children of ding-7284b2bd: L sweep (ding-a6ef95d8) and architecture refactors (ding-f3c85b43).",
+  "version": 15,
+  "hash": "9c59c0d53c291a472b6025bb948677cac43db14444039734d491e118b2c59365"
 }
