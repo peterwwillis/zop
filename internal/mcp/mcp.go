@@ -61,6 +61,7 @@ func NewClient(ctx context.Context, url string, command string, args ...string) 
 		},
 	}
 	if _, err := c.Initialize(ctx, initReq); err != nil {
+		c.Close()
 		return nil, fmt.Errorf("initializing mcp client: %w", err)
 	}
 
