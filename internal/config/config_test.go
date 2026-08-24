@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/peterwwillis/zop/internal/config"
@@ -463,4 +464,116 @@ func TestResolveModel(t *testing.T) {
 		// Glob doesn't match, keeps model_id as-is
 		assert.Equal(t, "*nonexistent*", m.ModelID)
 	})
+}
+
+// TestLoadRawOnDefaultConfig is the regression test for H9: the shipped
+// default.toml contains scalar-valued sections ([tts] speed = 1.5) that the
+// old triple-nested RawConfig could not decode, breaking `zop config` and
+// web persistence out of the box.
+func TestLoadRawOnDefaultConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if _, err := config.EnsureConfigFile(path); err != nil {
+		t.Fatalf("EnsureConfigFile: %v", err)
+	}
+	raw, err := config.LoadRaw(path)
+	if err != nil {
+		t.Fatalf("LoadRaw on default config failed: %v", err)
+	}
+	if len(raw) == 0 {
+		t.Fatal("LoadRaw returned empty config")
+	}
+}
+
+func TestRawConfigLosslessRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if _, err := config.EnsureConfigFile(path); err != nil {
+		t.Fatalf("EnsureConfigFile: %v", err)
+	}
+
+	raw, err := config.LoadRaw(path)
+	if err != nil {
+		t.Fatalf("LoadRaw: %v", err)
+	}
+
+	// Mutate an agent field through the section helpers.
+	agents := raw.EnsureSection("agents")
+	acfg, ok := agents["default"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("default agent missing or not a table: %T", agents["default"])
+	}
+	acfg["model"] = "mutated-model"
+	agents["default"] = acfg
+
+	if err := config.WriteRaw(path, raw); err != nil {
+		t.Fatalf("WriteRaw: %v", err)
+	}
+
+	// The typed config must still load (valid TOML)...
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("reloading written config: %v", err)
+	}
+	agent, err := cfg.GetAgent("default")
+	if err != nil {
+		t.Fatalf("GetAgent after write: %v", err)
+	}
+	if agent.Model != "mutated-model" {
+		t.Errorf("agent.model = %q, want mutated-model", agent.Model)
+	}
+	// ...and unrelated sections must survive untouched.
+	if cfg.TTS.Speed != 1.5 {
+		t.Errorf("[tts] speed lost during round trip: got %v, want 1.5", cfg.TTS.Speed)
+	}
+	if len(cfg.Models) == 0 {
+		t.Error("[models] entries lost during round trip")
+	}
+	if len(cfg.Templates) == 0 {
+		t.Error("[templates] entries lost during round trip")
+	}
+}
+
+func TestSectionTable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	content := `
+disable_tools = true
+
+[tts]
+speed = 1.5
+
+[agents.alpha]
+model = "m1"
+
+[agents.beta]
+model = "m2"
+`
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := config.LoadRaw(path)
+	if err != nil {
+		t.Fatalf("LoadRaw with scalars and arrays: %v", err)
+	}
+
+	entries, ok := raw.SectionTable("agents")
+	if !ok || len(entries) != 2 {
+		t.Fatalf("SectionTable(agents) = %v, %v; want 2 entries", entries, ok)
+	}
+	if entries["alpha"]["model"] != "m1" {
+		t.Errorf("alpha.model = %v, want m1", entries["alpha"]["model"])
+	}
+
+	// Scalar-valued sections are not tables of entries.
+	if _, ok := raw.SectionTable("tts"); ok {
+		t.Error("SectionTable([tts]) should be false for a scalar section")
+	}
+
+	// Top-level scalars survive a rewrite.
+	if err := config.WriteRaw(path, raw); err != nil {
+		t.Fatalf("WriteRaw: %v", err)
+	}
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), "disable_tools") || !strings.Contains(string(data), "[tts]") {
+		t.Errorf("top-level scalar keys lost on rewrite:\n%s", data)
+	}
 }

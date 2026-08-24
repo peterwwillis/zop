@@ -447,18 +447,14 @@ func persistAgentField(ctrl *zopapp.Controller, field string, value string) erro
 	if err != nil {
 		return fmt.Errorf("loading raw config: %w", err)
 	}
+	agents := raw.EnsureSection("agents")
 	agent := ctrl.ActiveAgent()
-	agents, ok := raw["agents"]
-	if !ok {
-		agents = make(map[string]map[string]interface{})
-		raw["agents"] = agents
-	}
-	acfg, ok := agents[agent]
+	acfg, ok := agents[agent].(map[string]interface{})
 	if !ok {
 		acfg = make(map[string]interface{})
-		agents[agent] = acfg
 	}
 	acfg[field] = value
+	agents[agent] = acfg
 	return config.WriteRaw(path, raw)
 }
 
@@ -470,15 +466,17 @@ func persistAutoloadedModels(ctrl *zopapp.Controller, providerName string, model
 		return fmt.Errorf("loading raw config: %w", err)
 	}
 
-	if raw["models"] == nil {
-		raw["models"] = make(map[string]map[string]interface{})
-	}
+	modelsSection := raw.EnsureSection("models")
 
 	// Remove previously auto-loaded models for this provider
-	for mName, mCfg := range raw["models"] {
-		if auto, ok := mCfg["auto_loaded"]; ok && auto == true {
-			if prov, ok := mCfg["provider"]; ok && prov == providerName {
-				delete(raw["models"], mName)
+	for mName, mCfgVal := range modelsSection {
+		mCfg, ok := mCfgVal.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if auto, ok := mCfg["auto_loaded"].(bool); ok && auto {
+			if prov, ok := mCfg["provider"].(string); ok && prov == providerName {
+				delete(modelsSection, mName)
 			}
 		}
 	}
@@ -492,8 +490,8 @@ func persistAutoloadedModels(ctrl *zopapp.Controller, providerName string, model
 		if modelName == "" {
 			continue
 		}
-		if _, exists := raw["models"][modelName]; !exists {
-			raw["models"][modelName] = map[string]interface{}{
+		if _, exists := modelsSection[modelName]; !exists {
+			modelsSection[modelName] = map[string]interface{}{
 				"model_id":       modelName,
 				"match_mode":     "glob",
 				"max_tokens":     4096,

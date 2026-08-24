@@ -484,3 +484,33 @@ func TestResolvePromptTemplate(t *testing.T) {
 		assert.Equal(t, "You are a shell expert on linux.", systemPrompt)
 	})
 }
+
+// TestConfigSetGetOnDefaultShapeConfig exercises the config mutation commands
+// against a config with default.toml's shape (scalar sections like [tts]),
+// which previously broke because RawConfig could not decode scalars.
+func TestConfigSetGetOnDefaultShapeConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	content := `
+disable_tools = true
+
+[tts]
+speed = 1.5
+
+[agents.default]
+provider = "openai"
+model = "gpt-4o"
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+
+	require.NotPanics(t, func() {
+		cli.Execute([]string{"--config", path, "config", "set", "agents.default.model", "gpt-4o-mini"})
+	})
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "gpt-4o-mini")
+	// Unrelated scalar content must survive the rewrite.
+	assert.Contains(t, string(data), "disable_tools")
+	assert.Contains(t, string(data), "speed = 1.5")
+}

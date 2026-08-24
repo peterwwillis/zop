@@ -135,7 +135,10 @@ type MCPServerConfig struct {
 }
 
 // RawConfig is the untyped config structure used for editing config files.
-type RawConfig map[string]map[string]map[string]interface{}
+// It mirrors the raw TOML structure: top-level keys map to either tables
+// (map[string]interface{}) or plain values (strings, ints, arrays, ...), so
+// sections like [tts] that contain scalars round-trip without data loss.
+type RawConfig map[string]interface{}
 
 // DefaultConfigPath returns the OS-appropriate default config file path.
 func DefaultConfigPath() string {
@@ -464,6 +467,37 @@ func LoadRaw(path string) (RawConfig, error) {
 	return raw, nil
 }
 
+// EnsureSection returns the named section as a mutable table, creating it
+// when missing. The returned map aliases the underlying config so mutations
+// are persisted by WriteRaw.
+func (r RawConfig) EnsureSection(name string) map[string]interface{} {
+	sec, ok := r[name].(map[string]interface{})
+	if !ok || sec == nil {
+		sec = make(map[string]interface{})
+		r[name] = sec
+	}
+	return sec
+}
+
+// SectionTable returns the table-valued entries of a section keyed by entry
+// name. The returned entry maps alias the underlying config, so mutations to
+// them are persisted by WriteRaw; adding or removing entries requires going
+// through the aliased section (see EnsureSection). ok is false when the
+// section is missing, not a table, or contains no sub-tables.
+func (r RawConfig) SectionTable(section string) (map[string]map[string]interface{}, bool) {
+	sec, ok := r[section].(map[string]interface{})
+	if !ok {
+		return nil, false
+	}
+	entries := make(map[string]map[string]interface{})
+	for name, val := range sec {
+		if entry, ok := val.(map[string]interface{}); ok {
+			entries[name] = entry
+		}
+	}
+	return entries, len(entries) > 0
+}
+
 // WriteRaw writes an untyped config structure back to disk.
 func WriteRaw(path string, raw RawConfig) error {
 	if path == "" {
@@ -482,8 +516,8 @@ func WriteRaw(path string, raw RawConfig) error {
 }
 
 func ensureSection(raw RawConfig, name string) {
-	if raw[name] == nil {
-		raw[name] = map[string]map[string]interface{}{}
+	if _, ok := raw[name]; !ok {
+		raw[name] = make(map[string]interface{})
 	}
 }
 

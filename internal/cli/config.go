@@ -238,7 +238,8 @@ func newConfigSetCmd(gf *globalFlags) *cobra.Command {
 			entry, ok := sectionMap[name]
 			if !ok {
 				entry = map[string]interface{}{}
-				sectionMap[name] = entry
+				// Persist the new entry into the aliased section table.
+				raw.EnsureSection(section)[name] = entry
 			}
 			entry[field] = parseConfigValue(args[1])
 			return config.WriteRaw(gf.configFile, raw)
@@ -442,11 +443,14 @@ func configSections() []string {
 
 func configSection(raw config.RawConfig, section string) (map[string]map[string]interface{}, error) {
 	section = strings.ToLower(section)
-	sectionMap, ok := raw[section]
+	entries, ok := raw.SectionTable(section)
 	if !ok {
-		return nil, fmt.Errorf("unknown config section %q", section)
+		if _, exists := raw[section]; !exists {
+			return nil, fmt.Errorf("unknown config section %q", section)
+		}
+		return nil, fmt.Errorf("section %q has no named entries", section)
 	}
-	return sectionMap, nil
+	return entries, nil
 }
 
 func sectionEntries(raw config.RawConfig, section string) (string, []string, error) {
