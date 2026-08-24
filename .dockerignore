@@ -1,0 +1,12 @@
+# Keep junk out of the build context: everything here ends up in `COPY . .`
+# inside the Dockerfile, and stray files have broken the runtime image before
+# (a directory named zop/ made /usr/local/bin/zop a directory).
+.git
+.pi
+.env
+.env.local
+.dockerignore
+.tmp*
+*.output
+zop
+zop-test
