@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"os/exec"
 	"testing"
 
 	"github.com/peterwwillis/zop/internal/config"
@@ -38,7 +39,7 @@ func TestRunCommandTool(t *testing.T) {
 	assert.NotNil(t, tool.Parameters())
 
 	ctx := context.Background()
-	
+
 	// Success case
 	args, _ := json.Marshal(map[string]string{"command": "echo hello"})
 	output, err := tool.Execute(ctx, string(args))
@@ -55,3 +56,69 @@ func TestRunCommandTool(t *testing.T) {
 	_, err = tool.Execute(ctx, "invalid json")
 	assert.Error(t, err)
 }
+
+// Registry.List must return tools in deterministic (sorted) order so tool
+// ordering in LLM prompts does not depend on Go's randomized map iteration.
+func TestRegistryListDeterministicOrder(t *testing.T) {
+	r := NewRegistry()
+	r.Register(&RunCommandTool{}) // name: run_command
+	r.Register(&stubTool{name: "alpha"})
+	r.Register(&stubTool{name: "zulu"})
+	r.Register(&stubTool{name: "mid"})
+
+	var first []string
+	for i := 0; i < 20; i++ {
+		var names []string
+		for _, tl := range r.List() {
+			names = append(names, tl.Name)
+		}
+		if first == nil {
+			first = names
+			assert.Equal(t, []string{"alpha", "mid", "run_command", "zulu"}, first,
+				"List must be sorted by name")
+			continue
+		}
+		assert.Equal(t, first, names, "List order must be stable across calls")
+	}
+}
+
+type stubTool struct{ name string }
+
+func (s *stubTool) Name() string                                        { return s.name }
+func (s *stubTool) Description() string                                 { return "stub" }
+func (s *stubTool) Parameters() interface{}                             { return map[string]interface{}{} }
+func (s *stubTool) Execute(_ context.Context, _ string) (string, error) { return "", nil }
+
+// Command output capture must be bounded: a chatty command cannot exhaust
+// memory via unbounded CombinedOutput().
+func TestRunCommandToolBoundedOutput(t *testing.T) {
+	pc, err := NewPolicyChecker(config.ToolPolicy{
+		AllowList: []config.ToolEntry{{Regex: `.*`}},
+	})
+	require.NoError(t, err)
+	tool := &RunCommandTool{Policy: pc}
+
+	// Normal-sized output still passes through fully.
+	out, err := tool.Execute(context.Background(), `{"command":"echo hello"}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, "hello")
+
+	// Far more than the 1 MiB cap is produced; captured output must stay small
+	// and the truncation must be surfaced as an error.
+	out, err = tool.Execute(context.Background(), `{"command":"yes x | head -c 5000000"}`)
+	require.ErrorIs(t, err, truncatedErr)
+	assert.LessOrEqual(t, len(out), maxCommandOutputBytes+100)
+}
+
+func TestBoundedCombinedOutputTruncationError(t *testing.T) {
+	cmd := exec.CommandContext(context.Background(), "sh", "-c", "yes x | head -c 10000")
+	out, err := boundedCombinedOutput(cmd, 1000)
+	require.ErrorIs(t, err, truncatedErr, "oversized output must be flagged as truncated")
+	assert.Equal(t, 1000, len(out))
+
+	cmd = exec.CommandContext(context.Background(), "sh", "-c", "echo ok")
+	out, err = boundedCombinedOutput(cmd, 1000)
+	require.NoError(t, err)
+	assert.Equal(t, "ok\n", string(out))
+}
+
