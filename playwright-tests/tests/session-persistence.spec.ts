@@ -49,9 +49,23 @@ test('session persists conversation across page reload', async ({ page, context 
   await waitForAppReady(page);
 
   // Verify messages are still displayed after reload
+  const dbg = await page.evaluate(async () => {
+    const [sess, msgs] = await Promise.all([
+      fetch('/api/sessions').then(r => r.json()),
+      fetch('/api/chat/messages').then(r => r.json()),
+    ]);
+    return {
+      current: sess.current,
+      sessions: sess.sessions,
+      folders: (sess.folders || []).map(f => ({ name: f.name, sessions: f.sessions })),
+      roles: (msgs.messages || []).map(m => m.role),
+    };
+  });
+  console.log('DBG post-reload state:', JSON.stringify(dbg));
   const messagesAfterReload = page.locator('#messages .message');
   await expect(messagesAfterReload.first()).toBeVisible();
   const messageCountAfterReload = await messagesAfterReload.count();
+  console.log(`DBG counts: pre=${messageCount} post=${messageCountAfterReload}`);
   expect(messageCountAfterReload).toBeGreaterThanOrEqual(messageCount);
 
   await page.screenshot({ path: './screenshots/session-persistence--messages-restored.png', fullPage: true });
