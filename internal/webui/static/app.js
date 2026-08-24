@@ -186,11 +186,16 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     loginScreen.classList.add('hidden');
     app.classList.remove('hidden');
     setMode('agent');
-    loadConfig();
-    loadMessages();
-    loadSessions();
-    loadCurrentSessionName();
-    loadSettings();
+    // Initial data loads run in parallel; body[data-app-ready] flips once all
+    // of them settle so tests (and slow links) can await a deterministic
+    // "fully rendered" point instead of sleeping.
+    Promise.allSettled([
+      loadConfig(),
+      loadMessages(),
+      loadSessions(),
+      loadCurrentSessionName(),
+      loadSettings()
+    ]).then(() => { document.body.dataset.appReady = 'true'; });
   }
 
   // Sessions
@@ -1239,6 +1244,9 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   });
 
   // Chat title rename
+  // Serialize renames: overlapping blurs could each fetch a stale current
+  // session name and turn one rename into create+create (duplicate entries).
+  let renameInFlight = false;
   chatTitle.addEventListener('keydown', async (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -1246,31 +1254,41 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     }
   });
   chatTitle.addEventListener('blur', async () => {
+    if (renameInFlight) return;
     const newName = chatTitle.value.trim();
     if (!newName || newName === 'New chat') return;
+    renameInFlight = true;
     try {
       const currentSessionRes = await fetch('/api/sessions');
+      if (!currentSessionRes.ok) throw new Error('Failed to load sessions (' + currentSessionRes.status + ')');
       const sessionData = await currentSessionRes.json();
       const currentName = sessionData.current || 'New chat';
       if (currentName === newName) return;
+      let res;
       if (currentName === 'New chat' || currentName === 'mobile' || currentName.startsWith('mobile-')) {
-        await fetch('/api/sessions', {
+        res = await fetch('/api/sessions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: newName })
         });
       } else {
-        await fetch('/api/sessions/' + encodeURIComponent(currentName) + '/rename', {
+        res = await fetch('/api/sessions/' + encodeURIComponent(currentName) + '/rename', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ new_name: newName })
         });
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Rename failed (' + res.status + ')');
       }
       chatTitle.value = newName;
       loadSessions();
     } catch (e) {
       console.error('rename chat', e);
       setStatus('Error renaming chat: ' + e.message, 'error');
+    } finally {
+      renameInFlight = false;
     }
   });
 
@@ -1379,8 +1397,11 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     mediaRecorder.start();
   });
 
-  // Check if already logged in (by trying config endpoint)
-  fetch('/api/config').then(r => {
-    if (r.ok) showApp();
+  // Check if already logged in. /api/auth/check only validates the session
+  // cookie; /api/config would first build a full per-user controller
+  // (provider ListModels, MCP connects, TTS model load), hiding the app for
+  // many seconds after a reload.
+  fetch('/api/auth/check').then(r => r.ok ? r.json() : null).then(data => {
+    if (data && data.authenticated && !data.must_change_password) showApp();
   }).catch(() => {});
 })();

@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestUserStore(t *testing.T) {
@@ -266,4 +268,38 @@ func TestAuthMiddleware(t *testing.T) {
 	if rec.Code == http.StatusUnauthorized {
 		t.Fatal("expected authenticated request to not be 401")
 	}
+}
+
+// /api/auth/check validates the session cookie WITHOUT building a per-user
+// controller, so the SPA can decide between login screen and app instantly.
+func TestHandleAuthCheck(t *testing.T) {
+	srv := newTestServer(t)
+
+	// No cookie -> 401
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/check", nil)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+
+	// Wrong method -> 405
+	cookie := login(t, srv)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/check", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+
+	// Valid session -> 200 with username and no forced password change
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/auth/check", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp map[string]interface{}
+	err := json.NewDecoder(rec.Body).Decode(&resp)
+	require.NoError(t, err)
+	require.Equal(t, true, resp["authenticated"])
+	require.Equal(t, "admin", resp["username"])
+	require.Equal(t, false, resp["must_change_password"])
 }

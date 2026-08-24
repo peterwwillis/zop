@@ -135,6 +135,7 @@ func (s *Server) setupRoutes() {
 
 	// API routes
 	mux.HandleFunc("/api/health", s.handleHealth)
+	mux.HandleFunc("/api/auth/check", s.handleAuthCheck)
 	mux.HandleFunc("/api/login", s.handleLogin)
 	mux.HandleFunc("/api/logout", s.handleLogout)
 	mux.HandleFunc("/api/password", s.handlePassword)
@@ -165,6 +166,29 @@ func (s *Server) setupRoutes() {
 
 	// Wrap with middleware
 	s.handler = recoverMiddleware(loggingMiddleware(s.authMiddleware(mux)))
+}
+
+// handleAuthCheck reports whether the request carries a valid session cookie
+// WITHOUT building a per-user controller. The SPA boot path uses it to decide
+// between the login screen and the app instantly; /api/config would block on
+// NewController (provider ListModels, MCP connects, TTS model load) and leave
+// the app hidden for many seconds after a reload.
+func (s *Server) handleAuthCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	username := s.usernameFromRequest(r)
+	if username == "" {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	mustChange := s.userStore.MustChangePassword(username)
+	writeJSON(w, map[string]interface{}{
+		"authenticated":        true,
+		"username":             username,
+		"must_change_password": mustChange,
+	})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
