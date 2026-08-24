@@ -1,0 +1,17 @@
+{
+  "id": "ding-d0f9be7d",
+  "title": "e2e: chat sessions lose messages / revert to 'New chat' across reload+switch",
+  "description": "Found by restored Playwright suite (44/52, commit 3d17806). Three specs fail: login.spec auth-persist-reload (#chat-title absent after reload), session-persistence reload (messageCountAfterReload \u003c count), switch-sessions preserves history (titleAfterReload == 'New chat'). Suspect H4 per-user session namespacing broke last-session restore or LastSessionStore path. No server-side 5xx seen; needs root-cause in internal/webui/chat.go + sessions.go + app.js.",
+  "type": "task",
+  "priority": 2,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "webui",
+    "e2e"
+  ],
+  "created_at": "2026-08-24T09:19:49.001839744Z",
+  "updated_at": "2026-08-24T09:19:49.001839744Z",
+  "version": 1,
+  "hash": "ec7a2a5759abeafe4ca1a648f78c8a1cda6e4256cc52906a1279194492dc5c59"
+}

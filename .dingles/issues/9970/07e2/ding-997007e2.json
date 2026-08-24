@@ -1,0 +1,17 @@
+{
+  "id": "ding-997007e2",
+  "title": "e2e: /api/tts/stream returns 500 mid-encode on longer texts (ffmpeg context canceled)",
+  "description": "Found by restored Playwright suite (commit 3d17806): tts-debug 'multiple text lengths produce valid OGG' fails; server logs 'TTS ffmpeg encode error: context canceled, stderr:' then 500. r.Context() is canceled while StreamAudio/ffmpeg still running -\u003e client disconnected or timeout interaction. Short texts pass, longer fail. Check webui/tts.go handleTTSStream, http.Server timeouts (H8 added httpSrv), and spec fetch abort behavior.",
+  "type": "task",
+  "priority": 2,
+  "status": "open",
+  "parent": "ding-7284b2bd",
+  "tags": [
+    "tts",
+    "e2e"
+  ],
+  "created_at": "2026-08-24T09:19:49.555860408Z",
+  "updated_at": "2026-08-24T09:19:49.555860408Z",
+  "version": 1,
+  "hash": "3ad2559a3563e07006e74fcbf5d3cef3310a0df272b47d3672ea7a473fb57c34"
+}
