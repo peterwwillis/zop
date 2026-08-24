@@ -46,6 +46,7 @@ type Controller struct {
 	toolRegistry   *tool.Registry
 	toolsEnabled   bool
 	ttsEnabled     bool
+	mcpClients     []*mcp.Client
 }
 
 // ControllerOption configures a Controller during creation.
@@ -768,17 +769,37 @@ func (c *Controller) WaitSpeaker() error {
 	return nil
 }
 
-// Close releases controller resources.
+// Close releases controller resources: MCP clients, TTS speaker, and any
+// other held state. It closes everything even if some resources fail.
 func (c *Controller) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.speaker != nil {
-		return c.speaker.Close()
+
+	var firstErr error
+	for _, client := range c.mcpClients {
+		if err := client.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return nil
+	c.mcpClients = nil
+
+	if c.speaker != nil {
+		if err := c.speaker.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		c.speaker = nil
+	}
+	return firstErr
 }
 
 func (c *Controller) reloadProviderLocked() error {
+	// Release MCP clients from a previous provider load so repeated reloads
+	// do not leak stdio child processes / connections.
+	for _, client := range c.mcpClients {
+		_ = client.Close()
+	}
+	c.mcpClients = nil
+
 	agent, err := c.cfg.GetAgent(c.agentName)
 	if err != nil {
 		return err
@@ -840,8 +861,12 @@ func (c *Controller) reloadProviderLocked() error {
 		wrappers, err := mcp.WrapTools(context.Background(), mcpClient, checker)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to list tools for MCP server %q: %v\n", name, err)
+			// The client connected but yielded no tools; close it so it does
+			// not leak until the next reload or shutdown.
+			_ = mcpClient.Close()
 			continue
 		}
+		c.mcpClients = append(c.mcpClients, mcpClient)
 		for _, w := range wrappers {
 			c.toolRegistry.Register(w)
 		}

@@ -2,6 +2,7 @@ package webui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	zopapp "github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/config"
@@ -811,4 +813,82 @@ func TestHandleLoginMissingPassword(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+// ── Lifecycle (H8) ────────────────────────────────────────────────────
+
+func TestExpiredSessionEvictsController(t *testing.T) {
+	srv := newTestServer(t)
+
+	// Session A stays valid; session B expires while holding a controller.
+	cookieA := login(t, srv)
+	reqA := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	reqA.AddCookie(cookieA)
+	_, err := srv.getUserController(reqA)
+	require.NoError(t, err)
+
+	cookieB := login(t, srv)
+	reqB := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	reqB.AddCookie(cookieB)
+	_, err = srv.getUserController(reqB)
+	require.NoError(t, err)
+	srv.ctrlMu.Lock()
+	require.Len(t, srv.controllers, 2)
+	srv.ctrlMu.Unlock()
+
+	// Expire session B behind the store's back to simulate timeout.
+	srv.userStore.mu.Lock()
+	if sess, ok := srv.userStore.sessions[cookieB.Value]; ok {
+		sess.ExpiresAt = time.Now().Add(-time.Minute)
+	}
+	srv.userStore.mu.Unlock()
+
+	// The next valid request reaps B's abandoned controller.
+	_, err = srv.getUserController(reqA)
+	require.NoError(t, err)
+
+	srv.ctrlMu.Lock()
+	defer srv.ctrlMu.Unlock()
+	require.Len(t, srv.controllers, 1)
+	_, stillThere := srv.controllers[cookieB.Value]
+	require.False(t, stillThere, "expired session's controller should be evicted")
+}
+
+func TestShutdownClosesControllers(t *testing.T) {
+	srv := newTestServer(t)
+
+	cookie := login(t, srv)
+	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	req.AddCookie(cookie)
+	_, err := srv.getUserController(req)
+	require.NoError(t, err)
+	srv.ctrlMu.Lock()
+	require.Len(t, srv.controllers, 1)
+	srv.ctrlMu.Unlock()
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+	// Wait until the http.Server is installed before shutting down.
+	require.Eventually(t, func() bool {
+		srv.ctrlMu.Lock()
+		defer srv.ctrlMu.Unlock()
+		return srv.httpSrv != nil
+	}, 5*time.Second, 10*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, srv.Shutdown(ctx))
+
+	// ListenAndServe must report shutdown as a clean stop, not an error.
+	select {
+	case err := <-errCh:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("ListenAndServe did not return after Shutdown")
+	}
+
+	// All per-session controllers are released.
+	srv.ctrlMu.Lock()
+	defer srv.ctrlMu.Unlock()
+	require.Empty(t, srv.controllers)
 }

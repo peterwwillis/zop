@@ -5,6 +5,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -36,6 +37,7 @@ type Server struct {
 	lastSessionStore    *LastSessionStore
 	controllers         map[string]*userController
 	ctrlMu              sync.Mutex
+	httpSrv             *http.Server
 	modelCache          map[string]modelCacheEntry
 	logManager          *LogManager
 	handler             http.Handler
@@ -82,15 +84,45 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
 }
 
-// ListenAndServe starts the HTTP server.
+// ListenAndServe starts the HTTP server. It returns nil on graceful shutdown
+// so callers do not report http.ErrServerClosed as an error.
 func (s *Server) ListenAndServe() error {
 	log.Printf("[webui] starting server on %s", s.addr)
-	return http.ListenAndServe(s.addr, s)
+	httpSrv := &http.Server{Addr: s.addr, Handler: s}
+	s.ctrlMu.Lock()
+	s.httpSrv = httpSrv
+	s.ctrlMu.Unlock()
+	err := httpSrv.ListenAndServe()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
 }
 
-// Shutdown gracefully shuts down the server.
+// Shutdown gracefully shuts down the HTTP server and releases every
+// per-session controller.
 func (s *Server) Shutdown(ctx context.Context) error {
-	return nil
+	s.ctrlMu.Lock()
+	httpSrv := s.httpSrv
+	s.closeControllersLocked()
+	s.ctrlMu.Unlock()
+
+	var err error
+	if httpSrv != nil {
+		err = httpSrv.Shutdown(ctx)
+	}
+	return err
+}
+
+// closeControllers closes and forgets all per-session controllers; the caller
+// must hold ctrlMu.
+func (s *Server) closeControllersLocked() {
+	for token, uc := range s.controllers {
+		if uc.ctrl != nil {
+			_ = uc.ctrl.Close()
+		}
+		delete(s.controllers, token)
+	}
 }
 
 func (s *Server) setupRoutes() {

@@ -2,13 +2,17 @@ package app
 
 import (
 	"context"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/mark3labs/mcp-go/server"
+
 	"github.com/peterwwillis/zop/internal/config"
+	"github.com/peterwwillis/zop/internal/mcp"
 	"github.com/peterwwillis/zop/internal/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -376,4 +380,91 @@ func TestConcurrentSwitchAndPrompt(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+// newMCPTestServer starts an in-process MCP SSE server for client tests.
+func newMCPTestServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := server.NewMCPServer("test", "0.1.0")
+	ts := server.NewTestServer(srv)
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func TestControllerCloseClosesMCPClients(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	ctrl, err := NewController(configPath, "mobile", "")
+	require.NoError(t, err)
+
+	ts := newMCPTestServer(t)
+	client, err := mcp.NewClient(context.Background(), ts.URL+"/sse", "")
+	require.NoError(t, err)
+
+	ctrl.mu.Lock()
+	ctrl.mcpClients = []*mcp.Client{client}
+	ctrl.mu.Unlock()
+
+	require.NoError(t, ctrl.Close())
+
+	// Close must clear the tracking slice...
+	ctrl.mu.Lock()
+	assert.Empty(t, ctrl.mcpClients)
+	ctrl.mu.Unlock()
+
+	// ...and actually close the underlying connection: using the client
+	// afterwards fails.
+	_, err = client.ListTools(context.Background())
+	assert.Error(t, err)
+}
+
+func TestReloadProviderClosesPreviousMCPClients(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	ctrl, err := NewController(configPath, "mobile", "")
+	require.NoError(t, err)
+	defer func() { _ = ctrl.Close() }()
+
+	ts := newMCPTestServer(t)
+	oldClient, err := mcp.NewClient(context.Background(), ts.URL+"/sse", "")
+	require.NoError(t, err)
+
+	ctrl.mu.Lock()
+	ctrl.mcpClients = []*mcp.Client{oldClient}
+	err = ctrl.reloadProviderLocked()
+	ctrl.mu.Unlock()
+	require.NoError(t, err)
+
+	// The previous provider load's clients must have been released.
+	_, err = oldClient.ListTools(context.Background())
+	assert.Error(t, err, "expected previous MCP client to be closed after reload")
+}
+
+func TestControllerCloseIdempotent(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	ctrl, err := NewController(configPath, "mobile", "", WithTTS(true))
+	require.NoError(t, err)
+
+	require.NoError(t, ctrl.Close())
+	// A second Close must not panic or error.
+	require.NoError(t, ctrl.Close())
 }

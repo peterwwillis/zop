@@ -31,13 +31,17 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	}
 
 	s.ctrlMu.Lock()
-	defer s.ctrlMu.Unlock()
-
+	s.reapControllersLocked()
 	uc, ok := s.controllers[cookie.Value]
 	if ok && uc.ctrl != nil {
+		s.ctrlMu.Unlock()
 		return uc, nil
 	}
+	s.ctrlMu.Unlock()
 
+	// Build the controller OUTSIDE ctrlMu: NewController performs network
+	// I/O (provider ListModels, MCP connects) which would otherwise stall
+	// every other HTTP request waiting on the lock.
 	ctrl, err := zopapp.NewController(s.configPath, sess.Username, "", zopapp.WithTTS(true))
 	if err != nil {
 		return nil, fmt.Errorf("creating controller: %w", err)
@@ -48,9 +52,32 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 			log.Printf("[webui] failed to restore session %q: %v", last, err)
 		}
 	}
+
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
+	if uc, ok := s.controllers[cookie.Value]; ok && uc.ctrl != nil {
+		// Another goroutine built a controller for this token while we were
+		// building ours; discard the duplicate and return the winner.
+		_ = ctrl.Close()
+		return uc, nil
+	}
 	uc = &userController{ctrl: ctrl}
 	s.controllers[cookie.Value] = uc
 	return uc, nil
+}
+
+// reapControllersLocked closes and removes controllers whose web session is
+// gone (expired or deleted), so abandoned sessions do not leak controllers,
+// TTS engines, and MCP clients. GetSession deletes expired sessions as a side
+// effect; calling it here is safe under ctrlMu because UserStore has its own
+// mutex.
+func (s *Server) reapControllersLocked() {
+	for token, uc := range s.controllers {
+		if s.userStore.GetSession(token) == nil && uc.ctrl != nil {
+			_ = uc.ctrl.Close()
+			delete(s.controllers, token)
+		}
+	}
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
