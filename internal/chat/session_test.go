@@ -1,6 +1,11 @@
 package chat_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/peterwwillis/zop/internal/chat"
@@ -185,4 +190,71 @@ func TestMetadataInvalidName(t *testing.T) {
 
 	_, err = m.GetMetadata("bad name")
 	assert.Error(t, err)
+}
+
+// TestListSkipsMetadataFiles is the regression test for H10: metadata
+// sidecars (<name>.meta.json) previously appeared in List() as phantom
+// sessions like "foo.meta" that then failed ValidateName.
+func TestListSkipsMetadataFiles(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	msgs := []provider.Message{{Role: "user", Content: "hi"}}
+	require.NoError(t, m.Save("real-one", msgs))
+	require.NoError(t, m.SaveMetadata("real-one", chat.SessionMetadata{Agent: "default"}))
+
+	names, err := m.List()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"real-one"}, names,
+		"List must not include .meta.json sidecars as sessions")
+}
+
+func TestDeleteRemovesMetadataSidecar(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	require.NoError(t, m.Save("doomed", []provider.Message{{Role: "user", Content: "hi"}}))
+	require.NoError(t, m.SaveMetadata("doomed", chat.SessionMetadata{Agent: "default"}))
+	require.NoError(t, m.Delete("doomed"))
+
+	meta, err := m.GetMetadata("doomed")
+	require.NoError(t, err, "missing metadata is not an error")
+	assert.Nil(t, meta, "metadata should be gone after Delete")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var left []string
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	assert.Empty(t, left, "no files should remain after Delete; got %v", left)
+}
+
+func TestAutoSessionStateConcurrentUpdates(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_ = m.SetLastAutoSession("default", fmt.Sprintf("sess-%02d", i))
+		}(i)
+	}
+	wg.Wait()
+
+	got, err := m.GetLastAutoSession("default")
+	require.NoError(t, err)
+	assert.NotEmpty(t, got, "a value should survive concurrent updates")
+
+	// The stored state file must be valid JSON (not interleaved writes).
+	data, err := os.ReadFile(filepath.Join(dir, ".auto_sessions_state"))
+	require.NoError(t, err)
+	var state struct {
+		LastByAgent map[string]string `json:"last_by_agent"`
+	}
+	require.NoError(t, json.Unmarshal(data, &state), "state file corrupted by concurrent writes")
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/peterwwillis/zop/internal/provider"
 )
@@ -44,6 +45,7 @@ type SessionMetadata struct {
 
 // Manager persists and retrieves chat sessions on the local filesystem.
 type Manager struct {
+	mu  sync.Mutex // serializes auto-state read-modify-write cycles
 	dir string
 }
 
@@ -73,6 +75,8 @@ func (m *Manager) sessionPath(name string) string {
 func (m *Manager) autoStatePath() string {
 	return filepath.Join(m.dir, autoSessionStateFile)
 }
+
+const metadataSuffix = ".meta.json"
 
 func (m *Manager) metadataPath(name string) string {
 	return filepath.Join(m.dir, name+".meta.json")
@@ -170,6 +174,13 @@ func (m *Manager) GetLastAutoSession(agent string) (string, error) {
 	if agent == "" {
 		agent = "default"
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.loadAutoStateLastByAgent(agent)
+}
+
+// loadAutoStateLastByAgent reads the stored value; caller must hold m.mu.
+func (m *Manager) loadAutoStateLastByAgent(agent string) (string, error) {
 	state, err := m.loadAutoState()
 	if err != nil {
 		return "", err
@@ -179,6 +190,8 @@ func (m *Manager) GetLastAutoSession(agent string) (string, error) {
 
 // SetLastAutoSession stores the last auto-managed interactive session name for
 // the provided agent. Passing an empty name clears the mapping.
+// The load-mutate-save cycle is serialized by the Manager mutex so
+// concurrent callers cannot lose each other's updates.
 func (m *Manager) SetLastAutoSession(agent, name string) error {
 	if agent == "" {
 		agent = "default"
@@ -189,6 +202,8 @@ func (m *Manager) SetLastAutoSession(agent, name string) error {
 		}
 	}
 
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	state, err := m.loadAutoState()
 	if err != nil {
 		return err
@@ -256,14 +271,19 @@ func (m *Manager) List() ([]string, error) {
 	}
 	var names []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
-			names = append(names, strings.TrimSuffix(e.Name(), ".json"))
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
 		}
+		// Metadata sidecars (<name>.meta.json) are not sessions.
+		if strings.HasSuffix(e.Name(), metadataSuffix) {
+			continue
+		}
+		names = append(names, strings.TrimSuffix(e.Name(), ".json"))
 	}
 	return names, nil
 }
 
-// Delete removes a session.
+// Delete removes a session and its metadata sidecar.
 func (m *Manager) Delete(name string) error {
 	if err := ValidateName(name); err != nil {
 		return err
@@ -272,5 +292,12 @@ func (m *Manager) Delete(name string) error {
 	if errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("session %q does not exist", name)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// Remove the orphaned metadata file if present.
+	if err := os.Remove(m.metadataPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("removing session metadata %q: %w", name, err)
+	}
+	return nil
 }
