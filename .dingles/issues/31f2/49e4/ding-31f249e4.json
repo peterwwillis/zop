@@ -2,16 +2,25 @@
   "id": "ding-31f249e4",
   "title": "H7: stdin-watcher goroutine leak breaks voice mode and mobile voice input",
   "description": "whisper_cgo.go:206-213: unconditional goroutine reads os.Stdin forever, never stopped when recording ends by silence/max-duration -\u003e goroutine leaked per recording competing for stdin next time; piped stdin EOF stops recording instantly; on Android stdin=/dev/null so RecordAndTranscribe always returns no audio captured (mobile record button never works). Fix: scope watcher to capture window with cancellation; gate behind terminal detection. Related L11: SIGTERM swallowed/SIGINT unregistered. See CODE_REVIEW.md H7.",
-  "type": "bug",
+  "type": "task",
   "priority": 1,
-  "status": "open",
+  "status": "in_progress",
+  "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
     "whisper",
     "mobile"
   ],
+  "comments": [
+    {
+      "id": "cmt-32454d26",
+      "author": "ai",
+      "body": "Implemented: (1) Ctrl-D watcher now gated on isTerminalStdin() - termios ioctl check via stdlib syscall (TCGETS on linux, TIOCGETA on darwin, conservative false elsewhere); /dev/null stdin on mobile and piped stdin no longer abort recordings instantly. (2) Watcher polls with SetReadDeadline so it always exits with the capture - fixes the per-recording goroutine leak and competing readers; if deadlines are unsupported the watcher declines to start rather than leak. Cross-platform builds verified (linux/darwin/windows). Tests: EOF stops recording, done-channel exits cleanly without stopping, non-EOF input ignored, terminal-detection sanity.",
+      "created_at": "2026-08-24T01:05:02.769215242Z"
+    }
+  ],
   "created_at": "2026-08-23T06:58:56.155487187Z",
-  "updated_at": "2026-08-23T06:58:56.155487187Z",
-  "version": 1,
-  "hash": "ae2abb7c86643aa20538a1933394ad91c203777e623573572f20bebd05e1f7a5"
+  "updated_at": "2026-08-24T01:05:02.769221023Z",
+  "version": 4,
+  "hash": "c575ae0b781c0a83a7ba49136e7ce569d0cffd286a8e3dfba1efff8035d9a60b"
 }

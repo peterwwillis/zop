@@ -203,15 +203,15 @@ func recordAndTranscribe(progress func(string), stopOnSilence bool) (string, err
 	defer sigStop()
 
 	// Watch for Ctrl+D (EOF on stdin) to stop recording without exiting.
-	go func() {
-		b := make([]byte, 1)
-		for {
-			if _, err := os.Stdin.Read(b); err != nil {
-				stopRecording()
-				return
-			}
-		}
-	}()
+	// Only real terminals are watched: pipes/files hitting EOF or /dev/null
+	// (as on mobile) would otherwise abort the recording instantly, and an
+	// unwatchable-but-blocking read leaks a goroutine per recording. The
+	// watcher polls with read deadlines so it always exits with the capture.
+	if isTerminalStdin() {
+		stdinWatchDone := make(chan struct{})
+		defer close(stdinWatchDone)
+		go watchStdinEOF(os.Stdin, stdinWatchDone, stopRecording)
+	}
 
 	if stopOnSilence {
 		fmt.Fprintln(os.Stderr, "Recording… calibrating noise floor briefly, then speak (Ctrl-D to stop).")
