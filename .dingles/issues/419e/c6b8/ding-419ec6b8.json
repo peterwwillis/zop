@@ -4,7 +4,7 @@
   "description": "CODE_REVIEW theme 1: internal/cli/root.go inline sendPrompt (~250 lines) and app.Controller.SendPrompt reimplement prompt assembly/tool-loop/persistence with drifting semantics (root cause of M9-M11/H6 class bugs). Extract one shared engine: single Send/Run entry point taking assembled messages + tool registry + stream callback, owning the tool-call loop (dispatch, result messages, iteration cap) and history persistence; CLI root.go and web Controller become thin adapters. Preserve existing behaviors covered by cli_test.go and controller tests (resume metadata application, WithoutSystemMessages on reload, tool loop caps, streaming callbacks). Land AFTER ARCH-4 to avoid churn in Controller internals. Gate: full Docker suite incl -race on app+cli+webui.",
   "type": "task",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "parent": "ding-f3c85b43",
   "depends_on": [
@@ -24,7 +24,9 @@
     }
   ],
   "created_at": "2026-08-24T22:34:18.616845729Z",
-  "updated_at": "2026-08-24T23:27:01.597435371Z",
-  "version": 4,
-  "hash": "51bc20cd769715c338992a51f1f5a7541fa7a116cd4c33d7c4b530f771e24f9e"
+  "updated_at": "2026-08-24T23:30:22.349124882Z",
+  "closed_at": "2026-08-24T23:30:22.349124882Z",
+  "closed_reason": "Complete (77e8d44). Shared prompt/tool-loop engine extracted to internal/engine: owns system-message combining (CombineSystemMessages/WithoutSystemMessages moved, app/cli keep wrappers), transcript assembly, bounded completion/tool-call loop (DefaultMaxToolRounds=25, ErrTooManyToolRounds; previously unbounded on both sides), tool dispatch/formatting, persistence hooks (OnUserMessage/OnTurnEnd) and observation hooks. Controller.SendPrompt + CLI sendPrompt are thin adapters preserving prior save points, TTS ordering, rollover-retry, verbose logs, separators. cli_test/controller tests pass unchanged; new engine suite (10 tests). Full Docker gate ALL_GREEN (bg task ba699525f).",
+  "version": 5,
+  "hash": "8468097c087d9e955c9d54f483cdec9b287fffa59b6874abba990a994d586d17"
 }
