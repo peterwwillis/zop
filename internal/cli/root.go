@@ -20,6 +20,7 @@ import (
 	"github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/chat"
 	"github.com/peterwwillis/zop/internal/config"
+	zopengine "github.com/peterwwillis/zop/internal/engine"
 	"github.com/peterwwillis/zop/internal/mcp"
 	"github.com/peterwwillis/zop/internal/provider"
 	"github.com/peterwwillis/zop/internal/tool"
@@ -569,88 +570,52 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		if prompt == "" {
 			return nil
 		}
-		userMessage := provider.Message{Role: "user", Content: prompt}
 		for attempt := 0; attempt < 2; attempt++ {
 			if gf.verbose {
 				fmt.Fprintf(errOut, "[zop] sending text to AI (%d chars)\n", len(prompt))
 			}
-			currentMessages := app.CombineSystemMessages(append(append([]provider.Message(nil), messages...), userMessage))
-			var resp provider.CompletionResponse
-			for {
-				var tools []provider.Tool
-				if useTools {
-					tools = registry.List()
-				}
-				req := provider.CompletionRequest{
-					Messages:   currentMessages,
-					Model:      modelCfg,
-					Stream:     stream,
-					StreamFunc: streamFn,
-					Tools:      tools,
-				}
-				var rerr error
-				resp, rerr = prov.Complete(context.Background(), req)
-				if rerr != nil {
-					if attempt == 0 && interactive && chatName != "" && sessionMgr != nil && isContextOverflowError(rerr) {
-						if err := rolloverSession(); err != nil {
-							return fmt.Errorf("rolling over context-limited session: %w", err)
-						}
-						continue
-					}
-					return rerr
-				}
-
-				if !stream {
-					fmt.Fprintln(out, resp.Content)
-				} else {
-					fmt.Fprintln(out)
-				}
-
-				currentMessages = append(currentMessages, provider.Message{
-					Role:      "assistant",
-					Content:   resp.Content,
-					ToolCalls: resp.ToolCalls,
-				})
-
-				if len(resp.ToolCalls) == 0 {
-					break
-				}
-
-				// Execute tool calls
-				for _, tc := range resp.ToolCalls {
-					if gf.verbose {
-						fmt.Fprintf(errOut, "[zop] tool call: %s(%s)\n", tc.Name, tc.Arguments)
-					}
-					t, ok := registry.Get(tc.Name)
-					var toolResult string
-					if !ok {
-						toolResult = fmt.Sprintf("Error: tool %q not found", tc.Name)
-					} else {
-						// For run_command, we might want to ask confirmation if not in a special mode,
-						// but the user asked for CLI tool calling support.
-						res, err := t.Execute(context.Background(), tc.Arguments)
-						if err != nil {
-							toolResult = fmt.Sprintf("Error: %v", err)
+			content, updated, rerr := zopengine.Run(context.Background(), prov, registry, messages, prompt, zopengine.Options{
+				Model:        modelCfg,
+				Stream:       stream,
+				StreamFunc:   streamFn,
+				ToolsEnabled: useTools,
+				Hooks: zopengine.Hooks{
+					OnAssistantTurn: func(c string) {
+						if stream {
+							fmt.Fprintln(out)
 						} else {
-							toolResult = res
+							fmt.Fprintln(out, c)
 						}
+					},
+					OnToolCall: func(name, args string) {
+						if gf.verbose {
+							fmt.Fprintf(errOut, "[zop] tool call: %s(%s)\n", name, args)
+						}
+					},
+					OnToolResult: func(n int) {
+						if gf.verbose {
+							fmt.Fprintf(errOut, "[zop] tool result: %d chars\n", n)
+						}
+					},
+					OnToolRound: func() {
+						if stream {
+							fmt.Fprintln(out, "[tool calling...]")
+						}
+					},
+				},
+			})
+			if rerr != nil {
+				if attempt == 0 && interactive && chatName != "" && sessionMgr != nil && isContextOverflowError(rerr) {
+					if err := rolloverSession(); err != nil {
+						return fmt.Errorf("rolling over context-limited session: %w", err)
 					}
-					currentMessages = append(currentMessages, provider.Message{
-						Role:    "tool",
-						ToolID:  tc.ID,
-						Content: toolResult,
-					})
-					if gf.verbose {
-						fmt.Fprintf(errOut, "[zop] tool result: %d chars\n", len(toolResult))
-					}
+					continue
 				}
-				if stream {
-					fmt.Fprintln(out, "[tool calling...]")
-				}
+				return rerr
 			}
 
-			if speaker != nil && resp.Content != "" {
-				if err := speaker.Speak(context.Background(), resp.Content); err != nil {
+			if speaker != nil && content != "" {
+				if err := speaker.Speak(context.Background(), content); err != nil {
 					fmt.Fprintf(errOut, "[zop] warning: could not output voice: %v\n", err)
 				}
 
@@ -669,7 +634,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 				}
 			}
 
-			messages = currentMessages
+			messages = updated
 			if chatName != "" && sessionMgr != nil {
 				if err := sessionMgr.Save(chatName, messages); err != nil {
 					fmt.Fprintf(errOut, "[zop] warning: could not save session: %v\n", err)
@@ -970,13 +935,8 @@ func renderTemplate(name, tmplStr string, data app.TemplateData) (string, bool) 
 }
 
 // WithoutSystemMessages returns history minus system-role messages.
+// Kept as a wrapper for compatibility; the implementation lives in the
+// shared engine package.
 func WithoutSystemMessages(history []provider.Message) []provider.Message {
-	out := make([]provider.Message, 0, len(history))
-	for _, msg := range history {
-		if msg.Role == "system" {
-			continue
-		}
-		out = append(out, msg)
-	}
-	return out
+	return zopengine.WithoutSystemMessages(history)
 }

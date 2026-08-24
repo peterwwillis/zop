@@ -13,6 +13,7 @@ import (
 
 	"github.com/peterwwillis/zop/internal/chat"
 	"github.com/peterwwillis/zop/internal/config"
+	zopengine "github.com/peterwwillis/zop/internal/engine"
 	"github.com/peterwwillis/zop/internal/mcp"
 	"github.com/peterwwillis/zop/internal/provider"
 	"github.com/peterwwillis/zop/internal/tool"
@@ -687,7 +688,9 @@ func (c *Controller) resetMessagesLocked() error {
 }
 
 // SendPrompt sends a prompt to the provider and persists chat history.
-// It handles tool calling loops.
+// Prompt assembly, the tool-call loop, and round caps are owned by the shared
+// engine package; this adapter supplies controller state, persistence hooks,
+// and streaming wiring.
 func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc func(string)) (string, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
@@ -723,88 +726,51 @@ func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc f
 		return "", err
 	}
 
-	userMsg := provider.Message{Role: "user", Content: finalPrompt}
-
 	c.mu.Lock()
-	messages := append([]provider.Message(nil), c.messages...)
 	registry := c.toolRegistry
 	toolsEnabled := c.toolsEnabled
-	messages = append(messages, userMsg)
-	messages = CombineSystemMessages(messages)
-	c.messages = messages
+	base := append([]provider.Message(nil), c.messages...)
 	c.mu.Unlock()
 
-	if sessionMgr != nil && sessionName != "" {
-		if err := sessionMgr.Save(sessionName, messages); err != nil {
-			return "", fmt.Errorf("saving user message: %w", err)
-		}
-	}
-
-	var lastContent string
-	for {
-		var tools []provider.Tool
-		if toolsEnabled {
-			tools = registry.List()
-		}
-		req := provider.CompletionRequest{
-			Messages:   messages,
-			Model:      modelCfg,
-			Stream:     streamFunc != nil,
-			StreamFunc: streamFunc,
-			Tools:      tools,
-		}
-		resp, err := prov.Complete(ctx, req)
-		if err != nil {
-			return "", err
-		}
-
-		messages = append(messages, provider.Message{
-			Role:      "assistant",
-			Content:   resp.Content,
-			ToolCalls: resp.ToolCalls,
-		})
-		lastContent = resp.Content
-
-		if len(resp.ToolCalls) == 0 {
-			break
-		}
-
-		// Execute tool calls
-		for _, tc := range resp.ToolCalls {
-			t, ok := registry.Get(tc.Name)
-			var toolResult string
-			if !ok {
-				toolResult = fmt.Sprintf("Error: tool %q not found", tc.Name)
-			} else {
-				res, err := t.Execute(ctx, tc.Arguments)
-				if err != nil {
-					toolResult = fmt.Sprintf("Error: %v", err)
-				} else {
-					toolResult = res
-				}
+	// commit syncs the in-memory transcript and persists it. The engine calls
+	// it once with the assembled transcript (history + user message) and once
+	// at turn end, matching the previous save points.
+	commit := func(messages []provider.Message) error {
+		c.mu.Lock()
+		c.messages = messages
+		c.mu.Unlock()
+		if sessionMgr != nil && sessionName != "" {
+			if err := sessionMgr.Save(sessionName, messages); err != nil {
+				return err
 			}
-			messages = append(messages, provider.Message{
-				Role:    "tool",
-				ToolID:  tc.ID,
-				Content: toolResult,
-			})
 		}
-		// Stream a separator if we are streaming
-		if streamFunc != nil {
-			streamFunc("\n[tool calling...]\n")
-		}
+		return nil
 	}
 
-	c.mu.Lock()
-	c.messages = messages
-	c.mu.Unlock()
-
-	if sessionMgr != nil && sessionName != "" {
-		if err := sessionMgr.Save(sessionName, messages); err != nil {
-			return lastContent, err
-		}
+	content, _, err := zopengine.Run(ctx, prov, registry, base, finalPrompt, zopengine.Options{
+		Model:        modelCfg,
+		Stream:       streamFunc != nil,
+		StreamFunc:   streamFunc,
+		ToolsEnabled: toolsEnabled,
+		OnUserMessage: func(messages []provider.Message) error {
+			if err := commit(messages); err != nil {
+				return fmt.Errorf("saving user message: %w", err)
+			}
+			return nil
+		},
+		OnTurnEnd: commit,
+		Hooks: zopengine.Hooks{
+			OnToolRound: func() {
+				if streamFunc != nil {
+					streamFunc("\n[tool calling...]\n")
+				}
+			},
+		},
+	})
+	if err != nil {
+		return "", err
 	}
-	return lastContent, nil
+	return content, nil
 }
 
 // Speak converts text to speech and plays it.
@@ -1058,30 +1024,9 @@ func ensureWhisperModelPath() error {
 	return os.Setenv("ZOP_WHISPER_MODEL", defaultWhisperModelPath())
 }
 
+// CombineSystemMessages merges all system-role messages into a single
+// leading system message. Kept as a wrapper for compatibility; the
+// implementation lives in the shared engine package.
 func CombineSystemMessages(messages []provider.Message) []provider.Message {
-	var systemParts []string
-	var others []provider.Message
-
-	for _, m := range messages {
-		if m.Role == "system" {
-			if m.Content != "" {
-				systemParts = append(systemParts, m.Content)
-			}
-		} else {
-			others = append(others, m)
-		}
-	}
-
-	var result []provider.Message
-	if len(systemParts) > 0 {
-		var combined string
-		for i, part := range systemParts {
-			if i > 0 {
-				combined += "\n\n"
-			}
-			combined += part
-		}
-		result = append(result, provider.Message{Role: "system", Content: combined})
-	}
-	return append(result, others...)
+	return zopengine.CombineSystemMessages(messages)
 }
