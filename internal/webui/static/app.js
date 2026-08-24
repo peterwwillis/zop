@@ -267,23 +267,26 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     if (!choice) return;
     const folder = choice.trim();
     try {
+      const checkRes = async (res, what) => {
+        if (!res.ok) throw new Error(what + ' failed (' + res.status + ')');
+      };
       if (folder === 'none' || folder === '') {
-        await fetch('/api/sessions/' + encodeURIComponent(session) + '/move', {
+        checkRes(await fetch('/api/sessions/' + encodeURIComponent(session) + '/move', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ folder: '' })
-        });
+        }), 'Move');
       } else {
-        await fetch('/api/folders', {
+        checkRes(await fetch('/api/folders', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: folder })
-        });
-        await fetch('/api/sessions/' + encodeURIComponent(session) + '/move', {
+        }), 'Create folder');
+        checkRes(await fetch('/api/sessions/' + encodeURIComponent(session) + '/move', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ folder })
-        });
+        }), 'Move');
       }
       loadSessions();
     } catch (e) {
@@ -707,7 +710,10 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       container.querySelectorAll('.config-section-body').forEach(body => {
         const name = body.dataset.name;
         if (!name) return;
-        const fields = {};
+        // Start from the existing entry so fields the editor does not render
+        // (agent stream/tool_policy, model provider tags, etc.) survive a
+        // save instead of being erased from config.toml (M19).
+        const fields = JSON.parse(JSON.stringify((fullConfig[section] || {})[name] || {}));
         body.querySelectorAll('[data-field]').forEach(input => {
           const field = input.dataset.field;
           if (input.type === 'checkbox') {
@@ -743,6 +749,18 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     // disable_tools
     const disableCb = document.getElementById('disable-tools-config');
     if (disableCb) result.disable_tools = disableCb.checked;
+
+    // Tool-policy allow-list edits: read the rendered inputs back into the
+    // policy entries (M19).
+    const tpContainer = document.getElementById('toolpolicy-editor');
+    if (tpContainer && Array.isArray((result.tool_policy || {}).allow_list)) {
+      tpContainer.querySelectorAll('input[data-entry][data-list="allow"][data-field]').forEach(input => {
+        const idx = parseInt(input.dataset.entry, 10);
+        const entry = result.tool_policy.allow_list[idx];
+        if (!entry) return;
+        entry[input.dataset.field] = input.value.trim();
+      });
+    }
 
     return result;
   }
@@ -997,7 +1015,10 @@ const manualControlsModel = document.getElementById('manual-controls-model');
 
     stopSpeech();
 
-    ttsAbortCtrl = new AbortController();
+    // Token-check after every await: if a newer speak() or stopSpeech()
+    // superseded this one, do not start audio (M20).
+    const myCtrl = new AbortController();
+    ttsAbortCtrl = myCtrl;
 
     try {
       console.log('[TTS] fetching audio, text length:', text.length);
@@ -1005,7 +1026,7 @@ const manualControlsModel = document.getElementById('manual-controls-model');
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text }),
-        signal: ttsAbortCtrl.signal
+        signal: myCtrl.signal
       });
 
       if (!res.ok) {
@@ -1013,23 +1034,26 @@ const manualControlsModel = document.getElementById('manual-controls-model');
         console.error('[TTS] fetch failed:', data.error || res.status);
         return;
       }
+      if (ttsAbortCtrl !== myCtrl) return;
 
       const blob = await res.blob();
       console.log('[TTS] received', blob.size, 'bytes, type:', blob.type);
+      if (ttsAbortCtrl !== myCtrl) return;
 
       initAudioContext();
 
       const audioBuf = await ttsCtx.decodeAudioData(await blob.arrayBuffer());
       console.log('[TTS] decoded', audioBuf.duration.toFixed(1), 's at', audioBuf.sampleRate, 'Hz');
+      if (ttsAbortCtrl !== myCtrl) return;
 
       const source = ttsCtx.createBufferSource();
       source.buffer = audioBuf;
       source.connect(ttsCtx.destination);
       source.onended = function() {
-        ttsCurrentAudio = null;
+        if (ttsCurrentAudio === source) ttsCurrentAudio = null;
       };
-      source.start();
       ttsCurrentAudio = source;
+      source.start();
     } catch (e) {
       if (e.name !== 'AbortError') {
         console.error('TTS error:', e);
@@ -1083,21 +1107,36 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let eventName = '';
+      let eventData = '';
+      // SSE events are separated by blank lines; data: lines within one
+      // event join with newlines (M18).
+      const dispatchEvent = () => {
+        if (!eventName && !eventData) return;
+        processSSEEvent(eventName, eventData, assistantMsg);
+        eventName = '';
+        eventData = '';
+      };
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop();
-        for (const line of lines) {
-          processSSELine(line, assistantMsg, fullText);
+        let idx;
+        while ((idx = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, idx).replace(/\r$/, '');
+          buffer = buffer.slice(idx + 1);
+          if (line === '') {
+            dispatchEvent();
+          } else if (line.startsWith(':')) {
+            // SSE comment / keepalive
+          } else if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            eventData += (eventData ? '\n' : '') + line.slice(5).replace(/^ /, '');
+          }
         }
       }
-      if (buffer) {
-        for (const line of buffer.split('\n')) {
-          processSSELine(line, assistantMsg, fullText);
-        }
-      }
+      dispatchEvent();
       setStatus('Ready', 'idle');
       // Refresh session list and update title so sessions appear in sidebar
       loadSessions();
@@ -1108,10 +1147,11 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       }
     } catch (e) {
       if (e.name === 'AbortError') {
-        assistantMsg.textContent += '\n[stopped]';
+        appendToAssistant(assistantMsg, '\n[stopped]');
         setStatus('Response stopped', 'idle');
-      } else {
-        assistantMsg.textContent = 'Error: ' + e.message;
+      } else if (!assistantMsg._sseError) {
+        // Keep already-streamed text; only append the error notice.
+        appendToAssistant(assistantMsg, '\n[Error: ' + e.message + ']');
         setStatus('Error: ' + e.message, 'error');
       }
     } finally {
@@ -1132,9 +1172,26 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     }
   }
 
-  function processSSELine(line, el, fullTextRef) {
-    if (!line.startsWith('data: ')) return;
-    const data = line.slice(6);
+  function appendToAssistant(el, text) {
+    const content = el.querySelector('.message-content');
+    if (content) {
+      content.innerHTML = formatAssistantText((el._fullText || '') + text);
+      el._fullText = (el._fullText || '') + text;
+    } else {
+      el.textContent += text;
+    }
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function processSSEEvent(event, data, el) {
+    if (event === 'error') {
+      el._sseError = true;
+      appendToAssistant(el, '\n[Error: ' + data + ']');
+      setStatus('Error: ' + data, 'error');
+      return;
+    }
+    if (event === 'done' && data === '') return;
+    if (!data) return;
     if (!el._fullText) el._fullText = '';
     el._fullText += data;
     const content = el.querySelector('.message-content');

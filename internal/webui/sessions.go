@@ -16,9 +16,16 @@ import (
 // FolderStore maps session names to folder names, namespaced per web user
 // so users cannot see or modify each other's folder assignments.
 type FolderStore struct {
-	mu      sync.Mutex
-	path    string
-	folders map[string]string // "<user>/<session>" -> folder
+	mu          sync.Mutex
+	path        string
+	assignments map[string]string            // "<user>/<session>" -> folder
+	folders     map[string]map[string]bool   // user -> explicitly created folders
+}
+
+// folderStoreFile is the persisted shape of a FolderStore.
+type folderStoreFile struct {
+	Assignments map[string]string   `json:"assignments"`
+	Folders     map[string][]string `json:"folders"`
 }
 
 func newFolderStore(path string) (*FolderStore, error) {
@@ -29,25 +36,60 @@ func newFolderStore(path string) (*FolderStore, error) {
 		}
 		path = filepath.Join(dir, "zop", "web_folders.json")
 	}
-	fs := &FolderStore{path: path, folders: make(map[string]string)}
+	store := &FolderStore{
+		path:        path,
+		assignments: make(map[string]string),
+		folders:     make(map[string]map[string]bool),
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fs, nil
+			return store, nil
 		}
 		return nil, err
 	}
-	if err := json.Unmarshal(data, &fs.folders); err != nil {
+
+	var file folderStoreFile
+	if err := json.Unmarshal(data, &file); err == nil && (file.Assignments != nil || file.Folders != nil) {
+		if file.Assignments != nil {
+			store.assignments = file.Assignments
+		}
+		for user, list := range file.Folders {
+			set := make(map[string]bool)
+			for _, f := range list {
+				set[f] = true
+			}
+			store.folders[user] = set
+		}
+		return store, nil
+	}
+
+	// Legacy format: flat "<user>/<session>" -> folder map.
+	var legacy map[string]string
+	if err := json.Unmarshal(data, &legacy); err != nil {
 		return nil, fmt.Errorf("parsing folder store: %w", err)
 	}
-	return fs, nil
+	store.assignments = legacy
+	return store, nil
 }
 
 func (f *FolderStore) save() error {
 	if err := os.MkdirAll(filepath.Dir(f.path), 0700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(f.folders, "", "  ")
+	file := folderStoreFile{
+		Assignments: f.assignments,
+		Folders:     make(map[string][]string),
+	}
+	for user, set := range f.folders {
+		list := make([]string, 0, len(set))
+		for folder := range set {
+			list = append(list, folder)
+		}
+		sort.Strings(list)
+		file.Folders[user] = list
+	}
+	data, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -63,7 +105,21 @@ func folderKey(user, session string) string {
 func (f *FolderStore) GetFolder(user, session string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.folders[folderKey(user, session)]
+	return f.assignments[folderKey(user, session)]
+}
+
+// CreateFolder explicitly creates an empty folder for the user.
+func (f *FolderStore) CreateFolder(user, folder string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if folder == "" {
+		return fmt.Errorf("folder name required")
+	}
+	if f.folders[user] == nil {
+		f.folders[user] = make(map[string]bool)
+	}
+	f.folders[user][folder] = true
+	return f.save()
 }
 
 func (f *FolderStore) SetFolder(user, session, folder string) error {
@@ -71,9 +127,9 @@ func (f *FolderStore) SetFolder(user, session, folder string) error {
 	defer f.mu.Unlock()
 	key := folderKey(user, session)
 	if folder == "" {
-		delete(f.folders, key)
+		delete(f.assignments, key)
 	} else {
-		f.folders[key] = folder
+		f.assignments[key] = folder
 	}
 	return f.save()
 }
@@ -82,8 +138,11 @@ func (f *FolderStore) ListFolders(user string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	seen := make(map[string]bool)
+	for folder := range f.folders[user] {
+		seen[folder] = true
+	}
 	prefix := user + "/"
-	for key, folder := range f.folders {
+	for key, folder := range f.assignments {
 		if strings.HasPrefix(key, prefix) {
 			seen[folder] = true
 		}
@@ -99,10 +158,11 @@ func (f *FolderStore) ListFolders(user string) []string {
 func (f *FolderStore) DeleteFolder(user, folder string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	delete(f.folders[user], folder)
 	prefix := user + "/"
-	for key, fldr := range f.folders {
+	for key, fldr := range f.assignments {
 		if fldr == folder && strings.HasPrefix(key, prefix) {
-			delete(f.folders, key)
+			delete(f.assignments, key)
 		}
 	}
 	return f.save()
@@ -113,7 +173,7 @@ func (f *FolderStore) ListByFolder(user string) map[string][]string {
 	defer f.mu.Unlock()
 	result := make(map[string][]string)
 	prefix := user + "/"
-	for key, folder := range f.folders {
+	for key, folder := range f.assignments {
 		if !strings.HasPrefix(key, prefix) {
 			continue
 		}
@@ -406,6 +466,16 @@ func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		req.Name = strings.TrimSpace(req.Name)
+		if req.Name == "" {
+			writeError(w, http.StatusBadRequest, "folder name required")
+			return
+		}
+		// Persist the folder so it survives reloads and appears in lists (M20).
+		if err := s.folderStore.CreateFolder(s.usernameFromRequest(r), req.Name); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		writeJSON(w, map[string]string{"status": "ok", "folder": req.Name})

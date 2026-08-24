@@ -1,10 +1,15 @@
 package webui
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -88,4 +93,72 @@ func TestFolderStoreLoadErrors(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("not json"), 0600))
 	_, err := newFolderStore(path)
 	require.Error(t, err)
+}
+
+// M20: POST /api/folders must persist the folder, not just echo it back.
+func TestCreateFolderPersists(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "folders.json")
+
+	fs, err := newFolderStore(path)
+	require.NoError(t, err)
+
+	require.NoError(t, fs.CreateFolder("alice", "brand-new"))
+	assert.Contains(t, fs.ListFolders("alice"), "brand-new")
+
+	// Survives a reload from disk.
+	fs2, err := newFolderStore(path)
+	require.NoError(t, err)
+	assert.Contains(t, fs2.ListFolders("alice"), "brand-new")
+}
+
+// M19/M20 regression guard: legacy flat-map folder stores load cleanly and
+// keep their assignments visible under the new nested format.
+func TestFolderStoreLegacyFormatLoad(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "folders.json")
+	legacy := `{"alice/work": "projects", "bob/play": "games"}`
+	require.NoError(t, os.WriteFile(path, []byte(legacy), 0600))
+
+	fs, err := newFolderStore(path)
+	require.NoError(t, err)
+	assert.Equal(t, "projects", fs.GetFolder("alice", "work"))
+	assert.Equal(t, "games", fs.GetFolder("bob", "play"))
+	assert.Equal(t, []string{"projects"}, fs.ListFolders("alice"))
+
+	// A save migrates the file to the structured format while keeping data.
+	require.NoError(t, fs.CreateFolder("bob", "media"))
+	fs2, err := newFolderStore(path)
+	require.NoError(t, err)
+	assert.Equal(t, "projects", fs2.GetFolder("alice", "work"))
+	assert.Contains(t, fs2.ListFolders("bob"), "media")
+}
+
+func TestCreateFolderEndpointPersists(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	body, _ := json.Marshal(map[string]string{"name": "my-folder"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/folders", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// The folder shows up in listings...
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/folders", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp struct {
+		Folders []string `json:"folders"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Contains(t, resp.Folders, "my-folder")
+
+	// ...and is persisted to the store on disk.
+	fs2, err := newFolderStore(srv.folderStore.path)
+	require.NoError(t, err)
+	assert.Contains(t, fs2.ListFolders("admin"), "my-folder")
 }
