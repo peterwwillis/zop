@@ -1,0 +1,18 @@
+{
+  "id": "ding-5f8e7419",
+  "title": "ARCH-2: provider golden-file round-trip test harness",
+  "description": "CODE_REVIEW theme 3: each provider engine (openai/openrouter/ollama/azure via openai.go, anthropic.go, google.go) hand-rolls wire translation - the home of C3/H1/H2/H3/M5-M6. wire_test.go has targeted tests but no golden-file round-trip coverage. Add per-provider golden-file fixtures: (a) request marshaling - messages w/ system+user+assistant+tool roles, tool definitions, stream flag -\u003e exact expected JSON; (b) response parsing - sync JSON and streamed SSE chunks (incl tool-call accumulation, multi-chunk text, error payloads) -\u003e expected provider.Message/ToolCall output; (c) round-trip: recorded fixture in -\u003e parsed -\u003e re-marshaled stays stable where format allows. Golden files under internal/provider/testdata/\u003cengine\u003e/. Regeneration helper documented so new cases are cheap to add.",
+  "type": "task",
+  "priority": 3,
+  "status": "open",
+  "parent": "ding-f3c85b43",
+  "tags": [
+    "architecture",
+    "provider",
+    "testing"
+  ],
+  "created_at": "2026-08-24T22:33:48.993364959Z",
+  "updated_at": "2026-08-24T22:33:48.993364959Z",
+  "version": 1,
+  "hash": "3777198b5448764ef0975607d9b494a30f54ecb477e6085a3ccbae8c15e1d874"
+}
