@@ -4,7 +4,7 @@
   "description": "chat.go:27-44 holds ctrlMu across NewController (provider ListModels network call + MCP connects) stalling all requests. Controllers created per cookie only destroyed on explicit logout - expired sessions leak controllers/TTS/MCP clients forever. Server.Shutdown is a no-op and does not own its http.Server. Controller.Close never closes MCP clients. Fix: create outside lock, real http.Server.Shutdown closing all controllers, close MCP clients, reap expired-session controllers. See CODE_REVIEW.md H8.",
   "type": "task",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
@@ -20,7 +20,8 @@
     }
   ],
   "created_at": "2026-08-23T06:58:43.128104611Z",
-  "updated_at": "2026-08-24T01:23:41.480723774Z",
-  "version": 4,
-  "hash": "7d54d1a4529ec882f5aab2b09da34911567dd72c1735f37c6b3a0e93355b3863"
+  "updated_at": "2026-08-24T01:46:02.515933777Z",
+  "closed_at": "2026-08-24T01:46:02.515933777Z",
+  "version": 5,
+  "hash": "761f8fd60e24efc26457700072273e5d47a16aab00176bbca462c84cb7ad4e08"
 }
