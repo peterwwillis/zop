@@ -1,17 +1,11 @@
 package webui
 
 import (
-	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
 
-	"github.com/BurntSushi/toml"
 	"github.com/peterwwillis/zop/internal/config"
-	"github.com/peterwwillis/zop/internal/fsutil"
 )
 
 // orEmptySlice returns s if it is a non-nil slice, else an empty
@@ -213,19 +207,9 @@ func convertNumbers(v interface{}) interface{} {
 	}
 }
 
-// writeConfigMap writes a generic map as TOML to the given path.
+// writeConfigMap writes a generic map as TOML to the given path. It routes
+// through the process-level config write lock so full-config saves (e.g.
+// Settings Save) cannot interleave with other config writers.
 func writeConfigMap(path string, raw map[string]interface{}) error {
-	if path == "" {
-		path = config.DefaultConfigPath()
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return fmt.Errorf("creating config dir: %w", err)
-	}
-
-	var buf bytes.Buffer
-	enc := toml.NewEncoder(&buf)
-	if err := enc.Encode(raw); err != nil {
-		return fmt.Errorf("encoding config: %w", err)
-	}
-	return fsutil.WriteFileAtomic(path, buf.Bytes(), 0600)
+	return config.WriteRaw(path, config.RawConfig(raw))
 }

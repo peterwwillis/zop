@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	_ "embed"
 	"github.com/BurntSushi/toml"
@@ -529,8 +530,24 @@ func (r RawConfig) SectionTable(section string) (map[string]map[string]interface
 	return entries, len(entries) > 0
 }
 
-// WriteRaw writes an untyped config structure back to disk.
+// configWriteMu serializes config writes within this process. Scope is
+// single-process/single-host: all writers (full WriteRaw replacements and
+// UpdateRaw load-mutate-save cycles) take this lock, so concurrent web users
+// saving settings cannot interleave or lose each other's updates.
+var configWriteMu sync.Mutex
+
+// WriteRaw writes an untyped config structure back to disk. The write is
+// serialized against other writers in this process and the file contents are
+// replaced atomically.
 func WriteRaw(path string, raw RawConfig) error {
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
+	return writeRawLocked(path, raw)
+}
+
+// writeRawLocked encodes raw as TOML and atomically replaces path; caller
+// must hold configWriteMu.
+func writeRawLocked(path string, raw RawConfig) error {
 	if path == "" {
 		path = DefaultConfigPath()
 	}
@@ -544,6 +561,24 @@ func WriteRaw(path string, raw RawConfig) error {
 		return fmt.Errorf("encoding config %q: %w", path, err)
 	}
 	return fsutil.WriteFileAtomic(path, buf.Bytes(), 0600)
+}
+
+// UpdateRaw atomically applies fn to the raw config at path: the entire
+// load-mutate-save cycle runs under the process-level config write lock so
+// concurrent updaters (e.g. two web users changing different settings)
+// cannot lose each other's changes. fn may mutate raw in place; if it
+// returns an error nothing is written.
+func UpdateRaw(path string, fn func(raw RawConfig) error) error {
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
+	raw, err := LoadRaw(path)
+	if err != nil {
+		return err
+	}
+	if err := fn(raw); err != nil {
+		return err
+	}
+	return writeRawLocked(path, raw)
 }
 
 func ensureSection(raw RawConfig, name string) {

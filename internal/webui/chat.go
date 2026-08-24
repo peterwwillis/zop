@@ -509,69 +509,66 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 
 // persistAgentField updates a single field for the active agent in the on-disk
 // config so that runtime provider/model changes survive controller recreation.
+// The load-mutate-save cycle is serialized by the process-level config write
+// lock (see config.UpdateRaw) so concurrent users' changes are not lost.
 func persistAgentField(ctrl *zopapp.Controller, field string, value string) error {
 	path := ctrl.ConfigPath()
-	raw, err := config.LoadRaw(path)
-	if err != nil {
-		return fmt.Errorf("loading raw config: %w", err)
-	}
-	agents := raw.EnsureSection("agents")
 	agent := ctrl.ActiveAgent()
-	acfg, ok := agents[agent].(map[string]interface{})
-	if !ok {
-		acfg = make(map[string]interface{})
-	}
-	acfg[field] = value
-	agents[agent] = acfg
-	return config.WriteRaw(path, raw)
+	return config.UpdateRaw(path, func(raw config.RawConfig) error {
+		agents := raw.EnsureSection("agents")
+		acfg, ok := agents[agent].(map[string]interface{})
+		if !ok {
+			acfg = make(map[string]interface{})
+		}
+		acfg[field] = value
+		agents[agent] = acfg
+		return nil
+	})
 }
 
-// persistAutoloadedModels saves autoloaded models for a provider to the config file.
+// persistAutoloadedModels saves autoloaded models for a provider to the
+// config file. Serialized via config.UpdateRaw like all other config writers.
 func persistAutoloadedModels(ctrl *zopapp.Controller, providerName string, models []provider.ModelInfo) error {
 	path := ctrl.ConfigPath()
-	raw, err := config.LoadRaw(path)
-	if err != nil {
-		return fmt.Errorf("loading raw config: %w", err)
-	}
+	return config.UpdateRaw(path, func(raw config.RawConfig) error {
+		modelsSection := raw.EnsureSection("models")
 
-	modelsSection := raw.EnsureSection("models")
-
-	// Remove previously auto-loaded models for this provider
-	for mName, mCfgVal := range modelsSection {
-		mCfg, ok := mCfgVal.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		if auto, ok := mCfg["auto_loaded"].(bool); ok && auto {
-			if prov, ok := mCfg["provider"].(string); ok && prov == providerName {
-				delete(modelsSection, mName)
+		// Remove previously auto-loaded models for this provider
+		for mName, mCfgVal := range modelsSection {
+			mCfg, ok := mCfgVal.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if auto, ok := mCfg["auto_loaded"].(bool); ok && auto {
+				if prov, ok := mCfg["provider"].(string); ok && prov == providerName {
+					delete(modelsSection, mName)
+				}
 			}
 		}
-	}
 
-	// Add new models
-	for _, m := range models {
-		modelName := m.ID
-		if modelName == "" {
-			modelName = m.Name
-		}
-		if modelName == "" {
-			continue
-		}
-		if _, exists := modelsSection[modelName]; !exists {
-			modelsSection[modelName] = map[string]interface{}{
-				"model_id":       modelName,
-				"match_mode":     "glob",
-				"max_tokens":     4096,
-				"temperature":    1.0,
-				"top_p":          1.0,
-				"top_k":          0,
-				"repeat_penalty": 0,
-				"auto_loaded":    true,
-				"provider":       providerName,
+		// Add new models
+		for _, m := range models {
+			modelName := m.ID
+			if modelName == "" {
+				modelName = m.Name
+			}
+			if modelName == "" {
+				continue
+			}
+			if _, exists := modelsSection[modelName]; !exists {
+				modelsSection[modelName] = map[string]interface{}{
+					"model_id":       modelName,
+					"match_mode":     "glob",
+					"max_tokens":     4096,
+					"temperature":    1.0,
+					"top_p":          1.0,
+					"top_k":          0,
+					"repeat_penalty": 0,
+					"auto_loaded":    true,
+					"provider":       providerName,
+				}
 			}
 		}
-	}
-
-	return config.WriteRaw(path, raw)
+		return nil
+	})
 }
