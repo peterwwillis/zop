@@ -16,10 +16,16 @@
       "author": "ai",
       "body": "Root causes found for all 9 baseline failures. REAL BUGS fixed (commits 2455547, d9ab5c7, 5eecb24): (1) RenameSession operated on raw names while saves/loads use agent-suffixed sessionNameLocked() - renames forked history into two files and duplicated sidebar entries; also silently created target files when renaming nonexistent sessions (Manager.Get returns empty, not error). Now resolves base\u003c-\u003esuffixed forms both ways + errors on missing source; verified live: rename admin-default -\u003e math-chat yields ONE file math-chat-default, fresh login restores it with history intact. (2) SPA boot gated showApp() on /api/config which blocks on full controller creation (TTS model load) -\u003e #chat-title hidden \u003e10s after reload; added GET /api/auth/check (cookie-only, 12ms) + body[data-app-ready] readiness flag. (3) /api/tts/stream buffered ALL PCM before headers -\u003e long texts silent until client abort = 500 context-canceled; now streams 200+audio/ogg headers immediately through ffmpeg. The '400 invalid JSON' on tts specs was page.request.fetch mangling POST bodies over remote browser-server WS - specs switched to in-page fetch. SPEC DRIFT fixed (0ee7495): session-actions need row hover, mobile sidebar hides via translateX not display:none, stop-btn race needs delayed response headers. Full go test ./... + vet green locally. Next: Playwright e2e run + Docker gate.",
       "created_at": "2026-08-24T18:44:14.261052978Z"
+    },
+    {
+      "id": "cmt-58ef6023",
+      "author": "ai",
+      "body": "ROOT CAUSE of persistent reload failure found via instrumented e2e run: EVERY e2e chat send was failing server-side with 'openai stream: error 400: could not find suitable inference handler for unsloth/Llama-3.2-1B-Instruct-GGUF' - zop sends the config model_id to llama-swap, which only routes its own model names, and test-config.toml had them diverging. Consequences: handleChatSend returns before lastSessionStore.Set on send errors -\u003e nothing to restore after clearCookies+relogin -\u003e post-reload messages = [system] only (count 1). Masked by weak specs: assistant .message element is appended BEFORE fetch, and sendMessage forces status Ready after stream end even after SSE error events. Fix: test-config.toml model_id now equals the llama-swap routing name; verified via in-container curl that streaming completions work. Also confirmed along the way: singleflight build dedupe works (waiters share one controller), store pointer identical across reads/writes.",
+      "created_at": "2026-08-24T20:26:39.659310354Z"
     }
   ],
   "created_at": "2026-08-24T09:19:49.001839744Z",
-  "updated_at": "2026-08-24T18:44:14.261063778Z",
-  "version": 3,
-  "hash": "f1951d7e85f0354d1cdd5e761a0b669ba3ef38ece98057aa477b5f48af4cc643"
+  "updated_at": "2026-08-24T20:26:39.659310805Z",
+  "version": 5,
+  "hash": "f4133f0729749798683a103863354f3f1a874d324bcd18f82bf47f7cad90fc5d"
 }
