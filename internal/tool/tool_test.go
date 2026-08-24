@@ -121,4 +121,3 @@ func TestBoundedCombinedOutputTruncationError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ok\n", string(out))
 }
-

@@ -8,7 +8,7 @@ import (
 var (
 	reCodeBlock      = regexp.MustCompile("(?s)```.*?```")
 	reLink           = regexp.MustCompile(`\[(.*?)\]\(.*?\)|<(.*?)>`)
-	reLinkInner      = regexp.MustCompile(`\[(.*?)\]\(.*?\)` )
+	reLinkInner      = regexp.MustCompile(`\[(.*?)\]\(.*?\)`)
 	reBacktick       = regexp.MustCompile("`")
 	reHeading        = regexp.MustCompile(`(?m)^#{1,6}\s+`)
 	reBold1          = regexp.MustCompile(`\*\*([^*]+)\*\*`)

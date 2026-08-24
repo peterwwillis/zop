@@ -3,10 +3,10 @@ package webui
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"crypto/tls"
 	"net/http/httptest"
 	"os"
 	"path/filepath"

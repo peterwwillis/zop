@@ -18,8 +18,8 @@ import (
 type FolderStore struct {
 	mu          sync.Mutex
 	path        string
-	assignments map[string]string            // "<user>/<session>" -> folder
-	folders     map[string]map[string]bool   // user -> explicitly created folders
+	assignments map[string]string          // "<user>/<session>" -> folder
+	folders     map[string]map[string]bool // user -> explicitly created folders
 }
 
 // folderStoreFile is the persisted shape of a FolderStore.

@@ -46,5 +46,3 @@ func (s *Server) handleToolsToggle(w http.ResponseWriter, r *http.Request) {
 		"tools_enabled": uc.ctrl.ToolsEnabled(),
 	})
 }
-
-

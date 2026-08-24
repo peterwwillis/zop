@@ -865,7 +865,8 @@ func nextUniqueSessionName(mgr *chat.Manager, prefix string) (string, error) {
 	return "", fmt.Errorf("could not allocate unique session name for prefix %q", prefix)
 }
 
-func ResolvePromptTemplate(prompt string, cfg *config.Config, agent config.AgentConfig, modelCfg config.ModelConfig) (string, string) {	prompt = strings.TrimSpace(prompt)
+func ResolvePromptTemplate(prompt string, cfg *config.Config, agent config.AgentConfig, modelCfg config.ModelConfig) (string, string) {
+	prompt = strings.TrimSpace(prompt)
 	var systemPrompt string
 
 	// Check for @template syntax
