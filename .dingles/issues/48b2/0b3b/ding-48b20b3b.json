@@ -35,10 +35,16 @@
       "author": "peterw",
       "body": "E2E INFRA RESTORED + BASELINE ESTABLISHED (runs 8-19). Playwright e2e was silently broken since C1 (eddc1c6 added ENTRYPOINT [zop]; compose still passed full binary path -\u003e 'unknown flag: --addr'). Fixed, plus: compose now uses args-only command with explicit 0.0.0.0 bind (C2 changed default to 127.0.0.1); test-config.toml model key quoted (unquoted TOML dots nested the table -\u003e empty model_id rejected by M5-M8 validation); config+TTS-cache seeded via named volumes streamed over stdin (colima shared-FS serves stale/truncated inode content for edited files; in-container TTS download fails x509 even with CA certs); runtime image gains ca-certificates; script removes old container before volume rm (stopped container pins volume); Playwright WS endpoint discovered via network gateway (stale hardcoded IP in .env ZOP_E2E_PLAYWRIGHT_WORKS around it with reachability probe); browser-server container attached to ai-agent-lab so remote pages resolve zop-e2e. SPECS UPDATED for C2 auth: admin/admin removed -\u003e script provisions known e2e password via /api/login+/api/password using generated pw from container logs; config volume reset per run for deterministic auth; specs refactored to storageState setup-project so all tests share ONE session/controller (per-test logins OOM'd the 2GB VM: each H4 per-user controller loads TTS stack; ~50 controllers = OOM kill mid-run). RESULT: 44/52 PASS deterministically (2 identical runs), 1.5m faster. REMAINING 9 FAILURES need triage: (a) likely REAL BUGS: session persistence across reload/switch (messages lost, title reverts to New chat - suspect H4 per-user namespacing broke last-session restore) x3 specs; TTS /api/tts/stream 500 on longer texts (ffmpeg 'context canceled' mid-encode - client abort or timeout interaction); login reload persistence. (b) likely SPEC DRIFT: stop-btn visibility (LLM streams too fast), folders-move selector, sessions rename/delete selectors, responsive sidebar CSS. Infra commits incoming.",
       "created_at": "2026-08-24T09:16:24.175341023Z"
+    },
+    {
+      "id": "cmt-d6bd4160",
+      "author": "ai",
+      "body": "E2E suite fully green (53/53, E2E_RC=0) including all tts-debug specs: headers arrive immediately (audio/ogg + X-TTS-Sample-Rate), OGG magic verified for multiple text lengths, long text completes, no client aborts. Fixes: 5eecb24 (streamed responses) + 21ebe66 (test-config model routing) + in-page fetch in specs.",
+      "created_at": "2026-08-24T20:30:09.118987491Z"
     }
   ],
   "created_at": "2026-08-23T06:59:29.564587524Z",
-  "updated_at": "2026-08-24T17:48:48.140115026Z",
-  "version": 12,
-  "hash": "6128b75d15e0bec0fd1ffe798f72c1630db62a0880fdd24fa55eaff5ac1ad413"
+  "updated_at": "2026-08-24T20:30:09.118990477Z",
+  "version": 14,
+  "hash": "f690491834cfcea1a83ae46dca83bc352d1e7f9c9862eaebe4940500665ab23a"
 }
