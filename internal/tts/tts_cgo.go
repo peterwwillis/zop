@@ -41,6 +41,9 @@ type cgoSpeaker struct {
 	sanitizeMarkdown bool
 	chunkSize        int
 	mu               sync.Mutex
+	// speakMu serializes whole Speak/StreamAudio calls so concurrent calls
+	// cannot interleave audio chunks audibly (M17).
+	speakMu sync.Mutex
 }
 
 func newSpeaker(cfg config.TTSConfig) (Speaker, error) {
@@ -101,11 +104,18 @@ func newSpeaker(cfg config.TTSConfig) (Speaker, error) {
 		speed = cfg.Speed
 	}
 
+	// Chunking is enabled by default so arbitrarily long texts do not hit a
+	// single synthesis call; matches the documented default (M15).
+	chunkSize := cfg.ChunkSize
+	if chunkSize <= 0 {
+		chunkSize = defaultChunkSize
+	}
+
 	return &cgoSpeaker{
 		tts:              tts,
 		speed:            speed,
 		sanitizeMarkdown: cfg.SanitizeMarkdown,
-		chunkSize:        cfg.ChunkSize,
+		chunkSize:        chunkSize,
 	}, nil
 }
 
@@ -122,11 +132,20 @@ func (s *cgoSpeaker) Speak(ctx context.Context, text string) error {
 		return nil
 	}
 
+	// Serialize whole utterances; per-chunk locking alone lets concurrent
+	// Speak calls interleave chunks audibly (M17).
+	s.speakMu.Lock()
+	defer s.speakMu.Unlock()
+
 	s.mu.Lock()
+	closed := s.tts == nil
 	speed := s.speed
 	doSanitize := s.sanitizeMarkdown
 	chunkSize := s.chunkSize
 	s.mu.Unlock()
+	if closed {
+		return fmt.Errorf("speaker is closed")
+	}
 
 	if doSanitize {
 		text = sanitizeMarkdown(text)
@@ -193,6 +212,9 @@ func (s *cgoSpeaker) speakChunk(text string, speed float32) error {
 // generateChunk calls the sherpa-onnx C API to synthesize a single text chunk.
 // It must be called with s.mu held.
 func (s *cgoSpeaker) generateChunk(text string, speed float32) ([]float32, int, error) {
+	if s.tts == nil {
+		return nil, 0, fmt.Errorf("speaker is closed")
+	}
 	cText := C.CString(text)
 	defer C.free(unsafe.Pointer(cText))
 
@@ -222,11 +244,18 @@ func (s *cgoSpeaker) StreamAudio(ctx context.Context, text string, w io.Writer) 
 		return 0, nil
 	}
 
+	s.speakMu.Lock()
+	defer s.speakMu.Unlock()
+
 	s.mu.Lock()
+	closed := s.tts == nil
 	speed := s.speed
 	doSanitize := s.sanitizeMarkdown
 	chunkSize := s.chunkSize
 	s.mu.Unlock()
+	if closed {
+		return 0, fmt.Errorf("speaker is closed")
+	}
 
 	if doSanitize {
 		text = sanitizeMarkdown(text)
@@ -287,14 +316,25 @@ func (s *cgoSpeaker) StreamAudio(ctx context.Context, text string, w io.Writer) 
 }
 
 func (s *cgoSpeaker) Wait() error {
-	s.mu.Lock()
-	player := s.player
-	s.mu.Unlock()
-
-	if player != nil {
+	// Wait on the active player and re-check whether it was swapped (a
+	// sample-rate change replaces the player mid-utterance); otherwise we
+	// could return while a newly created player is still playing (M15).
+	for {
+		s.mu.Lock()
+		player := s.player
+		s.mu.Unlock()
+		if player == nil {
+			return nil
+		}
 		player.Wait()
+
+		s.mu.Lock()
+		current := s.player
+		s.mu.Unlock()
+		if current == player {
+			return nil
+		}
 	}
-	return nil
 }
 
 func (s *cgoSpeaker) Close() error {

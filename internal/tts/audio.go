@@ -67,15 +67,25 @@ func (p *audioPlayer) Play(samples []float32) {
 
 func (p *audioPlayer) Wait() {
 	// 1. Wait until queue is empty and all samples have been processed by the callback.
-	start := time.Now()
+	//
+	// A fixed overall cap gives up mid-playback for long utterances (mic
+	// feedback risk), so instead we only bail out when playback appears
+	// STALLED: no progress in the queued sample count for 60s.
+	const stallTimeout = 60 * time.Second
+	var lastRemaining int64 = -1
+	lastProgress := time.Now()
 	for {
 		p.mu.Lock()
 		busy := len(p.queue) > 0 || p.samplesToWait > 0
+		remaining := p.samplesToWait
 		p.mu.Unlock()
 		if !busy {
 			break
 		}
-		if time.Since(start) > 100*time.Second {
+		if remaining != lastRemaining {
+			lastRemaining = remaining
+			lastProgress = time.Now()
+		} else if time.Since(lastProgress) > stallTimeout {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
