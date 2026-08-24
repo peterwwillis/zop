@@ -14,7 +14,9 @@ var (
 	reBold1          = regexp.MustCompile(`\*\*([^*]+)\*\*`)
 	reBold2          = regexp.MustCompile(`__([^_]+)__`)
 	reItalic1        = regexp.MustCompile(`\*([^*]+)\*`)
-	reItalic2        = regexp.MustCompile(`_([^_]+)_`)
+	// Italic underscores only count when not flanked by word characters, so
+	// snake_case identifiers (e.g. my_var_name) are left intact.
+	reItalic2        = regexp.MustCompile(`(^|[^\w])_([^_]+)_([^\w]|$)`)
 	reTaskList       = regexp.MustCompile(`(?m)^\s*[-*+]\s+\[[ xX]\]\s+`)
 	reList           = regexp.MustCompile(`(?m)^\s*[-*+]\s+`)
 	reNumList        = regexp.MustCompile(`(?m)^\s*\d+\.\s+`)
@@ -50,7 +52,7 @@ func sanitizeMarkdown(text string) string {
 	text = reBold1.ReplaceAllString(text, "$1")
 	text = reBold2.ReplaceAllString(text, "$1")
 	text = reItalic1.ReplaceAllString(text, "$1")
-	text = reItalic2.ReplaceAllString(text, "$1")
+	text = reItalic2.ReplaceAllString(text, "$1$2$3")
 
 	// Lists and blockquotes
 	text = reTaskList.ReplaceAllString(text, "  ") // Task lists
