@@ -3,8 +3,9 @@
   "title": "ARCH-5: extract shared prompt/tool-loop engine from root.go + Controller",
   "description": "CODE_REVIEW theme 1: internal/cli/root.go inline sendPrompt (~250 lines) and app.Controller.SendPrompt reimplement prompt assembly/tool-loop/persistence with drifting semantics (root cause of M9-M11/H6 class bugs). Extract one shared engine: single Send/Run entry point taking assembled messages + tool registry + stream callback, owning the tool-call loop (dispatch, result messages, iteration cap) and history persistence; CLI root.go and web Controller become thin adapters. Preserve existing behaviors covered by cli_test.go and controller tests (resume metadata application, WithoutSystemMessages on reload, tool loop caps, streaming callbacks). Land AFTER ARCH-4 to avoid churn in Controller internals. Gate: full Docker suite incl -race on app+cli+webui.",
   "type": "task",
-  "priority": 4,
-  "status": "open",
+  "priority": 1,
+  "status": "in_progress",
+  "assignee": "peterw",
   "parent": "ding-f3c85b43",
   "depends_on": [
     "ding-5fd0c3b8"
@@ -14,8 +15,16 @@
     "cli",
     "app"
   ],
+  "comments": [
+    {
+      "id": "cmt-22f5a5a1",
+      "author": "ai",
+      "body": "ARCH-5 implemented (77e8d44). New internal/engine package owns the shared prompt/tool-loop: CombineSystemMessages/WithoutSystemMessages moved here (app/cli keep compatibility wrappers), transcript assembly, completion/tool-call loop with round cap (DefaultMaxToolRounds=25, ErrTooManyToolRounds - both loops previously unbounded), tool dispatch + result formatting, persistence hooks OnUserMessage/OnTurnEnd, observation hooks (OnAssistantTurn/OnToolCall/OnToolResult/OnToolRound). Controller.SendPrompt rewritten as thin adapter (snapshot -\u003e template -\u003e engine.Run with commit hooks preserving the exact save points); CLI sendPrompt likewise (keeps rollover-retry, TTS ordering: speak before persist as before, verbose logs, per-adapter separators). Behaviors preserved: resume metadata flow, WithoutSystemMessages on reload, streaming wiring; cli_test.go + controller tests pass locally incl -race. New engine test suite covers single turn, system combining, tool loop+hooks, not-found/error tools, round cap, empty prompt no-op, hook failure semantics. Full Docker gate launched as bg task ba699525f. Residual scope note: prompt *source* assembly still differs by design (controller agent user-prompt template vs CLI ZOP.md/base messages) - the drifting part (loop/persistence) is now single-sourced.",
+      "created_at": "2026-08-24T23:27:01.5974296Z"
+    }
+  ],
   "created_at": "2026-08-24T22:34:18.616845729Z",
-  "updated_at": "2026-08-24T22:34:18.616845729Z",
-  "version": 1,
-  "hash": "6c3f36b7aee961295cfde332d43cc70c0096ac5e09498c1ea8f9eea91ea0e5c4"
+  "updated_at": "2026-08-24T23:27:01.597435371Z",
+  "version": 4,
+  "hash": "51bc20cd769715c338992a51f1f5a7541fa7a116cd4c33d7c4b530f771e24f9e"
 }
