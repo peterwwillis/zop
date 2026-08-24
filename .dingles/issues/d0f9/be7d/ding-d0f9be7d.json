@@ -3,15 +3,23 @@
   "title": "e2e: chat sessions lose messages / revert to 'New chat' across reload+switch",
   "description": "Found by restored Playwright suite (44/52, commit 3d17806). Three specs fail: login.spec auth-persist-reload (#chat-title absent after reload), session-persistence reload (messageCountAfterReload \u003c count), switch-sessions preserves history (titleAfterReload == 'New chat'). Suspect H4 per-user session namespacing broke last-session restore or LastSessionStore path. No server-side 5xx seen; needs root-cause in internal/webui/chat.go + sessions.go + app.js.",
   "type": "task",
-  "priority": 2,
+  "priority": 1,
   "status": "open",
   "parent": "ding-7284b2bd",
   "tags": [
     "webui",
     "e2e"
   ],
+  "comments": [
+    {
+      "id": "cmt-acb6f3ef",
+      "author": "ai",
+      "body": "Root causes found for all 9 baseline failures. REAL BUGS fixed (commits 2455547, d9ab5c7, 5eecb24): (1) RenameSession operated on raw names while saves/loads use agent-suffixed sessionNameLocked() - renames forked history into two files and duplicated sidebar entries; also silently created target files when renaming nonexistent sessions (Manager.Get returns empty, not error). Now resolves base\u003c-\u003esuffixed forms both ways + errors on missing source; verified live: rename admin-default -\u003e math-chat yields ONE file math-chat-default, fresh login restores it with history intact. (2) SPA boot gated showApp() on /api/config which blocks on full controller creation (TTS model load) -\u003e #chat-title hidden \u003e10s after reload; added GET /api/auth/check (cookie-only, 12ms) + body[data-app-ready] readiness flag. (3) /api/tts/stream buffered ALL PCM before headers -\u003e long texts silent until client abort = 500 context-canceled; now streams 200+audio/ogg headers immediately through ffmpeg. The '400 invalid JSON' on tts specs was page.request.fetch mangling POST bodies over remote browser-server WS - specs switched to in-page fetch. SPEC DRIFT fixed (0ee7495): session-actions need row hover, mobile sidebar hides via translateX not display:none, stop-btn race needs delayed response headers. Full go test ./... + vet green locally. Next: Playwright e2e run + Docker gate.",
+      "created_at": "2026-08-24T18:44:14.261052978Z"
+    }
+  ],
   "created_at": "2026-08-24T09:19:49.001839744Z",
-  "updated_at": "2026-08-24T09:19:49.001839744Z",
-  "version": 1,
-  "hash": "ec7a2a5759abeafe4ca1a648f78c8a1cda6e4256cc52906a1279194492dc5c59"
+  "updated_at": "2026-08-24T18:44:14.261063778Z",
+  "version": 3,
+  "hash": "f1951d7e85f0354d1cdd5e761a0b669ba3ef38ece98057aa477b5f48af4cc643"
 }

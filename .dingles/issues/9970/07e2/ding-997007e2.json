@@ -3,15 +3,23 @@
   "title": "e2e: /api/tts/stream returns 500 mid-encode on longer texts (ffmpeg context canceled)",
   "description": "Found by restored Playwright suite (commit 3d17806): tts-debug 'multiple text lengths produce valid OGG' fails; server logs 'TTS ffmpeg encode error: context canceled, stderr:' then 500. r.Context() is canceled while StreamAudio/ffmpeg still running -\u003e client disconnected or timeout interaction. Short texts pass, longer fail. Check webui/tts.go handleTTSStream, http.Server timeouts (H8 added httpSrv), and spec fetch abort behavior.",
   "type": "task",
-  "priority": 2,
+  "priority": 1,
   "status": "open",
   "parent": "ding-7284b2bd",
   "tags": [
     "tts",
     "e2e"
   ],
+  "comments": [
+    {
+      "id": "cmt-30b78fd7",
+      "author": "ai",
+      "body": "Fixed in 5eecb24: handleTTSStream buffered the whole utterance before responding; longer texts left clients silent until timeout/abort -\u003e r.Context() canceled mid-ffmpeg -\u003e 500. Now streams: 200 + audio/ogg + X-TTS-Sample-Rate headers flush immediately, PCM feeds ffmpeg stdin as synthesized, output flushes per chunk to the client. Verified live (stub build): headers arrive immediately. Note for triage history: the '400 invalid JSON' variant seen in later runs was NOT the server - page.request.fetch over remote browser-server WS mangled POST bodies; tts-debug.spec now fetches from inside the page and asserts real OGG data.",
+      "created_at": "2026-08-24T18:44:23.546194214Z"
+    }
+  ],
   "created_at": "2026-08-24T09:19:49.555860408Z",
-  "updated_at": "2026-08-24T09:19:49.555860408Z",
-  "version": 1,
-  "hash": "3ad2559a3563e07006e74fcbf5d3cef3310a0df272b47d3672ea7a473fb57c34"
+  "updated_at": "2026-08-24T18:44:23.546195025Z",
+  "version": 3,
+  "hash": "27c5ef1b31f6efee28794148a8996db8ced2223db138a28e88eba1a76fb81ada"
 }
