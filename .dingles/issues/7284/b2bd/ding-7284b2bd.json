@@ -2,11 +2,19 @@
   "id": "ding-7284b2bd",
   "title": "Remediate code review findings (CODE_REVIEW.md)",
   "description": "Fix all findings from the full code review documented in CODE_REVIEW.md at repo root. Work proceeds in the suggested fix order: security criticals first, then broken core features (provider tool calling), small high-impact logic bugs, locking/lifecycle, mediums by subsystem, architectural refactors last.",
-  "type": "epic",
-  "priority": 0,
+  "type": "task",
+  "priority": 1,
   "status": "open",
+  "comments": [
+    {
+      "id": "cmt-de77fb4c",
+      "author": "ai",
+      "body": "=== SESSION HANDOFF: OVERALL PROGRESS ===\nCLOSED (all committed to main, each with tests, full Docker gate green): C1 ding-4a504e68 (Zip Slip + staged install), C2 ding-50d5af37 (admin/admin removal, localhost bind, forced pw change, rate limiting), C3 ding-8d09781f (JSON tags + legacy session compat), H1/H2/H3 (provider tool roles + streamed tool calls) + daf618cb (wire-contract tests in internal/provider/wire_test.go), H5 ding-11518225 (CircularBuffer), H9 ding-d07a625a (RawConfig lossless), H10 ding-c9ede8fd (List/Delete/meta + auto-state mutex), H7 ding-31f249e4 (stdin watcher terminal-gated + deadline-driven; new files tty_*.go, stdin_watch.go), H6 ding-b0a00edc (promptState snapshots, Config() copy, ReplaceAutoLoadedModels, ErrSendInProgress TryLock).\n\nIN PROGRESS: H8 ding-50ab522f - see handoff comment on that ticket (~25% done, mcp.go part committed).\n\nNOT STARTED (in suggested order): H4 ding-805d3f0f (per-user web session isolation: namespace sessions per username under config dir, ownership checks on move/delete/list incl. FolderStore); M-tasks ding-52475ba7 (M1-M4 security/policy), ding-37e88e70 (M5-M8 provider params/status/validation), ding-9e37eadf (M9-M14 CLI/app), ding-fadad4fa (M15-M17 TTS/audio), ding-48b20b3b (M18-M20 frontend - NOTE needs Playwright VM re-enabled for e2e); ding-a6ef95d8 (L sweep); ding-f3c85b43 (architecture refactors). Details for every finding are in CODE_REVIEW.md at repo root.\n\nENVIRONMENT NOTES:\n- Test gate REQUIRES docker context 'colima-ai-agent-1' (default ctx has no network). Command pattern documented on ding-50ab522f comment. Do NOT use --cap-drop ALL with colima bind mounts (breaks reads).\n- Host cannot compile tts cgo (no sherpa headers) but plain 'go build/test' works for non-tts packages using stubs; -race works locally for app/webui/chat.\n- One flaky incident: webui test package timed out once post-VM-restart (real-network call in TestHandleModels hung); passed normally on reruns - environmental, not code.\n\nPROCESS CONVENTIONS USED: claim ticket -\u003e implement + tests -\u003e full Docker gate must be ALL_GREEN -\u003e separate commit per finding referencing review ID -\u003e dingles close --reason. CODE_REVIEW.md has the full findings list w/ file:line refs and suggested fix order.",
+      "created_at": "2026-08-24T01:24:05.267456855Z"
+    }
+  ],
   "created_at": "2026-08-23T06:56:31.684433742Z",
-  "updated_at": "2026-08-23T06:56:31.684433742Z",
-  "version": 1,
-  "hash": "6a8207d07d4dec81de01ec03ce5d80fd8ec50d07bf73fb7cc3682dd61198ba18"
+  "updated_at": "2026-08-24T01:24:05.267457736Z",
+  "version": 3,
+  "hash": "b2f84eb06b55a26d2a650a6b7cb03ce4674fe3637b5f03be8f7ebdb0ba671ff3"
 }

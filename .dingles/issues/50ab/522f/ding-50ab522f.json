@@ -2,16 +2,25 @@
   "id": "ding-50ab522f",
   "title": "H8: WebUI locking/lifecycle: ctrlMu held across network I/O; controllers leak; Shutdown no-op",
   "description": "chat.go:27-44 holds ctrlMu across NewController (provider ListModels network call + MCP connects) stalling all requests. Controllers created per cookie only destroyed on explicit logout - expired sessions leak controllers/TTS/MCP clients forever. Server.Shutdown is a no-op and does not own its http.Server. Controller.Close never closes MCP clients. Fix: create outside lock, real http.Server.Shutdown closing all controllers, close MCP clients, reap expired-session controllers. See CODE_REVIEW.md H8.",
-  "type": "bug",
+  "type": "task",
   "priority": 1,
-  "status": "open",
+  "status": "in_progress",
+  "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
     "webui",
     "lifecycle"
   ],
+  "comments": [
+    {
+      "id": "cmt-d9b21d6e",
+      "author": "ai",
+      "body": "=== SESSION HANDOFF (H8 in progress, ~25% done) ===\nDONE \u0026 COMMITTED (commit 'mcp: close client when Initialize fails...'):\n- internal/mcp/mcp.go NewClient() now calls c.Close() when Initialize fails (was leaking stdio child processes / SSE connections).\n\nREMAINING WORK for H8 (all files identified):\n1. internal/webui/chat.go getUserController(): ctrlMu is held across zopapp.NewController() which does network I/O (provider ListModels + MCP connects), stalling all requests. Fix: check map under lock; build controller OUTSIDE the lock; re-lock and insert (if another goroutine inserted first, close the duplicate and return the winner). Note: s.lastSessionStore.Get + ctrl.SwitchSession happen during build - keep outside lock.\n2. Controller eviction: expired/abandoned sessions leak full controllers forever (only explicit POST /api/logout cleans up). Add reapControllersLocked() called at top of getUserController under ctrlMu: for token, uc := range s.controllers { if s.userStore.GetSession(token)==nil { uc.ctrl.Close(); delete(s.controllers, token) } }. GetSession deletes expired sessions as a side effect - safe to call under ctrlMu (different mutex).\n3. internal/webui/server.go: ListenAndServe uses bare http.ListenAndServe and Shutdown(ctx) returns nil without doing anything. Add httpSrv *http.Server field; ListenAndServe assigns it (Addr: s.addr, Handler: s) and maps http.ErrServerClosed -\u003e nil return (cli/web.go RunE would otherwise report an error on shutdown); Shutdown(ctx) calls httpSrv.Shutdown(ctx) then closes+deletes every controller under ctrlMu.\n4. internal/app/controller.go: track MCP clients so Close() can free them. reloadProviderLocked creates mcp.Client instances (only wrappers are kept). Add field mcpClients []*mcp.Client; at start of reloadProviderLocked close+nil old slice; append each new client; Close() closes them before/after speaker.Close(). NOTE Close() currently returns early after speaker.Close() if speaker != nil - restructure to close everything.\n\nVERIFICATION: make-style gate used throughout session: docker --context colima-ai-agent-1 build --target test -t zop-test . \u0026\u0026 docker run --rm --security-opt no-new-privileges:true zop-test sh -c \"go test -tags 'whisper tts' -count=1 -timeout 25m ./... \u0026\u0026 go vet -tags 'whisper tts' ./... \u0026\u0026 go build -tags 'whisper tts' ./...\" (expect ALL_GREEN). Suggested tests: TestShutdownClosesControllers, TestExpiredSessionEvictsController (manually expire via srv.userStore.sessions[t].ExpiresAt - same package), assert s.controllers emptied.",
+      "created_at": "2026-08-24T01:23:41.480722832Z"
+    }
+  ],
   "created_at": "2026-08-23T06:58:43.128104611Z",
-  "updated_at": "2026-08-23T06:58:43.128104611Z",
-  "version": 1,
-  "hash": "2b58c52eb239c17a100cd105dee656cb7c713f4a0e473124a73d37adc3a5ffc4"
+  "updated_at": "2026-08-24T01:23:41.480723774Z",
+  "version": 4,
+  "hash": "7d54d1a4529ec882f5aab2b09da34911567dd72c1735f37c6b3a0e93355b3863"
 }
