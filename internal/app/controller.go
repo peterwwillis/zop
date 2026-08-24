@@ -553,6 +553,31 @@ func (c *Controller) ResetSession() error {
 	return c.resetMessagesLocked()
 }
 
+// ResolveSessionName returns the stored (agent-suffixed) form of a session
+// name: an exact match on the active base (or its already-suffixed form)
+// resolves to the current stored name; any other unsuffixed name gets the
+// active agent suffix. Web handlers use this so folder assignments and last-
+// session bookkeeping reference the same names the session files use.
+func (c *Controller) ResolveSessionName(name string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.resolveSessionNameLocked(name)
+}
+
+func (c *Controller) resolveSessionNameLocked(name string) string {
+	suffixed := c.sessionNameLocked()
+	if name == c.sessionBase || name == suffixed {
+		return suffixed
+	}
+	if c.agentName != "" && !strings.HasSuffix(name, "-"+c.agentName) {
+		candidate := name + "-" + c.agentName
+		if chat.ValidateName(candidate) == nil {
+			return candidate
+		}
+	}
+	return name
+}
+
 // RenameSession renames a session file from old to new.
 //
 // Session names are agent-suffixed internally (see sessionNameLocked): with an
@@ -568,18 +593,14 @@ func (c *Controller) RenameSession(old, new string) error {
 		return fmt.Errorf("session manager not available")
 	}
 
-	// Resolve old to its stored (suffixed) form when it names the current base.
-	oldStored := old
-	if old == c.sessionBase {
-		oldStored = c.sessionNameLocked()
-	}
-	// Resolve new to its stored form so subsequent saves keep using one file.
-	newStored := new
-	if c.agentName != "" && !strings.HasSuffix(new, "-"+c.agentName) {
-		candidate := new + "-" + c.agentName
-		if chat.ValidateName(candidate) == nil {
-			newStored = candidate
-		}
+	// Resolve both names to their stored (suffixed) forms so subsequent
+	// saves keep using one file.
+	oldStored := c.resolveSessionNameLocked(old)
+	newStored := c.resolveSessionNameLocked(new)
+	if oldStored == newStored {
+		// No-op rename to the same stored name; Save+Delete of the same path
+		// would destroy the transcript.
+		return nil
 	}
 
 	found, err := c.sessionMgr.Exists(oldStored)

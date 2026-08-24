@@ -325,7 +325,7 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Folder != "" {
-		_ = s.folderStore.SetFolder(s.usernameFromRequest(r), req.Name, req.Folder)
+		_ = s.folderStore.SetFolder(s.usernameFromRequest(r), uc.ctrl.ResolveSessionName(req.Name), req.Folder)
 	}
 	// Persist the last active session for this user
 	if username := s.usernameFromRequest(r); username != "" {
@@ -385,7 +385,7 @@ func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	_ = s.folderStore.SetFolder(s.usernameFromRequest(r), name, "")
+	_ = s.folderStore.SetFolder(s.usernameFromRequest(r), uc.ctrl.ResolveSessionName(name), "")
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
@@ -399,6 +399,11 @@ func (s *Server) handleSessionMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "name required")
 		return
 	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	var req struct {
 		Folder string `json:"folder"`
 	}
@@ -406,7 +411,9 @@ func (s *Server) handleSessionMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if err := s.folderStore.SetFolder(s.usernameFromRequest(r), name, req.Folder); err != nil {
+	// Store the resolved (suffixed) name so folder entries always match the
+	// session files the sidebar lists.
+	if err := s.folderStore.SetFolder(s.usernameFromRequest(r), uc.ctrl.ResolveSessionName(name), req.Folder); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -439,16 +446,20 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	folder := s.folderStore.GetFolder(s.usernameFromRequest(r), oldName)
-	if folder != "" {
-		user := s.usernameFromRequest(r)
-		_ = s.folderStore.SetFolder(user, oldName, "")
-		_ = s.folderStore.SetFolder(user, req.NewName, folder)
+	// Folder and last-session bookkeeping must use the stored (agent-suffixed)
+	// session names; raw names here created phantom sidebar entries pointing
+	// at transcripts that do not exist on disk.
+	user := s.usernameFromRequest(r)
+	oldStored := uc.ctrl.ResolveSessionName(oldName)
+	newStored := uc.ctrl.ResolveSessionName(req.NewName)
+	if folder := s.folderStore.GetFolder(user, oldStored); folder != "" {
+		_ = s.folderStore.SetFolder(user, oldStored, "")
+		_ = s.folderStore.SetFolder(user, newStored, folder)
 	}
 	// Update last session reference if the renamed session was the current one
-	if username := s.usernameFromRequest(r); username != "" {
-		if current := s.lastSessionStore.Get(username); current == oldName {
-			if err := s.lastSessionStore.Set(username, req.NewName); err != nil {
+	if user != "" {
+		if current := s.lastSessionStore.Get(user); current == oldStored || current == oldName {
+			if err := s.lastSessionStore.Set(user, newStored); err != nil {
 				log.Printf("[webui] failed to persist last session: %v", err)
 			}
 		}

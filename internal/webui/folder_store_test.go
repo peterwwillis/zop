@@ -3,10 +3,12 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -161,4 +163,63 @@ func TestCreateFolderEndpointPersists(t *testing.T) {
 	fs2, err := newFolderStore(srv.folderStore.path)
 	require.NoError(t, err)
 	assert.Contains(t, fs2.ListFolders("admin"), "my-folder")
+}
+
+// Regression (ding-d0f9be7d): renaming a session that belongs to a folder
+// must reassign the folder entry under the session's STORED (agent-suffixed)
+// name. Recording the raw request name made the sidebar list a phantom
+// transcript that did not exist on disk, alongside the real one.
+func TestSessionRenameReassignsFolderUnderStoredName(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	do := func(method, path string, body map[string]string) *httptest.ResponseRecorder {
+		var rd io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rd = bytes.NewReader(b)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, rd)
+		req.AddCookie(cookie)
+		srv.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "%s %s: %s", method, path, rec.Body.String())
+		return rec
+	}
+
+	// Create a session and move it into a folder.
+	do(http.MethodPost, "/api/sessions", map[string]string{"name": "work-session"})
+	do(http.MethodPost, "/api/sessions/work-session/move", map[string]string{"folder": "projects"})
+
+	// Rename it.
+	do(http.MethodPost, "/api/sessions/work-session/rename", map[string]string{"new_name": "renamed"})
+
+	// The listing must show exactly one item for the renamed session: no raw-
+	// named phantom next to the stored (suffixed) file.
+	rec := do(http.MethodGet, "/api/sessions", nil)
+	var resp struct {
+		Current string `json:"current"`
+		Folders []struct {
+			Name     string   `json:"name"`
+			Sessions []string `json:"sessions"`
+		} `json:"folders"`
+		Sessions []string `json:"sessions"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+	count := 0
+	for _, f := range resp.Folders {
+		for _, sess := range f.Sessions {
+			if strings.Contains(sess, "renamed") {
+				count++
+				assert.True(t, strings.HasPrefix(sess, "renamed"), "entry should carry the agent suffix: %q", sess)
+			}
+		}
+	}
+	for _, sess := range resp.Sessions {
+		if strings.Contains(sess, "renamed") {
+			count++
+		}
+	}
+	assert.Equal(t, 1, count, "expected exactly one sidebar entry for the renamed session, got %+v", resp)
 }
