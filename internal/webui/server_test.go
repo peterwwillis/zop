@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"crypto/tls"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	zopapp "github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/config"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1057,4 +1059,97 @@ func TestHandleTranscribeBodyTooLarge(t *testing.T) {
 	req.AddCookie(cookie)
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// ── L-sweep behaviors ─────────────────────────────────────────────────
+
+// Missing or invalid session cookies must yield 401 (not 500) across the
+// authenticated API surface.
+func TestAuthErrorsReturn401(t *testing.T) {
+	srv := newTestServer(t)
+
+	paths := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/messages"},
+		{http.MethodGet, "/api/config/full"},
+		{http.MethodGet, "/api/sessions"},
+		{http.MethodGet, "/api/models"},
+	}
+	for _, p := range paths {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(p.method, p.path, nil)
+		srv.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code,
+			"missing cookie on %s %s must be 401", p.method, p.path)
+	}
+
+	// Invalid token is also 401.
+	cookie := login(t, srv)
+	bad := *cookie
+	bad.Value = "forged-token"
+	for _, p := range paths {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(p.method, p.path, nil)
+		req.AddCookie(&bad)
+		srv.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code,
+			"invalid cookie on %s %s must be 401", p.method, p.path)
+	}
+}
+
+// GET /api/config/full is read-only: non-GET methods are rejected.
+func TestHandleConfigFullRejectsNonGet(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/config/full", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+}
+
+// Empty tool-policy lists in /api/config/full must marshal as [] not null.
+func TestHandleConfigFullEmptyListsAreArrays(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/config/full", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	policy, ok := raw["tool_policy"]
+	require.True(t, ok, "tool_policy key missing")
+	assert.NotContains(t, string(policy), ": null",
+		"empty policy lists must serialize as [] not null: %s", policy)
+
+	// Check each policy list serializes as a JSON array (empty -> [], not null).
+	var lists map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw["tool_policy"], &lists))
+	for _, key := range []string{"allow_list", "deny_list", "allow_tags", "deny_tags"} {
+		v, ok := lists[key]
+		require.True(t, ok, "%s missing from tool_policy", key)
+		assert.Equal(t, "[]", string(v), "%s must serialize as [] not null", key)
+	}
+}
+
+// requestIsTLS must treat X-Forwarded-Proto: https as TLS so the session
+// cookie gets the Secure attribute behind a TLS-terminating proxy.
+func TestRequestIsTLS(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/api/login", nil)
+	assert.False(t, requestIsTLS(r), "plain request is not TLS")
+
+	tlsReq := r.Clone(context.Background())
+	tlsReq.TLS = &tls.ConnectionState{}
+	assert.True(t, requestIsTLS(tlsReq))
+
+	proxied := httptest.NewRequest(http.MethodPost, "/api/login", nil)
+	proxied.Header.Set("X-Forwarded-Proto", "https")
+	assert.True(t, requestIsTLS(proxied), "X-Forwarded-Proto https counts as TLS")
 }

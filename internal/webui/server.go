@@ -213,6 +213,16 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, map[string]string{"error": msg})
 }
 
+// writeUserErr maps authentication failures (no/invalid session cookie) to
+// 401 Unauthorized and everything else to 500 Internal Server Error.
+func writeUserErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, errNotAuthenticated) {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	writeError(w, http.StatusInternalServerError, err.Error())
+}
+
 // responseRecorder wraps an http.ResponseWriter to capture the status code.
 type responseRecorder struct {
 	http.ResponseWriter

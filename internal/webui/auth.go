@@ -378,7 +378,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   r.TLS != nil,
+		Secure:   requestIsTLS(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(sessionMaxAge.Seconds()),
 	})
@@ -386,6 +386,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		"status":               "ok",
 		"must_change_password": s.userStore.MustChangePassword(req.Username),
 	})
+}
+
+// requestIsTLS reports whether the request arrived over HTTPS, either
+// directly (r.TLS) or via a TLS-terminating proxy that sets
+// X-Forwarded-Proto. Without the proxy check the session cookie would be
+// marked non-Secure behind such a proxy.
+func requestIsTLS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return r.Header.Get("X-Forwarded-Proto") == "https"
 }
 
 // clientKey identifies the login source for rate limiting: the remote IP.

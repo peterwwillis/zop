@@ -7,16 +7,32 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 
 	"github.com/BurntSushi/toml"
 	"github.com/peterwwillis/zop/internal/config"
 	"github.com/peterwwillis/zop/internal/fsutil"
 )
 
+// orEmptySlice returns s if it is a non-nil slice, else an empty
+// []interface{} so JSON marshals as [] rather than null.
+func orEmptySlice(s interface{}) interface{} {
+	if s != nil {
+		if v := reflect.ValueOf(s); v.Kind() == reflect.Slice && !v.IsNil() {
+			return s
+		}
+	}
+	return []interface{}{}
+}
+
 func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUserErr(w, err)
 		return
 	}
 
@@ -90,7 +106,8 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var allowList []map[string]interface{}
+	// Ensure list fields always marshal as [] rather than null when empty.
+	allowList := make([]map[string]interface{}, 0, len(cfg.ToolPolicy.AllowList))
 	for _, entry := range cfg.ToolPolicy.AllowList {
 		allowList = append(allowList, map[string]interface{}{
 			"tool":        entry.Tool,
@@ -108,9 +125,10 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 		"mcp_servers": mcpServers,
 		"tool_policy": map[string]interface{}{
 			"allow_list": allowList,
-			"deny_list":  cfg.ToolPolicy.DenyList,
-			"allow_tags": cfg.ToolPolicy.AllowTags,
-			"deny_tags":  cfg.ToolPolicy.DenyTags,
+			// Non-nil empty slices so empty lists serialize as [] not null.
+			"deny_list":  orEmptySlice(cfg.ToolPolicy.DenyList),
+			"allow_tags": orEmptySlice(cfg.ToolPolicy.AllowTags),
+			"deny_tags":  orEmptySlice(cfg.ToolPolicy.DenyTags),
 		},
 		"disable_tools": cfg.DisableTools,
 		"tts": map[string]interface{}{
@@ -134,7 +152,7 @@ func (s *Server) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUserErr(w, err)
 		return
 	}
 

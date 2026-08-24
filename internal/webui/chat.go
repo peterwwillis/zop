@@ -3,6 +3,7 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -32,14 +33,18 @@ type controllerBuild struct {
 	err  error
 }
 
+// errNotAuthenticated marks requests with no valid session cookie. Handlers
+// map it to 401 (not 500) via writeUserErr.
+var errNotAuthenticated = errors.New("not authenticated")
+
 func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	cookie, err := r.Cookie(cookieName)
 	if err != nil {
-		return nil, fmt.Errorf("no session cookie")
+		return nil, fmt.Errorf("%w: no session cookie", errNotAuthenticated)
 	}
 	sess := s.userStore.GetSession(cookie.Value)
 	if sess == nil {
-		return nil, fmt.Errorf("invalid session")
+		return nil, fmt.Errorf("%w: invalid session", errNotAuthenticated)
 	}
 	username := sess.Username
 
@@ -154,7 +159,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUserErr(w, err)
 		return
 	}
 
@@ -182,7 +187,7 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUserErr(w, err)
 		return
 	}
 
@@ -197,7 +202,7 @@ func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUserErr(w, err)
 		return
 	}
 	// Save current messages before clearing
@@ -218,7 +223,7 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUserErr(w, err)
 		return
 	}
 
@@ -284,7 +289,7 @@ func (s *Server) handleAgentSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUserErr(w, err)
 		return
 	}
 
@@ -309,7 +314,7 @@ func (s *Server) handleProviderSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUserErr(w, err)
 		return
 	}
 
@@ -338,7 +343,7 @@ func (s *Server) handleModelSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUserErr(w, err)
 		return
 	}
 
@@ -363,7 +368,7 @@ func (s *Server) handleModelSwitch(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUserErr(w, err)
 		return
 	}
 
@@ -487,7 +492,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUserErr(w, err)
 		return
 	}
 
