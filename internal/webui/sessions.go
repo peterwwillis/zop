@@ -8,14 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 )
 
-// FolderStore maps session names to folder names.
+// FolderStore maps session names to folder names, namespaced per web user
+// so users cannot see or modify each other's folder assignments.
 type FolderStore struct {
 	mu      sync.Mutex
 	path    string
-	folders map[string]string // session -> folder
+	folders map[string]string // "<user>/<session>" -> folder
 }
 
 func newFolderStore(path string) (*FolderStore, error) {
@@ -51,29 +53,39 @@ func (f *FolderStore) save() error {
 	return os.WriteFile(f.path, data, 0600)
 }
 
-func (f *FolderStore) GetFolder(session string) string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.folders[session]
+// folderKey builds the composite store key. Usernames and session names are
+// both validated against ^[a-zA-Z0-9_-]{1,65}$, so "/" is unambiguous.
+func folderKey(user, session string) string {
+	return user + "/" + session
 }
 
-func (f *FolderStore) SetFolder(session, folder string) error {
+func (f *FolderStore) GetFolder(user, session string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.folders[folderKey(user, session)]
+}
+
+func (f *FolderStore) SetFolder(user, session, folder string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := folderKey(user, session)
 	if folder == "" {
-		delete(f.folders, session)
+		delete(f.folders, key)
 	} else {
-		f.folders[session] = folder
+		f.folders[key] = folder
 	}
 	return f.save()
 }
 
-func (f *FolderStore) ListFolders() []string {
+func (f *FolderStore) ListFolders(user string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	seen := make(map[string]bool)
-	for _, folder := range f.folders {
-		seen[folder] = true
+	prefix := user + "/"
+	for key, folder := range f.folders {
+		if strings.HasPrefix(key, prefix) {
+			seen[folder] = true
+		}
 	}
 	var list []string
 	for folder := range seen {
@@ -83,33 +95,28 @@ func (f *FolderStore) ListFolders() []string {
 	return list
 }
 
-func (f *FolderStore) DeleteFolder(folder string) error {
+func (f *FolderStore) DeleteFolder(user, folder string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for session, fldr := range f.folders {
-		if fldr == folder {
-			delete(f.folders, session)
+	prefix := user + "/"
+	for key, fldr := range f.folders {
+		if fldr == folder && strings.HasPrefix(key, prefix) {
+			delete(f.folders, key)
 		}
 	}
 	return f.save()
 }
 
-func (f *FolderStore) RenameFolder(old, new string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for session, fldr := range f.folders {
-		if fldr == old {
-			f.folders[session] = new
-		}
-	}
-	return f.save()
-}
-
-func (f *FolderStore) ListByFolder() map[string][]string {
+func (f *FolderStore) ListByFolder(user string) map[string][]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	result := make(map[string][]string)
-	for session, folder := range f.folders {
+	prefix := user + "/"
+	for key, folder := range f.folders {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		session := strings.TrimPrefix(key, prefix)
 		result[folder] = append(result[folder], session)
 	}
 	for _, sessions := range result {
@@ -198,7 +205,8 @@ func (s *Server) handleSessionList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current := uc.ctrl.CurrentSession()
-	byFolder := s.folderStore.ListByFolder()
+	user := s.usernameFromRequest(r)
+	byFolder := s.folderStore.ListByFolder(user)
 	ungrouped := make(map[string]bool)
 	for _, s := range sessions {
 		ungrouped[s] = true
@@ -210,7 +218,7 @@ func (s *Server) handleSessionList(w http.ResponseWriter, r *http.Request) {
 		Sessions []string `json:"sessions"`
 	}
 	var folders []folderItem
-	for _, folder := range s.folderStore.ListFolders() {
+	for _, folder := range s.folderStore.ListFolders(user) {
 		items := byFolder[folder]
 		for _, sess := range items {
 			delete(ungrouped, sess)
@@ -256,7 +264,7 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Folder != "" {
-		_ = s.folderStore.SetFolder(req.Name, req.Folder)
+		_ = s.folderStore.SetFolder(s.usernameFromRequest(r), req.Name, req.Folder)
 	}
 	// Persist the last active session for this user
 	if username := s.usernameFromRequest(r); username != "" {
@@ -316,7 +324,7 @@ func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	_ = s.folderStore.SetFolder(name, "")
+	_ = s.folderStore.SetFolder(s.usernameFromRequest(r), name, "")
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
@@ -337,7 +345,7 @@ func (s *Server) handleSessionMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if err := s.folderStore.SetFolder(name, req.Folder); err != nil {
+	if err := s.folderStore.SetFolder(s.usernameFromRequest(r), name, req.Folder); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -370,10 +378,11 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	folder := s.folderStore.GetFolder(oldName)
+	folder := s.folderStore.GetFolder(s.usernameFromRequest(r), oldName)
 	if folder != "" {
-		_ = s.folderStore.SetFolder(oldName, "")
-		_ = s.folderStore.SetFolder(req.NewName, folder)
+		user := s.usernameFromRequest(r)
+		_ = s.folderStore.SetFolder(user, oldName, "")
+		_ = s.folderStore.SetFolder(user, req.NewName, folder)
 	}
 	// Update last session reference if the renamed session was the current one
 	if username := s.usernameFromRequest(r); username != "" {
@@ -389,7 +398,7 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, map[string]interface{}{"folders": s.folderStore.ListFolders()})
+		writeJSON(w, map[string]interface{}{"folders": s.folderStore.ListFolders(s.usernameFromRequest(r))})
 	case http.MethodPost:
 		var req struct {
 			Name string `json:"name"`
@@ -405,7 +414,7 @@ func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "name required")
 			return
 		}
-		if err := s.folderStore.DeleteFolder(name); err != nil {
+		if err := s.folderStore.DeleteFolder(s.usernameFromRequest(r), name); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

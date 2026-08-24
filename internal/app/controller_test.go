@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -467,4 +468,55 @@ func TestControllerCloseIdempotent(t *testing.T) {
 	require.NoError(t, ctrl.Close())
 	// A second Close must not panic or error.
 	require.NoError(t, ctrl.Close())
+}
+
+func TestControllerWithSessionDir(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	dirA := filepath.Join(t.TempDir(), "user-a", "sessions")
+	dirB := filepath.Join(t.TempDir(), "user-b", "sessions")
+
+	ctrlA, err := NewController(configPath, "work", "", WithSessionDir(dirA))
+	require.NoError(t, err)
+	defer func() { _ = ctrlA.Close() }()
+	ctrlB, err := NewController(configPath, "work", "", WithSessionDir(dirB))
+	require.NoError(t, err)
+	defer func() { _ = ctrlB.Close() }()
+
+	// Same session name in each controller; each persists to its own dir.
+	require.NoError(t, ctrlA.SwitchSession("shared"))
+	require.NoError(t, ctrlB.SwitchSession("shared"))
+	require.NoError(t, ctrlA.SaveCurrentSession())
+
+	sessionsA, err := ctrlA.ListSessions()
+	require.NoError(t, err)
+	sessionsB, err := ctrlB.ListSessions()
+	require.NoError(t, err)
+
+	foundA := false
+	for _, s := range sessionsA {
+		if strings.HasPrefix(s, "shared") {
+			foundA = true
+		}
+	}
+	require.True(t, foundA, "session not listed in override dir A")
+	for _, s := range sessionsB {
+		require.NotContains(t, s, "shared",
+			"controller B sees controller A's session despite separate session dirs")
+	}
+
+	// The default (no override) still lands next to the config file.
+	ctrlC, err := NewController(configPath, "mobile", "")
+	require.NoError(t, err)
+	defer func() { _ = ctrlC.Close() }()
+	require.NoError(t, ctrlC.SaveCurrentSession())
+	entries, err := os.ReadDir(filepath.Join(configDir, "sessions"))
+	require.NoError(t, err)
+	require.NotEmpty(t, entries, "default session dir should be next to config")
 }

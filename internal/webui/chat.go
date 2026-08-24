@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -42,7 +43,11 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	// Build the controller OUTSIDE ctrlMu: NewController performs network
 	// I/O (provider ListModels, MCP connects) which would otherwise stall
 	// every other HTTP request waiting on the lock.
-	ctrl, err := zopapp.NewController(s.configPath, sess.Username, "", zopapp.WithTTS(true))
+	// Namespace chat sessions per user so no user can list, read, rename,
+	// or delete another user's transcripts. Usernames are validated to be
+	// path-safe (see CreateUser).
+	sessionDir := filepath.Join(filepath.Dir(s.configPath), "sessions", sess.Username)
+	ctrl, err := zopapp.NewController(s.configPath, sess.Username, "", zopapp.WithTTS(true), zopapp.WithSessionDir(sessionDir))
 	if err != nil {
 		return nil, fmt.Errorf("creating controller: %w", err)
 	}

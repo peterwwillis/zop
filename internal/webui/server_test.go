@@ -892,3 +892,138 @@ func TestShutdownClosesControllers(t *testing.T) {
 	defer srv.ctrlMu.Unlock()
 	require.Empty(t, srv.controllers)
 }
+
+// ── Per-user session isolation (H4) ───────────────────────────────────
+
+// createUserAndLogin registers a new user and returns a session cookie.
+func createUserAndLogin(t *testing.T, srv *Server, username, password string) *http.Cookie {
+	t.Helper()
+	require.NoError(t, srv.userStore.CreateUser(username, password))
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "login failed: %s", rec.Body.String())
+	cookies := rec.Result().Cookies()
+	require.Len(t, cookies, 1)
+	return cookies[0]
+}
+
+func listSessionsViaAPI(t *testing.T, srv *Server, cookie *http.Cookie) []string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp struct {
+		Sessions []string `json:"sessions"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	return resp.Sessions
+}
+
+func TestPerUserSessionIsolation(t *testing.T) {
+	srv := newTestServer(t)
+	configDir := filepath.Dir(srv.configPath)
+
+	cookieA := login(t, srv) // admin
+	cookieB := createUserAndLogin(t, srv, "bob", "bobpassword1")
+
+	// Each user creates and persists a distinctly named session.
+	for _, tc := range []struct {
+		cookie *http.Cookie
+		name   string
+	}{{cookieA, "admin-private"}, {cookieB, "bob-private"}} {
+		body, _ := json.Marshal(map[string]string{"name": tc.name})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+		req.AddCookie(tc.cookie)
+		srv.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		// Persist the session so it appears in listings.
+		getReq := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+		getReq.AddCookie(tc.cookie)
+		uc, err := srv.getUserController(getReq)
+		require.NoError(t, err)
+		require.NoError(t, uc.ctrl.SaveCurrentSession())
+	}
+
+	// Sessions are stored in per-user directories under the config dir.
+	for _, user := range []string{"admin", "bob"} {
+		info, err := os.Stat(filepath.Join(configDir, "sessions", user))
+		require.NoError(t, err, "missing per-user session dir for %s", user)
+		require.True(t, info.IsDir())
+	}
+
+	sessionsA := listSessionsViaAPI(t, srv, cookieA)
+	sessionsB := listSessionsViaAPI(t, srv, cookieB)
+
+	// Session names may carry an "-<agent>" suffix; match on the base name.
+	hasNamed := func(list []string, base string) bool {
+		for _, s := range list {
+			if s == base || strings.HasPrefix(s, base+"-") {
+				return true
+			}
+		}
+		return false
+	}
+	require.True(t, hasNamed(sessionsA, "admin-private"))
+	require.False(t, hasNamed(sessionsA, "bob-private"), "admin must not see bob's sessions")
+	require.True(t, hasNamed(sessionsB, "bob-private"))
+	require.False(t, hasNamed(sessionsB, "admin-private"), "bob must not see admin's sessions")
+
+	// Admin cannot delete bob's session: the delete is scoped to admin's
+	// own session directory and must leave bob's session intact.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/bob-private", nil)
+	req.AddCookie(cookieA)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.True(t, hasNamed(listSessionsViaAPI(t, srv, cookieB), "bob-private"),
+		"admin deleted a session it does not own")
+
+	// Folder assignments are namespaced too: bob moves his session into a
+	// folder; admin's folder list stays empty.
+	body, _ := json.Marshal(map[string]string{"folder": "bob-folder"})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions/bob-private/move", bytes.NewReader(body))
+	req.AddCookie(cookieB)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/folders", nil)
+	req.AddCookie(cookieA)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var foldersResp struct {
+		Folders []string `json:"folders"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &foldersResp))
+	require.NotContains(t, foldersResp.Folders, "bob-folder", "admin sees bob's folders")
+}
+
+func TestCreateUserRejectsUnsafeUsername(t *testing.T) {
+	srv := newTestServer(t)
+	for _, name := range []string{"", "../evil", "has space", "slash/name", "dot.name", strings.Repeat("x", 66)} {
+		err := srv.userStore.CreateUser(name, "password123")
+		require.Error(t, err, "username %q should be rejected", name)
+	}
+	require.NoError(t, srv.userStore.CreateUser("ok_name-1", "password123"))
+}
+
+func TestHandleTranscribeBodyTooLarge(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// A body over maxTranscribeUpload must be rejected outright by the
+	// MaxBytesReader rather than spilling to unbounded disk temp files.
+	big := make([]byte, maxTranscribeUpload+1)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/transcribe", bytes.NewReader(big))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}

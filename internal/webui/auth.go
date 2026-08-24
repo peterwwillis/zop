@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/peterwwillis/zop/internal/fsutil"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -141,13 +143,23 @@ func (s *UserStore) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, data, 0600)
+	return fsutil.WriteFileAtomic(s.path, data, 0600)
 }
+
+// validUsernameRegex is the pattern usernames must satisfy. Usernames are
+// used as session-directory names, so they must be path-safe.
+var validUsernameRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,65}$`)
+
+// validUsername reports whether name is a safe username.
+func validUsername(name string) bool { return validUsernameRegex.MatchString(name) }
 
 // CreateUser creates a new user with the given plaintext password.
 func (s *UserStore) CreateUser(username, password string) error {
 	if username == "" || password == "" {
 		return fmt.Errorf("username and password required")
+	}
+	if !validUsername(username) {
+		return fmt.Errorf("username must be 1-65 chars (a-z, A-Z, 0-9, _, -)")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

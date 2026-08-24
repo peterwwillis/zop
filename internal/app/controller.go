@@ -47,6 +47,7 @@ type Controller struct {
 	toolsEnabled   bool
 	ttsEnabled     bool
 	mcpClients     []*mcp.Client
+	sessionDir     string // optional override for chat session storage dir
 }
 
 // ControllerOption configures a Controller during creation.
@@ -56,6 +57,15 @@ type ControllerOption func(*Controller)
 func WithTTS(enabled bool) ControllerOption {
 	return func(c *Controller) {
 		c.ttsEnabled = enabled
+	}
+}
+
+// WithSessionDir overrides the directory where chat sessions are stored.
+// By default sessions live under a "sessions" directory next to the config
+// file; callers can namespace them (e.g. per web user).
+func WithSessionDir(dir string) ControllerOption {
+	return func(c *Controller) {
+		c.sessionDir = dir
 	}
 }
 
@@ -125,14 +135,13 @@ func NewController(configPath, sessionName, agentName string, opts ...Controller
 		ctrl.speaker = speaker
 	}
 
-	// Register built-in tools
-	ctrl.toolRegistry.Register(&tool.RunCommandTool{})
-
 	// Derive session directory from config directory if we have a path.
 	// This ensures portability (e.g. on Android) where we want everything
 	// in the app's assigned storage.
 	sessionDir := ""
-	if configPath != "" {
+	if ctrl.sessionDir != "" {
+		sessionDir = ctrl.sessionDir
+	} else if configPath != "" {
 		sessionDir = filepath.Join(filepath.Dir(configPath), "sessions")
 	}
 
