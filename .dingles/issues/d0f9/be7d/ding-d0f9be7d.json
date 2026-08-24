@@ -4,7 +4,7 @@
   "description": "Found by restored Playwright suite (44/52, commit 3d17806). Three specs fail: login.spec auth-persist-reload (#chat-title absent after reload), session-persistence reload (messageCountAfterReload \u003c count), switch-sessions preserves history (titleAfterReload == 'New chat'). Suspect H4 per-user session namespacing broke last-session restore or LastSessionStore path. No server-side 5xx seen; needs root-cause in internal/webui/chat.go + sessions.go + app.js.",
   "type": "task",
   "priority": 1,
-  "status": "open",
+  "status": "closed",
   "parent": "ding-7284b2bd",
   "tags": [
     "webui",
@@ -31,7 +31,9 @@
     }
   ],
   "created_at": "2026-08-24T09:19:49.001839744Z",
-  "updated_at": "2026-08-24T20:29:43.346394033Z",
-  "version": 7,
-  "hash": "37445ee0a08a6e39394fb8f5260abc943f980c45c12ad94472e4d0d336df85bb"
+  "updated_at": "2026-08-24T20:31:53.932485096Z",
+  "closed_at": "2026-08-24T20:31:53.932485096Z",
+  "closed_reason": "Fixed \u0026 verified: Playwright suite 53/53 green (E2E_RC=0) + full Docker gate ALL_GREEN on HEAD.\nRoot causes fixed across commits 2455547..21ebe66:\n1. RenameSession operated on raw names while saves use agent-suffixed names -\u003e history forked into two files, duplicate sidebar entries; also silently created targets when renaming missing sessions. Now resolves both directions via resolveSessionNameLocked, refuses missing sources, no-ops same-name renames.\n2. Folder/last-session bookkeeping in webui handlers used raw names -\u003e phantom sidebar entries; all handlers now resolve via Controller.ResolveSessionName (regression test TestSessionRenameReassignsFolderUnderStoredName).\n3. SPA boot gated the app on /api/config which blocks on full per-user controller creation; added cookie-only GET /api/auth/check + body[data-app-ready] readiness flag.\n4. Concurrent first requests each built a full controller incl. TTS engine (thundering herd) -\u003e kernel OOM-killed zop mid-suite; getUserController is now singleflight (TestGetUserControllerSingleFlight).\n5. test-config.toml sent an HF-style model_id that llama-swap rejects, so every send errored server-side before last-session persistence; model_id now equals the routing name.\nSpecs made hermetic (app-ready waits, hover-reachable action buttons, translateX-aware sidebar assertions, delayed SSE for stop-button, in-page fetch for TTS POSTs) and scripts/test-playwright.sh now forces image rebuilds with a staleness guard.",
+  "version": 8,
+  "hash": "d4d06a56d6b25b4f643a8d07db72876c182b6a02dd16445ebd990842f134bb8f"
 }
