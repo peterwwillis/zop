@@ -543,6 +543,12 @@ html, body { height: 100%; font-family: system-ui, -apple-system, sans-serif; ba
   #sidebar.open { transform: translateX(0); }
   .mobile-only { display: inline-block; }
   .header-controls select { max-width: 120px; }
+  /* The open sidebar overlays the header; without this the menu button is
+     unclickable while the drawer is open, so it can never be closed. */
+  #sidebar-toggle {
+    position: relative;
+    z-index: 20;
+  }
 }
 
 /* Forced first-login password change */

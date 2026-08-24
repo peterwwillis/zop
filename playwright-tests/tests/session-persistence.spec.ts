@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { waitForAppReady } from '../fixtures';
+import { commitTitle, sendPrompt, waitForAppReady } from '../fixtures';
 
 test.beforeEach(async ({ page }) => {
   // Auth comes from the shared storageState (see auth.setup.ts); logging in
@@ -14,23 +14,18 @@ test.beforeEach(async ({ page }) => {
 // Verifies: page opens to last session, messages persist across reload,
 // session name shown in title and sidebar.
 test('session persists conversation across page reload', async ({ page, context }) => {
-  // Wait for config to load and agent select to be populated
-  await page.waitForTimeout(1000);
-
   await page.screenshot({ path: './screenshots/session-persistence--after-login.png', fullPage: true });
+
+  // Isolate this test from shared state: name the current session uniquely so
+  // the messages we count belong to THIS transcript, not to whatever earlier
+  // specs left in the shared controller.
+  const sessionName = 'persist-check';
+  const created = await commitTitle(page, sessionName);
+  expect(created.status()).toBe(200);
 
   // Send a message
   const prompt = 'What is 2+2? Answer with just the number.';
-  await page.fill('#message-input', prompt);
-  await page.click('#send-btn');
-
-  // Wait for streaming to start and complete
-  await expect(page.locator('#status-text')).toContainText('Ready', { timeout: 60000 });
-
-  // Get current chat title (should be set to session name after sending)
-  const chatTitle = await page.locator('#chat-title').inputValue();
-  // If still "New chat", it means the default session was used (e.g. "admin-default")
-  const sessionName = chatTitle !== 'New chat' ? chatTitle : null;
+  await sendPrompt(page, prompt);
 
   // Verify messages are displayed
   const messages = page.locator('#messages .message');
@@ -39,9 +34,7 @@ test('session persists conversation across page reload', async ({ page, context 
   expect(messageCount).toBeGreaterThan(0);
 
   // Verify the session appears in the sidebar
-  if (sessionName) {
-    await expect(page.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible();
-  }
+  await expect(page.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible();
 
   await page.screenshot({ path: './screenshots/session-persistence--messages-visible.png', fullPage: true });
 
@@ -64,10 +57,8 @@ test('session persists conversation across page reload', async ({ page, context 
   await page.screenshot({ path: './screenshots/session-persistence--messages-restored.png', fullPage: true });
 
   // Verify the chat title still shows the session name
-  if (sessionName) {
-    const titleAfterReload = await page.locator('#chat-title').inputValue();
-    expect(titleAfterReload).toContain(sessionName);
-  }
+  const titleAfterReload = await page.locator('#chat-title').inputValue();
+  expect(titleAfterReload).toContain(sessionName);
 });
 
 test('new chat saves current session and starts fresh', async ({ page }) => {
