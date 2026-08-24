@@ -92,3 +92,23 @@ func TestHandleTTSStatus_Success(t *testing.T) {
 	require.Contains(t, resp, "speed")
 	require.Contains(t, resp, "prebuffer_ms")
 }
+
+// handleTTSStream must send 200 + audio headers IMMEDIATELY, before any audio
+// is synthesized: buffering the whole utterance first left long texts silent
+// for tens of seconds until clients aborted mid-encode (ding-997007e2).
+// With the stub speaker (no TTS build) synthesis fails instantly; the status
+// and headers must still be 200/audio-ogg.
+func TestHandleTTSStream_HeadersBeforeAudio(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	body, _ := json.Marshal(map[string]string{"text": "hello world"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/tts/stream", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "audio/ogg", rec.Header().Get("Content-Type"))
+	require.NotEmpty(t, rec.Header().Get("X-TTS-Sample-Rate"))
+}

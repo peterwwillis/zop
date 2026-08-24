@@ -3,7 +3,6 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"os/exec"
@@ -37,21 +36,21 @@ func (s *Server) handleTTSStream(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[webui] TTS encoding %d chars", len(req.Text))
 
-	// Buffer all PCM audio from the TTS engine.
-	var pcmBuf bytes.Buffer
-	_, err = uc.ctrl.StreamAudio(r.Context(), req.Text, &pcmBuf)
-	if err != nil {
-		log.Printf("[webui] TTS stream error: %v", err)
-		return
+	// Stream instead of buffering: synthesizing the whole utterance before
+	// sending headers left long texts silent for tens of seconds, so clients
+	// (and their timeouts) aborted mid-encode and the handler turned a
+	// recoverable slow encode into a 500 "context canceled".
+	header := w.Header()
+	header.Set("Content-Type", "audio/ogg")
+	header.Set("X-TTS-Sample-Rate", "22050")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	if flusher != nil {
+		flusher.Flush()
 	}
 
-	if pcmBuf.Len() == 0 {
-		writeError(w, http.StatusInternalServerError, "no audio generated")
-		return
-	}
-
-	// Compress PCM to OGG Opus via ffmpeg.
-	cmd := exec.CommandContext(r.Context(), "ffmpeg",
+	ctx := r.Context()
+	cmd := exec.CommandContext(ctx, "ffmpeg",
 		"-f", "f32le",
 		"-ar", "22050",
 		"-ac", "1",
@@ -61,26 +60,49 @@ func (s *Server) handleTTSStream(w http.ResponseWriter, r *http.Request) {
 		"-f", "ogg",
 		"pipe:1",
 	)
-	cmd.Stdin = &pcmBuf
-	var stdout bytes.Buffer
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		log.Printf("[webui] TTS ffmpeg stdin error: %v", err)
+		return
+	}
 	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	// ResponseWriter writes go straight to the client; flush each chunk so
+	// audio starts playing before the full encode finishes.
+	cmd.Stdout = writerFunc(func(p []byte) (int, error) {
+		n, err := w.Write(p)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return n, err
+	})
 
-	if err := cmd.Run(); err != nil {
-		log.Printf("[webui] TTS ffmpeg encode error: %v, stderr: %s", err, stderr.String())
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("audio encoding failed: %v", err))
+	if err := cmd.Start(); err != nil {
+		log.Printf("[webui] TTS ffmpeg start error: %v", err)
 		return
 	}
 
-	compressed := stdout.Bytes()
-	log.Printf("[webui] TTS compressed %d -> %d bytes (%.1f:1)", pcmBuf.Len(), len(compressed), float64(pcmBuf.Len())/float64(len(compressed)))
+	// Feed PCM from the TTS engine into ffmpeg; close stdin so ffmpeg can
+	// finalize the OGG stream when synthesis completes.
+	go func() {
+		pcmBytes, synthErr := uc.ctrl.StreamAudio(ctx, req.Text, stdin)
+		if synthErr != nil {
+			log.Printf("[webui] TTS stream error after %d bytes: %v", pcmBytes, synthErr)
+		}
+		_ = stdin.Close()
+	}()
 
-	w.Header().Set("Content-Type", "audio/ogg")
-	w.Header().Set("X-TTS-Sample-Rate", "22050")
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(compressed)))
-	w.Write(compressed)
+	if err := cmd.Wait(); err != nil {
+		log.Printf("[webui] TTS ffmpeg encode error: %v, stderr: %s", err, stderr.String())
+		return
+	}
+	log.Printf("[webui] TTS stream complete (%d chars)", len(req.Text))
 }
+
+// writerFunc adapts a function to io.Writer.
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 func (s *Server) handleTTSStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
