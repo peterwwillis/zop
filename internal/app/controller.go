@@ -554,6 +554,12 @@ func (c *Controller) ResetSession() error {
 }
 
 // RenameSession renames a session file from old to new.
+//
+// Session names are agent-suffixed internally (see sessionNameLocked): with an
+// active agent "default", base "chat" is stored as "chat-default". Web UI
+// callers pass either form, so both are resolved here; otherwise a rename of
+// base "a" to "b" would leave saves going to "b-<agent>" while the renamed
+// history lives in "b", forking the transcript across two files.
 func (c *Controller) RenameSession(old, new string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -561,20 +567,53 @@ func (c *Controller) RenameSession(old, new string) error {
 	if c.sessionMgr == nil {
 		return fmt.Errorf("session manager not available")
 	}
-	msgs, err := c.sessionMgr.Get(old)
+
+	// Resolve old to its stored (suffixed) form when it names the current base.
+	oldStored := old
+	if old == c.sessionBase {
+		oldStored = c.sessionNameLocked()
+	}
+	// Resolve new to its stored form so subsequent saves keep using one file.
+	newStored := new
+	if c.agentName != "" && !strings.HasSuffix(new, "-"+c.agentName) {
+		candidate := new + "-" + c.agentName
+		if chat.ValidateName(candidate) == nil {
+			newStored = candidate
+		}
+	}
+
+	found, err := c.sessionMgr.Exists(oldStored)
 	if err != nil {
 		return err
 	}
-	if err := c.sessionMgr.Save(new, msgs); err != nil {
+	if !found {
+		if oldStored != c.sessionNameLocked() {
+			// Renaming a nonexistent session must not silently create the
+			// target (Manager.Get returns empty, not an error, for missing
+			// files), which produced duplicate sidebar entries.
+			return fmt.Errorf("session %q does not exist", old)
+		}
+		// Current but never persisted: re-point the base name only.
+		c.sessionBase = new
+		return nil
+	}
+
+	msgs, err := c.sessionMgr.Get(oldStored)
+	if err != nil {
 		return err
 	}
-	if err := c.sessionMgr.Delete(old); err != nil {
+	if err := c.sessionMgr.Save(newStored, msgs); err != nil {
+		return err
+	}
+	if err := c.sessionMgr.Delete(oldStored); err != nil {
 		// Ignore "does not exist" since the session may only be in memory.
 		if !strings.Contains(err.Error(), "does not exist") {
 			return err
 		}
 	}
-	if c.sessionNameLocked() == old {
+	// Web callers pass either the base or the resolved (suffixed) current
+	// session name as old; both mean "rename what is currently active".
+	if c.sessionBase == old || oldStored == c.sessionNameLocked() {
 		c.sessionBase = new
 	}
 	return nil

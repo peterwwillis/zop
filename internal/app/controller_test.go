@@ -524,6 +524,79 @@ func TestControllerWithSessionDir(t *testing.T) {
 	require.NotEmpty(t, entries, "default session dir should be next to config")
 }
 
+// Renaming must resolve agent-suffixed session names consistently: the
+// renamed history file and all subsequent saves must land in ONE file, and
+// renaming a nonexistent session must fail instead of silently creating a
+// duplicate (ding-d0f9be7d).
+func TestRenameSessionResolvesAgentSuffix(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	sessionDir := filepath.Join(t.TempDir(), "sessions")
+	ctrl, err := NewController(configPath, "work", "", WithSessionDir(sessionDir))
+	require.NoError(t, err)
+	defer func() { _ = ctrl.Close() }()
+
+	current := ctrl.CurrentSession()
+	require.NotEmpty(t, current)
+
+	// Persist something under the current (possibly suffixed) name.
+	require.NoError(t, ctrl.SaveCurrentSession())
+
+	// Rename by base name; the stored file must move to the resolved target.
+	require.NoError(t, ctrl.RenameSession("work", "renamed"))
+	sessions, err := ctrl.ListSessions()
+	require.NoError(t, err)
+	want := ctrl.CurrentSession()
+	assert.Equal(t, "renamed", trimmedBase(want), "current session should keep the requested base name")
+	foundOld := false
+	foundNew := false
+	for _, s := range sessions {
+		if s == current {
+			foundOld = true
+		}
+		if s == want {
+			foundNew = true
+		}
+	}
+	assert.True(t, foundNew, "renamed session %q should exist", want)
+	assert.False(t, foundOld, "old session %q should be gone", current)
+	assert.NotContains(t, sessions, "renamed",
+		"bare unsuffixed duplicate must not be created when an agent is active")
+
+	// Renaming by the RESOLVED (suffixed) current name must also re-point the
+	// active session: web handlers pass CurrentSession() back as old.
+	require.NoError(t, ctrl.RenameSession(want, "renamed-again"))
+	assert.True(t,
+		strings.HasPrefix(ctrl.CurrentSession(), "renamed-again"),
+		"current session should follow a rename issued with the resolved name %q, got %q",
+		want, ctrl.CurrentSession())
+
+	// Renaming a nonexistent session is an error, not a silent create.
+	err = ctrl.RenameSession("does-not-exist", "ghost")
+	assert.Error(t, err)
+	sessions, err = ctrl.ListSessions()
+	require.NoError(t, err)
+	for _, s := range sessions {
+		assert.NotContains(t, s, "ghost", "failed rename must not create the target")
+	}
+}
+
+// trimmedBase strips a trailing -<agent> suffix heuristically for assertions:
+// it returns the part of the name before the last dash-separated segment that
+// follows the requested base word. Good enough for these tests only.
+func trimmedBase(name string) string {
+	if i := strings.Index(name, "-"); i >= 0 {
+		return name[:i]
+	}
+	return name
+}
+
 // M13: SetProviderByName must resolve the model against the NEW provider's
 // model list instead of leaving the previous provider's model config.
 func TestSetProviderByNameResolvesModel(t *testing.T) {
