@@ -488,7 +488,7 @@ func (c *Controller) ClearSession() error {
 	if c.sessionMgr != nil {
 		if err := c.sessionMgr.Delete(c.sessionNameLocked()); err != nil {
 			// Ignore "does not exist" since the session may only be in memory.
-			if !strings.Contains(err.Error(), "does not exist") {
+			if !errors.Is(err, chat.ErrNotExist) {
 				return err
 			}
 		}
@@ -602,7 +602,7 @@ func (c *Controller) RenameSession(old, new string) error {
 			// Renaming a nonexistent session must not silently create the
 			// target (Manager.Get returns empty, not an error, for missing
 			// files), which produced duplicate sidebar entries.
-			return fmt.Errorf("session %q does not exist", old)
+			return fmt.Errorf("session %q %w", old, chat.ErrNotExist)
 		}
 		// Current but never persisted: re-point the base name only.
 		c.sessionBase = new
@@ -618,7 +618,7 @@ func (c *Controller) RenameSession(old, new string) error {
 	}
 	if err := c.sessionMgr.Delete(oldStored); err != nil {
 		// Ignore "does not exist" since the session may only be in memory.
-		if !strings.Contains(err.Error(), "does not exist") {
+		if !errors.Is(err, chat.ErrNotExist) {
 			return err
 		}
 	}
@@ -640,7 +640,7 @@ func (c *Controller) DeleteSession(name string) error {
 	}
 	if err := c.sessionMgr.Delete(name); err != nil {
 		// Ignore "does not exist" since the session may only be in memory.
-		if !strings.Contains(err.Error(), "does not exist") {
+		if !errors.Is(err, chat.ErrNotExist) {
 			return err
 		}
 	}

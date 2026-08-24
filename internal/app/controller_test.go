@@ -15,6 +15,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/peterwwillis/zop/internal/chat"
 	"github.com/peterwwillis/zop/internal/config"
 	"github.com/peterwwillis/zop/internal/mcp"
 	"github.com/peterwwillis/zop/internal/provider"
@@ -660,4 +661,28 @@ match_mode = "regex"
 	require.NoError(t, ctrl.SetProviderByName("provB"))
 	assert.Equal(t, "model-b", ctrl.CurrentModelName(),
 		"switching provider must re-resolve the model against the new provider")
+}
+
+// Deleting/clearing a never-persisted session must not surface an error:
+// Manager.Delete failures are matched via the chat.ErrNotExist sentinel
+// (previously a string comparison on the error text).
+func TestControllerDeleteNonexistentSessionIgnored(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	// Sentinel wraps correctly and matches with errors.Is.
+	err = fmt.Errorf("session %q %w", "ghost", chat.ErrNotExist)
+	assert.ErrorIs(t, err, chat.ErrNotExist)
+
+	controller, err := NewController(configPath, "in-memory-only", "")
+	require.NoError(t, err)
+
+	// Session exists only in memory; Delete must be a no-op, not an error.
+	assert.NoError(t, controller.ClearSession())
+	assert.NoError(t, controller.DeleteSession("never-persisted"))
 }

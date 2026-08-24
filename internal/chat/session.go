@@ -284,6 +284,10 @@ func (m *Manager) List() ([]string, error) {
 	return names, nil
 }
 
+// ErrNotExist is returned (wrapped) when a session does not exist on disk.
+// Callers should match with errors.Is instead of string comparison.
+var ErrNotExist = errors.New("does not exist")
+
 // Delete removes a session and its metadata sidecar.
 func (m *Manager) Delete(name string) error {
 	if err := ValidateName(name); err != nil {
@@ -291,7 +295,7 @@ func (m *Manager) Delete(name string) error {
 	}
 	err := os.Remove(m.sessionPath(name))
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("session %q does not exist", name)
+		return fmt.Errorf("session %q %w", name, ErrNotExist)
 	}
 	if err != nil {
 		return err
