@@ -22,3 +22,40 @@ export async function sendPrompt(page: Page, prompt: string) {
   await page.click('#send-btn');
   await waitForReady(page);
 }
+
+/**
+ * Wait until the app finished its initial data loads (config, messages,
+ * sessions, settings). showApp() flips body[data-app-ready] once they settle;
+ * without this, assertions race against slow per-user controller creation.
+ */
+export async function waitForAppReady(page: Page, timeout = 30000) {
+  await expect(page.locator('body[data-app-ready="true"]')).toHaveCount(1, { timeout });
+}
+
+/**
+ * Session action buttons (.session-actions) are hidden until their
+ * .chat-item row is hovered; hover the row first, then interact.
+ */
+export async function sessionActionButtons(page: Page, sessionName: string) {
+  const item = page.locator(`.chat-item:has-text("${sessionName}")`);
+  await expect(item).toBeVisible();
+  await item.hover();
+  return item.locator('.session-actions button');
+}
+
+/**
+ * Commit a chat-title rename/create (fill + blur) and wait for the resulting
+ * POST /api/sessions... call to complete. Replaces fixed sleeps that raced
+ * the async blur handler.
+ */
+export async function commitTitle(page: Page, name: string) {
+  const respPromise = page.waitForResponse(
+    r => r.request().method() === 'POST' && r.url().includes('/api/sessions')
+  );
+  await page.fill('#chat-title', name);
+  await page.locator('#chat-title').blur();
+  const resp = await respPromise;
+  // The handler reloads the session list after the POST; wait for that too.
+  await page.waitForResponse(r => r.request().method() === 'GET' && r.url().endsWith('/api/sessions'));
+  return resp;
+}

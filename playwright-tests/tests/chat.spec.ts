@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { waitForAppReady } from '../fixtures';
 
 test.beforeEach(async ({ page }) => {
   // Auth comes from the shared storageState (see auth.setup.ts); logging in
@@ -6,6 +7,7 @@ test.beforeEach(async ({ page }) => {
   // for every test and OOM the container.
   await page.goto('/');
   await expect(page.locator('#chat-title')).toBeVisible();
+  await waitForAppReady(page);
 });
 
 test('send a message and receive streaming response', async ({ page }) => {
@@ -39,10 +41,19 @@ test('clear chat with new session resets to empty', async ({ page }) => {
 
 test('stop button cancels streaming', async ({ page }) => {
   await page.screenshot({ path: './screenshots/stop-button--after-login.png', fullPage: true });
+
+  // The e2e LLM answers almost instantly, so the whole stream can finish
+  // before Playwright observes the stop button. Delay the response headers
+  // to keep the sending window open long enough to click it.
+  await page.route('**/api/chat/send', async route => {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    await route.continue();
+  });
+
   await page.fill('#message-input', 'Write a very long story.');
   await page.click('#send-btn');
 
-  await expect(page.locator('#stop-btn')).toBeVisible();
+  await expect(page.locator('#stop-btn')).toBeVisible({ timeout: 10000 });
 
   await page.screenshot({ path: './screenshots/stop-button--stop-visible.png', fullPage: true });
 

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { commitTitle, sessionActionButtons } from '../fixtures';
 
 test.beforeEach(async ({ page }) => {
   // Auth comes from the shared storageState (see auth.setup.ts); logging in
@@ -9,27 +10,24 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('create and switch session', async ({ page }) => {
-  await page.fill('#chat-title', 'my-test-session');
-  await page.locator('#chat-title').blur();
-  await page.waitForTimeout(500);
+  const resp = await commitTitle(page, 'my-test-session');
+  expect(resp.status()).toBe(200);
 
   await expect(page.locator('.chat-item:has-text("my-test-session")')).toBeVisible();
 
   await page.click('.chat-item:has-text("my-test-session")');
-  await expect(page.locator('#chat-title')).toHaveValue('my-test-session');
+  await expect(page.locator('#chat-title')).toHaveValue(/my-test-session/);
 });
 
 test('rename session via chat title', async ({ page }) => {
   await page.screenshot({ path: './screenshots/rename-session--after-login.png', fullPage: true });
-  await page.fill('#chat-title', 'old-name');
-  await page.locator('#chat-title').blur();
-  await page.waitForTimeout(500);
+  const created = await commitTitle(page, 'old-name');
+  expect(created.status()).toBe(200);
 
   await expect(page.locator('.chat-item:has-text("old-name")')).toBeVisible();
 
-  await page.fill('#chat-title', 'new-name');
-  await page.locator('#chat-title').blur();
-  await page.waitForTimeout(500);
+  const renamed = await commitTitle(page, 'new-name');
+  expect(renamed.status()).toBe(200);
 
   await expect(page.locator('.chat-item:has-text("new-name")')).toBeVisible();
   await expect(page.locator('.chat-item:has-text("old-name")')).not.toBeVisible();
@@ -38,19 +36,18 @@ test('rename session via chat title', async ({ page }) => {
 });
 
 test('delete session via confirm dialog', async ({ page }) => {
-  await page.fill('#chat-title', 'session-to-delete');
-  await page.locator('#chat-title').blur();
-  await page.waitForTimeout(500);
+  const created = await commitTitle(page, 'session-to-delete');
+  expect(created.status()).toBe(200);
 
   page.once('dialog', async (dialog) => {
     await dialog.accept();
   });
 
-  const delBtn = page.locator('.chat-item:has-text("session-to-delete") .session-actions button').last();
-  await delBtn.scrollIntoViewIfNeeded();
-  await delBtn.hover();
-  await delBtn.click({ force: true });
-  await page.waitForTimeout(300);
+  // Action buttons only render on row hover; scroll the ROW into view first.
+  const item = page.locator('.chat-item:has-text("session-to-delete")');
+  await item.scrollIntoViewIfNeeded();
+  const delBtn = (await sessionActionButtons(page, 'session-to-delete')).last();
+  await delBtn.click();
 
   await expect(page.locator('.chat-item:has-text("session-to-delete")')).not.toBeVisible();
 

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { commitTitle, sessionActionButtons } from '../fixtures';
 
 test.beforeEach(async ({ page }) => {
   // Auth comes from the shared storageState (see auth.setup.ts); logging in
@@ -34,15 +35,20 @@ test('move session to folder via prompt', async ({ page }) => {
   await page.click('#new-folder-btn');
   await page.waitForTimeout(300);
 
-  await page.fill('#chat-title', 'standup');
-  await page.locator('#chat-title').blur();
-  await page.waitForTimeout(500);
+  const created = await commitTitle(page, 'standup');
+  expect(created.status()).toBe(200);
 
   page.once('dialog', async (dialog) => {
     await dialog.accept('work');
   });
-  await page.locator('.chat-item:has-text("standup") .session-actions button').first().click();
-  await page.waitForTimeout(300);
+  // Action buttons only render on row hover; hover the row first.
+  const moveBtn = (await sessionActionButtons(page, 'standup')).first();
+  await moveBtn.click();
+
+  // The session must now live inside the "work" folder.
+  await expect(
+    page.locator('.folder:has(.folder-name:has-text("work")) .chat-item:has-text("standup")')
+  ).toBeVisible({ timeout: 10000 });
 
   await page.screenshot({ path: './screenshots/folders-move--session-moved.png', fullPage: true });
 });

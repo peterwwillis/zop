@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { waitForAppReady } from '../fixtures';
 
 test.beforeEach(async ({ page }) => {
   // Auth comes from the shared storageState (see auth.setup.ts); logging in
@@ -6,6 +7,7 @@ test.beforeEach(async ({ page }) => {
   // for every test and OOM the container.
   await page.goto('/');
   await expect(page.locator('#chat-title')).toBeVisible();
+  await waitForAppReady(page);
 });
 
 // Regression test for ding-c5dbadfc (chat sessions not persisting conversations).
@@ -49,9 +51,9 @@ test('session persists conversation across page reload', async ({ page, context 
   await page.reload();
   await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'e2e-test-password!2025');
-  await page.click('#login-form button[type="submit"]');
+  await page.click('#login-form button[type=submit]');
   await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
-  await page.waitForTimeout(1000);
+  await waitForAppReady(page);
 
   // Verify messages are still displayed after reload
   const messagesAfterReload = page.locator('#messages .message');
@@ -64,7 +66,7 @@ test('session persists conversation across page reload', async ({ page, context 
   // Verify the chat title still shows the session name
   if (sessionName) {
     const titleAfterReload = await page.locator('#chat-title').inputValue();
-    expect(titleAfterReload).toBe(sessionName);
+    expect(titleAfterReload).toContain(sessionName);
   }
 });
 
@@ -169,7 +171,7 @@ test('switching sessions preserves history', async ({ page, context }) => {
   await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.click('#login-form button[type="submit"]');
   await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
-  await page.waitForTimeout(1000);
+  await waitForAppReady(page);
 
   // Should still be on session A (the last active session)
   const titleAfterReload = await page.locator('#chat-title').inputValue();

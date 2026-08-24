@@ -1,7 +1,26 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, Page } from '@playwright/test';
 
 // Start logged out: this spec exercises the login flow itself.
 test.use({ storageState: { cookies: [], origins: [] } });
+
+// POST /api/tts/stream from INSIDE the page. page.request.fetch (the
+// BrowserContext request fixture) runs outside the page and, over a remote
+// browser-server connection, delivered mangled POST bodies that the server
+// rejected with 400 "invalid JSON"; the UI's own fetch() always worked.
+async function apiTTS(page: Page, text: string) {
+  return page.evaluate(async (text) => {
+    const r = await fetch('/api/tts/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    const ct = r.headers.get('content-type') || '';
+    const rate = r.headers.get('x-tts-sample-rate') || '';
+    const buf = new Uint8Array(await r.arrayBuffer());
+    const magic = Array.from(buf.slice(0, 4)).map(b => String.fromCharCode(b)).join('');
+    return { status: r.status, ct, rate, size: buf.byteLength, magic };
+  }, text);
+}
 
 test('TTS diagnostic: stream response headers and data integrity', async ({ page }) => {
   await page.goto('/');
@@ -36,45 +55,17 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
 
   // Test 2: Verify OGG Opus stream endpoint produces correct headers
   // Regression test for ding-59ee9253 (TTS PCM size reduction via OGG encoding)
-  const streamRes = await page.request.fetch('/api/tts/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: 'hello' }),
-  });
-
-  if (streamRes.status() === 200) {
-    const headers = streamRes.headers();
-    console.log('TTS stream response headers:', JSON.stringify(headers, null, 2));
-
-    expect(headers['content-type']).toBe('audio/ogg');
-    expect(headers['x-tts-sample-rate']).toBeTruthy();
-  } else {
-    console.log('TTS stream returned status:', streamRes.status());
-    try {
-      const errBody = await streamRes.json();
-      console.log('TTS stream error body:', JSON.stringify(errBody));
-    } catch {}
-  }
+  const hello = await apiTTS(page, 'hello');
+  expect(hello.status).toBe(200);
+  expect(hello.ct).toBe('audio/ogg');
+  expect(hello.rate).toBeTruthy();
 
   // Test 3: Verify TTS stream produces valid OGG Opus data (non-empty, starts with OGG magic)
-  const dataRes = await page.request.fetch('/api/tts/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: 'hello world' }),
-  });
-
-  if (dataRes.status() === 200) {
-    const body = await dataRes.body();
-    expect(body.byteLength).toBeGreaterThan(0);
-
-    // Verify OGG magic bytes
-    const bytes = new Uint8Array(body.buffer, body.byteOffset, 4);
-    expect(bytes[0]).toBe(0x4F); // 'O'
-    expect(bytes[1]).toBe(0x67); // 'g'
-    expect(bytes[2]).toBe(0x67); // 'g'
-    expect(bytes[3]).toBe(0x53); // 'S'
-    console.log('TTS OGG data size:', body.byteLength, 'bytes');
-  }
+  const world = await apiTTS(page, 'hello world');
+  expect(world.status).toBe(200);
+  expect(world.size).toBeGreaterThan(0);
+  expect(world.magic).toBe('OggS');
+  console.log('TTS OGG data size:', world.size, 'bytes');
 
   // Test 4: Trigger "Test Voice" from settings to verify client-side flow
   await page.click('#settings-btn');
@@ -121,23 +112,16 @@ test('TTS stream: multiple text lengths produce valid OGG data', async ({ page }
   // Audio size should scale roughly proportionally to text length
   let prevSize = 0;
   for (const text of texts) {
-    const res = await page.request.fetch('/api/tts/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
-    });
+    const res = await apiTTS(page, text);
 
-    expect(res.status()).toBe(200);
-    const headers = res.headers();
-    expect(headers['content-type']).toBe('audio/ogg');
-
-    const body = await res.body();
-    expect(body.byteLength).toBeGreaterThan(0);
-    console.log(`Text "${text}" → ${body.byteLength} bytes of OGG`);
+    expect(res.status).toBe(200);
+    expect(res.ct).toBe('audio/ogg');
+    expect(res.size).toBeGreaterThan(0);
+    console.log(`Text "${text}" → ${res.size} bytes of OGG`);
     if (prevSize > 0) {
-      expect(body.byteLength).toBeGreaterThanOrEqual(prevSize);
+      expect(res.size).toBeGreaterThanOrEqual(prevSize);
     }
-    prevSize = body.byteLength;
+    prevSize = res.size;
   }
 });
 
@@ -158,25 +142,18 @@ test('TTS stream: long text completes without data loss', async ({ page }) => {
     'This text is intentionally long to exercise the full audio pipeline. ' +
     'It should produce several seconds of speech audio output.';
 
-  const res = await page.request.fetch('/api/tts/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: longText }),
-  });
+  // Headers must arrive immediately now that the handler streams (ding-997007e2):
+  // measure the first-byte latency to catch buffering regressions.
+  const startedAt = Date.now();
+  const res = await apiTTS(page, longText);
+  const elapsedMs = Date.now() - startedAt;
 
-  if (res.status() === 200) {
-    const body = await res.body();
-    console.log('Long text TTS produced', body.byteLength, 'bytes');
+  expect(res.status).toBe(200);
+  console.log(`Long text TTS produced ${res.size} bytes in ${elapsedMs}ms`);
 
-    // OGG must be non-empty and start with magic bytes
-    expect(body.byteLength).toBeGreaterThan(1000);
-
-    const bytes = new Uint8Array(body.buffer, body.byteOffset, 4);
-    expect(bytes[0]).toBe(0x4F);
-    expect(bytes[1]).toBe(0x67);
-    expect(bytes[2]).toBe(0x67);
-    expect(bytes[3]).toBe(0x53);
-  }
+  // OGG must be non-empty and start with magic bytes
+  expect(res.size).toBeGreaterThan(1000);
+  expect(res.magic).toBe('OggS');
 });
 
 test('TTS stream: verify no client-side abort on Read Aloud click', async ({ page }) => {
