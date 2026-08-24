@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -816,6 +817,36 @@ func TestHandleLoginMissingPassword(t *testing.T) {
 }
 
 // ── Lifecycle (H8) ────────────────────────────────────────────────────
+
+// Concurrent first requests for the same session token must produce exactly
+// ONE controller: each duplicate build loads a full TTS engine, and the SPA
+// boot fires five parallel initial loads (OOM on memory-constrained hosts).
+func TestGetUserControllerSingleFlight(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	const n = 6
+	results := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+			req.AddCookie(cookie)
+			uc, err := srv.getUserController(req)
+			if err == nil && (uc == nil || uc.ctrl == nil) {
+				err = fmt.Errorf("got nil controller without error")
+			}
+			results <- err
+		}()
+	}
+	for i := 0; i < n; i++ {
+		require.NoError(t, <-results)
+	}
+
+	srv.ctrlMu.Lock()
+	defer srv.ctrlMu.Unlock()
+	require.Len(t, srv.controllers, 1, "exactly one controller should exist")
+	require.Empty(t, srv.pendingCtrls, "no builds should remain pending")
+}
 
 func TestExpiredSessionEvictsController(t *testing.T) {
 	srv := newTestServer(t)

@@ -21,6 +21,17 @@ type userController struct {
 	ctrl *zopapp.Controller
 }
 
+// controllerBuild tracks an in-flight controller construction so concurrent
+// requests for the same session token wait for ONE build instead of each
+// constructing a duplicate. NewController loads a full TTS engine (~hundreds
+// of MB); the SPA boot fires five parallel initial requests, and the old
+// build-then-dedupe approach ran five sherpa loads at once — OOM-killing the
+// server on memory-constrained hosts.
+type controllerBuild struct {
+	done chan struct{}
+	err  error
+}
+
 func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	cookie, err := r.Cookie(cookieName)
 	if err != nil {
@@ -30,44 +41,80 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	if sess == nil {
 		return nil, fmt.Errorf("invalid session")
 	}
+	username := sess.Username
 
 	s.ctrlMu.Lock()
 	s.reapControllersLocked()
-	uc, ok := s.controllers[cookie.Value]
-	if ok && uc.ctrl != nil {
+	if uc, ok := s.controllers[cookie.Value]; ok && uc.ctrl != nil {
 		s.ctrlMu.Unlock()
 		return uc, nil
 	}
+	build := s.pendingCtrls[cookie.Value]
+	isLeader := false
+	if build == nil {
+		build = &controllerBuild{done: make(chan struct{})}
+		s.pendingCtrls[cookie.Value] = build
+		isLeader = true
+	}
 	s.ctrlMu.Unlock()
 
-	// Build the controller OUTSIDE ctrlMu: NewController performs network
-	// I/O (provider ListModels, MCP connects) which would otherwise stall
-	// every other HTTP request waiting on the lock.
+	if !isLeader {
+		// Wait for the single in-flight build instead of constructing a
+		// duplicate controller.
+		select {
+		case <-build.done:
+		case <-r.Context().Done():
+			return nil, fmt.Errorf("client disconnected while building controller")
+		}
+		if build.err != nil {
+			return nil, build.err
+		}
+		s.ctrlMu.Lock()
+		uc, ok := s.controllers[cookie.Value]
+		s.ctrlMu.Unlock()
+		if ok && uc.ctrl != nil {
+			return uc, nil
+		}
+		return nil, fmt.Errorf("controller unavailable")
+	}
+
+	// Leader: build the controller OUTSIDE ctrlMu; NewController performs
+	// network I/O (provider ListModels, MCP connects) which would otherwise
+	// stall every other HTTP request waiting on the lock.
 	// Namespace chat sessions per user so no user can list, read, rename,
 	// or delete another user's transcripts. Usernames are validated to be
 	// path-safe (see CreateUser).
-	sessionDir := filepath.Join(filepath.Dir(s.configPath), "sessions", sess.Username)
-	ctrl, err := zopapp.NewController(s.configPath, sess.Username, "", zopapp.WithTTS(true), zopapp.WithSessionDir(sessionDir))
+	sessionDir := filepath.Join(filepath.Dir(s.configPath), "sessions", username)
+	ctrl, err := zopapp.NewController(s.configPath, username, "", zopapp.WithTTS(true), zopapp.WithSessionDir(sessionDir))
 	if err != nil {
-		return nil, fmt.Errorf("creating controller: %w", err)
-	}
-	// Restore the last active session for this user, if any.
-	if last := s.lastSessionStore.Get(sess.Username); last != "" {
-		if err := ctrl.SwitchSession(last); err != nil {
-			log.Printf("[webui] failed to restore session %q: %v", last, err)
+		err = fmt.Errorf("creating controller: %w", err)
+	} else if last := s.lastSessionStore.Get(username); last != "" {
+		// Restore the last active session for this user, if any.
+		if serr := ctrl.SwitchSession(last); serr != nil {
+			log.Printf("[webui] failed to restore session %q: %v", last, serr)
 		}
 	}
 
 	s.ctrlMu.Lock()
-	defer s.ctrlMu.Unlock()
-	if uc, ok := s.controllers[cookie.Value]; ok && uc.ctrl != nil {
-		// Another goroutine built a controller for this token while we were
-		// building ours; discard the duplicate and return the winner.
-		_ = ctrl.Close()
-		return uc, nil
+	delete(s.pendingCtrls, cookie.Value)
+	if err == nil {
+		if uc, ok := s.controllers[cookie.Value]; ok && uc.ctrl != nil {
+			// Defensive: someone published for this token meanwhile.
+			_ = ctrl.Close()
+			s.ctrlMu.Unlock()
+			close(build.done)
+			return uc, nil
+		}
+		s.controllers[cookie.Value] = &userController{ctrl: ctrl}
+	} else {
+		build.err = err
 	}
-	uc = &userController{ctrl: ctrl}
-	s.controllers[cookie.Value] = uc
+	s.ctrlMu.Unlock()
+	close(build.done)
+	if err != nil {
+		return nil, err
+	}
+	uc, _ := s.controllers[cookie.Value]
 	return uc, nil
 }
 

@@ -36,6 +36,7 @@ type Server struct {
 	providerModelsStore *ProviderModelsStore
 	lastSessionStore    *LastSessionStore
 	controllers         map[string]*userController
+	pendingCtrls        map[string]*controllerBuild
 	ctrlMu              sync.Mutex
 	httpSrv             *http.Server
 	modelCache          map[string]modelCacheEntry
@@ -72,6 +73,7 @@ func NewServer(addr string, controller *zopapp.Controller, logManager *LogManage
 		providerModelsStore: providerModelsStore,
 		lastSessionStore:    lastSessionStore,
 		controllers:         make(map[string]*userController),
+		pendingCtrls:        make(map[string]*controllerBuild),
 		modelCache:          make(map[string]modelCacheEntry),
 		logManager:          logManager,
 	}
