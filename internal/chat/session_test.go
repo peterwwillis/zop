@@ -2,6 +2,7 @@ package chat_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -257,4 +258,110 @@ func TestAutoSessionStateConcurrentUpdates(t *testing.T) {
 		LastByAgent map[string]string `json:"last_by_agent"`
 	}
 	require.NoError(t, json.Unmarshal(data, &state), "state file corrupted by concurrent writes")
+}
+
+// TestManagerConcurrentSessionOperations exercises concurrent Save/Get/Delete/
+// List/metadata calls on overlapping session names. Under -race it verifies
+// that Manager-level locking prevents racing session file operations; the
+// final assertions verify no corrupted files were left behind.
+func TestManagerConcurrentSessionOperations(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	const workers = 8
+	const namesPerWorker = 6
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < namesPerWorker; i++ {
+				name := fmt.Sprintf("w%d-s%d", w%2, i) // overlap between worker pairs
+				msgs := []provider.Message{
+					{Role: "user", Content: fmt.Sprintf("worker %d message %d", w, i)},
+				}
+				if err := m.Save(name, msgs); err != nil {
+					t.Errorf("Save(%q): %v", name, err)
+					return
+				}
+				if err := m.SaveMetadata(name, chat.SessionMetadata{Agent: "test"}); err != nil {
+					t.Errorf("SaveMetadata(%q): %v", name, err)
+					return
+				}
+				// Interleave reads, lists, existence checks, and deletes.
+				if _, err := m.Get(name); err != nil {
+					t.Errorf("Get(%q): %v", name, err)
+					return
+				}
+				if _, err := m.GetMetadata(name); err != nil {
+					t.Errorf("GetMetadata(%q): %v", name, err)
+					return
+				}
+				if _, err := m.List(); err != nil {
+					t.Errorf("List: %v", err)
+					return
+				}
+				if _, err := m.Exists(name); err != nil {
+					t.Errorf("Exists(%q): %v", name, err)
+					return
+				}
+				if i%2 == 0 {
+					err := m.Delete(name)
+					if err != nil && !errors.Is(err, chat.ErrNotExist) {
+						t.Errorf("Delete(%q): %v", name, err)
+						return
+					}
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	// Every surviving session file must parse cleanly (no torn writes) and
+	// every deleted one must be gone.
+	names, err := m.List()
+	require.NoError(t, err)
+	survivors := map[string]bool{}
+	for _, name := range names {
+		got, err := m.Get(name)
+		require.NoError(t, err, "session %q corrupted by concurrent writes", name)
+		require.NotEmpty(t, got)
+		survivors[name] = true
+		meta, err := m.GetMetadata(name)
+		require.NoError(t, err)
+		require.NotNil(t, meta)
+	}
+	for w := 0; w < workers; w++ {
+		for i := 0; i < namesPerWorker; i += 2 {
+			name := fmt.Sprintf("w%d-s%d", w%2, i)
+			assert.False(t, survivors[name], "deleted session %q still listed", name)
+		}
+	}
+}
+
+// TestManagerIgnoresStaleTempFiles simulates an interrupted write (a leftover
+// WriteFileAtomic temp file) and verifies it never shows up as a session nor
+// affects reads of the real session file.
+func TestManagerIgnoresStaleTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	msgs := []provider.Message{{Role: "user", Content: "real"}}
+	require.NoError(t, m.Save("keep", msgs))
+
+	// Leftover temp files from a crashed/interrupted write.
+	stale := []string{".keep.json.tmp-123456", ".other.json.tmp-xyz"}
+	for _, name := range stale {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("garbage{"), 0600))
+	}
+
+	got, err := m.Get("keep")
+	require.NoError(t, err)
+	assert.Equal(t, msgs, got)
+
+	names, err := m.List()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"keep"}, names)
 }

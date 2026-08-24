@@ -45,8 +45,10 @@ type SessionMetadata struct {
 }
 
 // Manager persists and retrieves chat sessions on the local filesystem.
+// All Manager methods serialize on mu so concurrent callers (e.g. parallel
+// web requests) cannot race session, metadata, or auto-state files.
 type Manager struct {
-	mu  sync.Mutex // serializes auto-state read-modify-write cycles
+	mu  sync.Mutex // serializes all file operations on dir
 	dir string
 }
 
@@ -88,6 +90,8 @@ func (m *Manager) SaveMetadata(name string, meta SessionMetadata) error {
 	if err := ValidateName(name); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	meta.SessionID = name
 	data, err := json.Marshal(meta)
 	if err != nil {
@@ -101,6 +105,13 @@ func (m *Manager) GetMetadata(name string) (*SessionMetadata, error) {
 	if err := ValidateName(name); err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.getMetadataLocked(name)
+}
+
+// getMetadataLocked loads session metadata; caller must hold m.mu.
+func (m *Manager) getMetadataLocked(name string) (*SessionMetadata, error) {
 	data, err := os.ReadFile(m.metadataPath(name))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -129,6 +140,8 @@ func (m *Manager) Exists(name string) (bool, error) {
 	if err := ValidateName(name); err != nil {
 		return false, err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	_, err := os.Stat(m.sessionPath(name))
 	if err == nil {
 		return true, nil
@@ -222,6 +235,8 @@ func (m *Manager) Get(name string) ([]provider.Message, error) {
 	if err := ValidateName(name); err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	data, err := os.ReadFile(m.sessionPath(name))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -249,6 +264,8 @@ func (m *Manager) Save(name string, msgs []provider.Message) error {
 	if err := ValidateName(name); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var sb strings.Builder
 	for _, msg := range msgs {
 		data, err := json.Marshal(msg)
@@ -263,6 +280,8 @@ func (m *Manager) Save(name string, msgs []provider.Message) error {
 
 // List returns all session names stored in the manager directory.
 func (m *Manager) List() ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	entries, err := os.ReadDir(m.dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -293,6 +312,13 @@ func (m *Manager) Delete(name string) error {
 	if err := ValidateName(name); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.deleteLocked(name)
+}
+
+// deleteLocked removes a session and its metadata sidecar; caller must hold m.mu.
+func (m *Manager) deleteLocked(name string) error {
 	err := os.Remove(m.sessionPath(name))
 	if errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("session %q %w", name, ErrNotExist)
