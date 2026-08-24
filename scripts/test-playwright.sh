@@ -85,7 +85,17 @@ if ! $DOCKER run --rm -v zop-e2e-cache:/c --entrypoint sh zop-e2e \
     echo "         (fetch it from ${ZOP_TTS_MODEL_URL:-https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-low.tar.bz2}); TTS specs may fail"
   fi
 fi
+$DOCKER compose -f "${PROJECT_DIR}/playwright-tests/docker-compose.playwright.yml" build
 $DOCKER compose -f "${PROJECT_DIR}/playwright-tests/docker-compose.playwright.yml" up -d --force-recreate
+# Guard against silent staleness: the runtime binary must contain markers from
+# the CURRENT source tree (compose won't rebuild images on its own, and colima
+# has served stale inode content before).
+if ! $DOCKER run --rm --entrypoint sh "${COMPOSE_PROJECT_NAME:-playwright-tests}-zop-e2e" \
+     -c 'grep -aq auth/check /usr/local/bin/zop' 2>/dev/null; then
+  echo "WARNING: runtime image appears stale; forcing no-cache rebuild"
+  $DOCKER compose -f "${PROJECT_DIR}/playwright-tests/docker-compose.playwright.yml" build --no-cache
+  $DOCKER compose -f "${PROJECT_DIR}/playwright-tests/docker-compose.playwright.yml" up -d --force-recreate
+fi
 
 echo "=== Waiting for /api/health ==="
 for i in $(seq 1 120); do
