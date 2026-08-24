@@ -227,7 +227,37 @@ func Load(path string) (*Config, error) {
 	if _, err := toml.Decode(string(data), cfg); err != nil {
 		return nil, fmt.Errorf("parsing config %q: %w", path, err)
 	}
+
 	return cfg, nil
+}
+
+// Validate cross-checks structural references in the config so obvious
+// misconfigurations surface at load time instead of as late runtime errors.
+func (c *Config) Validate() error {
+	var errs []string
+	for name, agent := range c.Agents {
+		if agent.Provider != "" {
+			if _, ok := c.Providers[agent.Provider]; !ok {
+				errs = append(errs, fmt.Sprintf("agent %q references undefined provider %q", name, agent.Provider))
+			}
+		}
+	}
+	for name, m := range c.Models {
+		if m.ModelID == "" {
+			errs = append(errs, fmt.Sprintf("model %q has empty model_id", name))
+		}
+	}
+	for name, p := range c.Providers {
+		switch strings.ToLower(p.Engine) {
+		case "", "openai", "anthropic", "google":
+		default:
+			errs = append(errs, fmt.Sprintf("provider %q has unknown engine %q", name, p.Engine))
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 // GetAgent returns the AgentConfig for the named agent.

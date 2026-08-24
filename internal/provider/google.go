@@ -182,6 +182,10 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 		gReq.Tools = []googleTool{{FunctionDeclarations: funcDecls}}
 	}
 
+	if req.Stream && req.StreamFunc != nil {
+		return p.streamCompletion(ctx, gReq, req.Model.ModelID, req.StreamFunc)
+	}
+
 	data, err := json.Marshal(gReq)
 	if err != nil {
 		return CompletionResponse{}, fmt.Errorf("google marshal: %w", err)
@@ -202,6 +206,11 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return CompletionResponse{}, fmt.Errorf("google API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return CompletionResponse{}, fmt.Errorf("google read body: %w", err)
@@ -217,8 +226,11 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 	}
 
 	var result CompletionResponse
-	for _, candidate := range gResp.Candidates {
-		for _, part := range candidate.Content.Parts {
+	// Aggregate only the first candidate: with candidateCount > 1 the other
+	// candidates are alternative completions and concatenating them
+	// duplicated output.
+	if len(gResp.Candidates) > 0 {
+		for _, part := range gResp.Candidates[0].Content.Parts {
 			if part.Text != "" {
 				result.Content += part.Text
 			}
@@ -254,6 +266,11 @@ func (p *googleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("google API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("google read body: %w", err)
@@ -279,4 +296,73 @@ func (p *googleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 // so the key cannot leak into logs, proxies, or referrer headers.
 func (p *googleProvider) setAPIKey(req *http.Request) {
 	req.Header.Set("x-goog-api-key", p.apiKey)
+}
+
+// streamCompletion calls :streamGenerateContent?alt=sse and reassembles the
+// chunked responses into a CompletionResponse, invoking fn for each text
+// delta. Only the first candidate of each chunk is used.
+func (p *googleProvider) streamCompletion(ctx context.Context, gReq googleRequest, modelID string, fn func(string)) (CompletionResponse, error) {
+	data, err := json.Marshal(gReq)
+	if err != nil {
+		return CompletionResponse{}, fmt.Errorf("google marshal: %w", err)
+	}
+
+	url := fmt.Sprintf("%s/v1beta/models/%s:streamGenerateContent?alt=sse", p.baseURL, modelID)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
+	if err != nil {
+		return CompletionResponse{}, fmt.Errorf("google request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	p.setAPIKey(httpReq)
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return CompletionResponse{}, fmt.Errorf("google http: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return CompletionResponse{}, fmt.Errorf("google API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
+	var result CompletionResponse
+	err = scanSSE(resp.Body, func(event string, payload []byte) error {
+		if len(payload) == 0 {
+			return nil
+		}
+		var chunk googleResponse
+		if err := json.Unmarshal(payload, &chunk); err != nil {
+			return fmt.Errorf("google stream unmarshal: %w", err)
+		}
+		if chunk.Error != nil {
+			return fmt.Errorf("google API error (%s): %s", chunk.Error.Status, chunk.Error.Message)
+		}
+		if len(chunk.Candidates) == 0 {
+			return nil
+		}
+		for _, part := range chunk.Candidates[0].Content.Parts {
+			if part.Text != "" {
+				result.Content += part.Text
+				fn(part.Text)
+			}
+			if part.FunctionCall != nil {
+				argsData, _ := json.Marshal(part.FunctionCall.Args)
+				result.ToolCalls = append(result.ToolCalls, ToolCall{
+					ID:        part.FunctionCall.Name,
+					Name:      part.FunctionCall.Name,
+					Arguments: string(argsData),
+				})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+	if result.Content == "" && len(result.ToolCalls) == 0 {
+		return CompletionResponse{}, fmt.Errorf("google returned no content")
+	}
+	return result, nil
 }

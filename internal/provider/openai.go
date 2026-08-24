@@ -39,6 +39,25 @@ func newOpenAICompatible(name string, provCfg config.ProviderConfig) (*openAICom
 
 func (p *openAICompatibleProvider) Name() string { return p.name }
 
+// looksLikeOllama reports whether a provider name/base URL pair refers to an
+// Ollama server, which needs /api/tags for model listing.
+func looksLikeOllama(name, baseURL string) bool {
+	if name == "ollama" {
+		return true
+	}
+	u := strings.ToLower(baseURL)
+	if u == "" {
+		return false
+	}
+	if strings.Contains(u, ":11434") {
+		return true
+	}
+	if strings.Contains(u, "ollama") {
+		return true
+	}
+	return false
+}
+
 // ollamaTagsResponse is the response from Ollama's /api/tags endpoint.
 type ollamaTagsResponse struct {
 	Models []struct {
@@ -59,10 +78,10 @@ type ollamaTagsResponse struct {
 }
 
 func (p *openAICompatibleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
-	// Ollama uses /api/tags instead of /v1/models
-	// Check if this is an Ollama provider by name or if base URL looks like Ollama
-	isOllama := p.name == "ollama" ||
-		(strings.Contains(p.cfg.BaseURL, "localhost:11434") && !strings.Contains(p.cfg.BaseURL, "/v1"))
+	// Ollama uses /api/tags instead of /v1/models. Detect it by provider
+	// name, the well-known port on any host (localhost, 127.0.0.1, docker
+	// hostnames, LAN IPs), or an "ollama" hostname.
+	isOllama := looksLikeOllama(p.name, p.cfg.BaseURL)
 
 	if isOllama {
 		return p.listModelsOllama(ctx)

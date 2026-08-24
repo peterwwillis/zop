@@ -109,6 +109,9 @@ func NewController(configPath, sessionName, agentName string, opts ...Controller
 	if err != nil {
 		return nil, err
 	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config %q: %w", configPath, err)
+	}
 	if agentName == "" {
 		agentName = defaultAgentName(cfg)
 	}

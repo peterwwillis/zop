@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
+	"strings"
 
 	"github.com/peterwwillis/zop/internal/config"
 )
@@ -36,11 +38,14 @@ func (p *anthropicProvider) Name() string { return "anthropic" }
 
 // anthropicRequest is the JSON body for POST /v1/messages.
 type anthropicRequest struct {
-	Model     string             `json:"model"`
-	MaxTokens int                `json:"max_tokens"`
-	System    string             `json:"system,omitempty"`
-	Messages  []anthropicMessage `json:"messages"`
-	Tools     []anthropicTool    `json:"tools,omitempty"`
+	Model       string             `json:"model"`
+	MaxTokens   int                `json:"max_tokens"`
+	Temperature float32            `json:"temperature,omitempty"`
+	TopP        float32            `json:"top_p,omitempty"`
+	Stream      bool               `json:"stream,omitempty"`
+	System      string             `json:"system,omitempty"`
+	Messages    []anthropicMessage `json:"messages"`
+	Tools       []anthropicTool    `json:"tools,omitempty"`
 }
 
 type anthropicTool struct {
@@ -87,8 +92,8 @@ type anthropicModelInfo struct {
 }
 
 func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
-	// Split system messages from conversation messages.
-	var system string
+	// Combine all system messages instead of last-one-wins.
+	var systemParts []string
 	var msgs []anthropicMessage
 	appendMsg := func(role string, blocks []anthropicBlock) {
 		// Anthropic rejects consecutive messages with the same role; merge.
@@ -100,7 +105,9 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 	}
 	for _, m := range req.Messages {
 		if m.Role == "system" {
-			system = m.Content
+			if m.Content != "" {
+				systemParts = append(systemParts, m.Content)
+			}
 			continue
 		}
 
@@ -146,11 +153,22 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 	}
 
 	body := anthropicRequest{
-		Model:     req.Model.ModelID,
-		MaxTokens: req.Model.MaxTokens,
-		System:    system,
-		Messages:  msgs,
-		Tools:     tools,
+		Model:       req.Model.ModelID,
+		Temperature: req.Model.Temperature,
+		TopP:        req.Model.TopP,
+		System:      strings.Join(systemParts, "\n\n"),
+		Messages:    msgs,
+		Tools:       tools,
+	}
+	// Anthropic requires max_tokens; a zero value makes the API return 400.
+	body.MaxTokens = req.Model.MaxTokens
+	if body.MaxTokens <= 0 {
+		body.MaxTokens = defaultAnthropicMaxTokens
+	}
+
+	if req.Stream && req.StreamFunc != nil {
+		body.Stream = true
+		return p.streamCompletion(ctx, body, req.StreamFunc)
 	}
 
 	data, err := json.Marshal(body)
@@ -172,6 +190,11 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 		return CompletionResponse{}, fmt.Errorf("anthropic http: %w", err)
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return CompletionResponse{}, fmt.Errorf("anthropic API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -221,6 +244,11 @@ func (p *anthropicProvider) ListModels(ctx context.Context) ([]ModelInfo, error)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("anthropic API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("anthropic read body: %w", err)
@@ -238,6 +266,128 @@ func (p *anthropicProvider) ListModels(ctx context.Context) ([]ModelInfo, error)
 			Name:        m.ID,
 			Description: m.Description,
 		}
+	}
+	return result, nil
+}
+
+// defaultAnthropicMaxTokens is used when the model config leaves max_tokens
+// unset; the Messages API rejects requests with max_tokens <= 0.
+const defaultAnthropicMaxTokens = 4096
+
+// streamCompletion sends an already-built request with stream:true and
+// reassembles the SSE event stream into a CompletionResponse, invoking fn
+// for each text delta.
+func (p *anthropicProvider) streamCompletion(ctx context.Context, body anthropicRequest, fn func(string)) (CompletionResponse, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return CompletionResponse{}, fmt.Errorf("anthropic marshal: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		p.baseURL+"/v1/messages", bytes.NewReader(data))
+	if err != nil {
+		return CompletionResponse{}, fmt.Errorf("anthropic request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("x-api-key", p.apiKey)
+	httpReq.Header.Set("anthropic-version", anthropicAPIVersion)
+	httpReq.Header.Set("Accept", "text/event-stream")
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return CompletionResponse{}, fmt.Errorf("anthropic http: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return CompletionResponse{}, fmt.Errorf("anthropic API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
+	// Blocks are accumulated by content index; text deltas stream out as
+	// they arrive and tool_use JSON fragments are stitched back together.
+	blocks := make(map[int]*anthropicBlock)
+	var order []int
+
+	err = scanSSE(resp.Body, func(event string, payload []byte) error {
+		if len(payload) == 0 {
+			return nil
+		}
+		switch event {
+		case "content_block_start":
+			var ev struct {
+				Index        int           `json:"index"`
+				ContentBlock anthropicBlock `json:"content_block"`
+			}
+			if err := json.Unmarshal(payload, &ev); err != nil {
+				return fmt.Errorf("anthropic stream block_start: %w", err)
+			}
+			b := ev.ContentBlock
+			if b.Type == "tool_use" && b.Input == nil {
+				b.Input = json.RawMessage("")
+			}
+			blocks[ev.Index] = &b
+			order = append(order, ev.Index)
+		case "content_block_delta":
+			var ev struct {
+				Index int `json:"index"`
+				Delta struct {
+					Type        string `json:"type"`
+					Text        string `json:"text"`
+					PartialJSON string `json:"partial_json"`
+				} `json:"delta"`
+			}
+			if err := json.Unmarshal(payload, &ev); err != nil {
+				return fmt.Errorf("anthropic stream delta: %w", err)
+			}
+			switch ev.Delta.Type {
+			case "text_delta":
+				if b, ok := blocks[ev.Index]; ok {
+					b.Text += ev.Delta.Text
+				}
+				fn(ev.Delta.Text)
+			case "input_json_delta":
+				if b, ok := blocks[ev.Index]; ok {
+					b.Input = json.RawMessage(string(b.Input) + ev.Delta.PartialJSON)
+				}
+			}
+		case "error":
+			var ev struct {
+				Error struct {
+					Type    string `json:"type"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			_ = json.Unmarshal(payload, &ev)
+			return fmt.Errorf("anthropic stream error (%s): %s", ev.Error.Type, ev.Error.Message)
+		}
+		return nil
+	})
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+
+	sort.Ints(order)
+	var result CompletionResponse
+	for _, idx := range order {
+		b := blocks[idx]
+		switch b.Type {
+		case "text":
+			result.Content += b.Text
+		case "tool_use":
+			input := string(b.Input)
+			if input == "" {
+				input = "{}"
+			}
+			result.ToolCalls = append(result.ToolCalls, ToolCall{
+				ID:        b.ID,
+				Name:      b.Name,
+				Arguments: input,
+			})
+		}
+	}
+	if result.Content == "" && len(result.ToolCalls) == 0 {
+		return CompletionResponse{}, fmt.Errorf("anthropic returned no content")
 	}
 	return result, nil
 }

@@ -39,20 +39,21 @@ func TestWriteFileAtomic(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestWriteFileAtomicDoesNotClobberOnWriteError(t *testing.T) {
+func TestWriteFileAtomicRenameFailureLeavesTargetIntact(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "keep.txt")
-	require.NoError(t, WriteFileAtomic(path, []byte("original"), 0600))
+	// A non-empty directory at the target path makes the final rename fail
+	// (root-proof: unlike permission bits, rename(2) still refuses).
+	target := filepath.Join(dir, "blocker")
+	require.NoError(t, os.MkdirAll(filepath.Join(target, "inner"), 0700))
 
-	// A directory in place of the temp file target forces a create error,
-	// but cannot touch the existing file. Simulate by making the dir
-	// read-only after creation.
-	require.NoError(t, os.Chmod(dir, 0500))
-	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	err := WriteFileAtomic(target, []byte("new"), 0600)
+	assert.Error(t, err, "rename over a non-empty directory must fail")
 
-	err := WriteFileAtomic(path, []byte("new"), 0600)
-	assert.Error(t, err)
-	data, readErr := os.ReadFile(path)
-	require.NoError(t, readErr)
-	assert.Equal(t, "original", string(data), "existing file must survive a failed write")
+	// The target is untouched and no temp files are left behind.
+	info, statErr := os.Stat(target)
+	require.NoError(t, statErr)
+	assert.True(t, info.IsDir())
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
 }
