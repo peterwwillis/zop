@@ -4,7 +4,7 @@
   "description": "whisper_cgo.go:206-213: unconditional goroutine reads os.Stdin forever, never stopped when recording ends by silence/max-duration -\u003e goroutine leaked per recording competing for stdin next time; piped stdin EOF stops recording instantly; on Android stdin=/dev/null so RecordAndTranscribe always returns no audio captured (mobile record button never works). Fix: scope watcher to capture window with cancellation; gate behind terminal detection. Related L11: SIGTERM swallowed/SIGINT unregistered. See CODE_REVIEW.md H7.",
   "type": "task",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "parent": "ding-7284b2bd",
   "tags": [
@@ -20,7 +20,9 @@
     }
   ],
   "created_at": "2026-08-23T06:58:56.155487187Z",
-  "updated_at": "2026-08-24T01:05:02.769221023Z",
-  "version": 4,
-  "hash": "c575ae0b781c0a83a7ba49136e7ce569d0cffd286a8e3dfba1efff8035d9a60b"
+  "updated_at": "2026-08-24T01:07:58.044887603Z",
+  "closed_at": "2026-08-24T01:07:58.044887603Z",
+  "closed_reason": "Fixed: watcher gated on terminal detection (termios ioctl), deadline-driven so it exits with the capture, no more per-recording leaks or competing readers; mobile /dev/null and piped stdin no longer abort instantly. Tests under -race in stdin_watch_test.go. Commit follows.",
+  "version": 5,
+  "hash": "587e5174407aee3a9165401a23a755f9e890fbc9bc62e4b8ea543481e2f69955"
 }
