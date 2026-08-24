@@ -4,7 +4,7 @@
   "description": "CODE_REVIEW theme 2 remainder: per-cookie controllers still sit over shared single-user global state (shared config file writes, global folder store), the root cause of H4/M19-class persistence bugs and races. Give Controller a scoped session root (WithSessionDir exists - make it authoritative for ALL per-user state incl auto-state) plus a config-write lock so concurrent web users saving settings cannot clobber each other (serialize via process-level mutex + WriteFileAtomic; document single-host scope). FolderStore: verify per-user keying end-to-end. Depends on ARCH-1 (locking/atomic-write primitives). Tests: two simulated users writing config/sessions concurrently under -race see no lost updates.",
   "type": "task",
   "priority": 1,
-  "status": "in_progress",
+  "status": "closed",
   "assignee": "peterw",
   "parent": "ding-f3c85b43",
   "depends_on": [
@@ -23,7 +23,9 @@
     }
   ],
   "created_at": "2026-08-24T22:34:07.705819435Z",
-  "updated_at": "2026-08-24T23:14:24.267210788Z",
-  "version": 4,
-  "hash": "6448c4dd50aaff5fe7bd1499270e1af84787f9ed886f961edeb55d342b62b7d3"
+  "updated_at": "2026-08-24T23:17:48.229423654Z",
+  "closed_at": "2026-08-24T23:17:48.229423654Z",
+  "closed_reason": "Complete (c5a311f). Process-level config write lock: config.WriteRaw mutex-protected, new config.UpdateRaw serializes full LoadRaw-mutate-WriteRaw cycles (single-host scope documented). All webui writers routed through it (persistAgentField, persistAutoloadedModels via UpdateRaw; writeConfigMap/Settings Save via WriteRaw) - concurrent users can no longer lose each other's config changes. Auto-state verified already per-user authoritative (lives under WithSessionDir sessions/\u003cusername\u003e); FolderStore per-user keying verified end-to-end. Tests: TestUpdateRawConcurrentNoLostUpdates (-race), TestUpdateRawErrorLeavesFileUntouched, TestConcurrentWriteRawAndReaders. Full Docker gate ALL_GREEN (bg task b3db8fe66).",
+  "version": 5,
+  "hash": "85b5c80784208dc512fd342dbc66d983441a59b2b9b52e044d2b241adb5d8345"
 }
