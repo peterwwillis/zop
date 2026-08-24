@@ -17,10 +17,16 @@
       "author": "peterw",
       "body": "=== SESSION HANDOFF (M18-M20 code complete, e2e verification pending) ===\nDONE \u0026 COMMITTED: commits 70c9846 + 0bd21e1 —\n- M18: app.js SSE client rewritten to spec-compliant event accumulation (blank-line delimited, data: lines joined with newlines); event: names honored ('error' renders as error notice + status, not chat text).\n- M19: collectConfigFromEditors preserves unrendered fields per entry (agent stream, tool_policy survive saves); tool-policy allow-list inputs read back.\n- M20: speak() token-check after every await (no overlapping unstoppable audio); sendMessage error/stop paths append instead of wiping; POST /api/folders persists via FolderStore.CreateFolder (structured store file + legacy flat-map migration); move/create fetches check res.ok.\nAll Go tests green locally incl. -race; new tests TestCreateFolderPersists / TestFolderStoreLegacyFormatLoad / TestCreateFolderEndpointPersists.\n\nREMAINING for this ticket:\n1. Run full Docker gate on HEAD (pattern on ding-50ab522f; NOTE gate must run go vet too — a prior gate caught cli_test self-assignment, fixed in 70c9846).\n2. Run Playwright e2e: docker --context colima-ai-agent-1 compose -f playwright-tests/docker-compose.playwright.yml up -d --build, then playwright-tests/run.sh http://localhost:18580. CAUTION: the e2e container startup may hang/fail downloading the TTS model (sherpa tar.bz2 from github) if colima DNS/TLS blocks it — seen 'x509: certificate signed by unknown authority' and slow downloads; test-config.toml may need tts disabled or model pre-baked into the image. Do NOT let it run unbounded — set timeouts.\n3. Frontend behavior spot-checks (SSE multi-line chunks, error event rendering, config save round-trip incl. stream/tool_policy fields).\n\nAlso note: commit b391175 (M9-M14) accidentally omitted the M13 SetProviderByName change from internal/app/controller.go; it landed separately in 70c9846.",
       "created_at": "2026-08-24T07:40:59.122235689Z"
+    },
+    {
+      "id": "cmt-b3d7a7ed",
+      "author": "peterw",
+      "body": "NOTE: a full Docker gate for HEAD (commits 70c9846+0bd21e1) was launched as bg task bc99ff5d8 before handoff; if this session is gone, check .pi/tasks/session-721122-721122/bc99ff5d8.output for ALL_GREEN before re-running.",
+      "created_at": "2026-08-24T07:41:28.069280092Z"
     }
   ],
   "created_at": "2026-08-23T06:59:29.564587524Z",
-  "updated_at": "2026-08-24T07:40:59.122242131Z",
-  "version": 5,
-  "hash": "034e0fb25fd4a6342aa34db96dde8fd92c4bf3ea070e6b0f8e11d90741a02d34"
+  "updated_at": "2026-08-24T07:41:28.069280342Z",
+  "version": 7,
+  "hash": "c9852547a295342928a33fbc67de64624c937b64f3ee4efd6cbac74d806ccf12"
 }
