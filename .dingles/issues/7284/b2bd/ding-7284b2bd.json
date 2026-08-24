@@ -17,10 +17,16 @@
       "author": "peterw",
       "body": "=== SESSION HANDOFF UPDATE (H8 CLOSED, commit a610e80) ===\nH8 ding-50ab522f is now CLOSED: ctrlMu no longer held across NewController network I/O; expired-session controllers reaped via reapControllersLocked; real http.Server.Shutdown closing all controllers (httpSrv published under ctrlMu - data race caught by -race); Controller tracks+closes MCP clients across reloads and Close().\n\nNEXT TASK: H4 ding-805d3f0f (per-user web session isolation: namespace sessions per username under config dir, ownership checks on move/delete/list incl. FolderStore). Then M-tasks ding-52475ba7 / ding-37e88e70 / ding-9e37eadf / ding-fadad4fa / ding-48b20b3b (frontend one needs Playwright VM - confirmed re-enabled), then L sweep ding-a6ef95d8 and architecture ding-f3c85b43. All prior env/process notes still apply: Docker gate via context colima-ai-agent-1 (pattern on ding-50ab522f), separate commit per finding referencing review ID.",
       "created_at": "2026-08-24T01:46:29.634759747Z"
+    },
+    {
+      "id": "cmt-5703f69d",
+      "author": "peterw",
+      "body": "=== SESSION HANDOFF: OVERALL PROGRESS ===\nCLOSED this session (all committed to main, Docker-gated unless noted): H8 ding-50ab522f (a610e80), H4 ding-805d3f0f (18a2a00, gated ALL_GREEN), M1-M4 ding-52475ba7 (3246da8; gate bd5d9f34c caught root-unsafe fsutil test - fixed), M5-M8 ding-37e88e70 (6c86f0b, gate bb4b9844c ALL_GREEN), M9-M14 ding-9e37eadf (b391175 + 70c9846 vet fix), M15-M17 ding-fadad4fa (cb26117).\n\nIN PROGRESS: M18-M20 ding-48b20b3b — code complete (0bd21e1, 70c9846), see handoff comment on that ticket for the remaining Playwright e2e run + full Docker gate. CAUTION from this session: e2e container startup can hang downloading the TTS model (TLS failures in colima); use timeouts. Also always include go vet in gates.\n\nNOT STARTED: L sweep ding-a6ef95d8, architecture refactors ding-f3c85b43. Details in CODE_REVIEW.md.\n\nENVIRONMENT NOTES (unchanged): docker context colima-ai-agent-1 required for gates (default ctx has no network); no --cap-drop ALL with colima bind mounts; host cannot compile tts cgo but plain go build/test works with stubs; -race works locally for app/webui/cli/tool/provider/chat.",
+      "created_at": "2026-08-24T07:41:12.472578692Z"
     }
   ],
   "created_at": "2026-08-23T06:56:31.684433742Z",
-  "updated_at": "2026-08-24T01:46:29.634760278Z",
-  "version": 5,
-  "hash": "f8cd5f79ce12623f90f99b0640c3d123212d08b4755a8559750d1c1b90674e1f"
+  "updated_at": "2026-08-24T07:41:12.472578982Z",
+  "version": 7,
+  "hash": "98ad3bb67489038caef2cf9d3b5ca0bd0ac4dd2927d05ab01b0edf9d4e4375e5"
 }
