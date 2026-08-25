@@ -9,8 +9,16 @@
   "depends_on": [
     "ding-23cbb9a4"
   ],
+  "comments": [
+    {
+      "id": "cmt-d7f99a82",
+      "author": "ai",
+      "body": "ROOT CAUSE CONFIRMED + REPRODUCED. Mechanism: all tests share one server-side session (single-login storageState cookie -\u003e cached controller, session admin-default) and app boot renders the persisted transcript (loadMessages). When a prior test's exchange FULLY streamed before its page closed, the assistant reply is saved server-side and leaks into the next test's boot render -\u003e .message.assistant resolves to 2 elements at chat.spec.ts:33 -\u003e strict mode violation. Deterministic repro: seed a completed exchange via API (assistant reply saved), run chat.spec -\u003e exact reported failure ('4Read aloud' as element 1). Baseline passing was timing luck (stream aborted on page close before save, plus boot-time 500s masking). No assistant messages persist across runs when pages close early - verified via /api/chat/messages.\n\nFIXES: (1) playwright-tests/tests/chat.spec.ts beforeEach now clicks #new-chat-btn after app ready and asserts .message count 0 - resets server transcript + DOM deterministically; verified 4 consecutive green runs WITH leaked state seeded. (2) writeUserErr now logs method/path/error for every non-auth error (was silent 500s); all 19 call sites updated to pass r. go build OK; webui tests 74/74 pass (run in batches - full-batch runs get OOM-killed by host memory pressure from co-running containers, not by code changes); all other 11 packages pass with -tags 'whisper tts'. New follow-up issue ding-a3da4ce7 for recovered nil-map panic observed during testing.",
+      "created_at": "2026-08-25T07:17:03.75617975Z"
+    }
+  ],
   "created_at": "2026-08-25T06:39:33.46819356Z",
-  "updated_at": "2026-08-25T06:48:17.164972854Z",
-  "version": 3,
-  "hash": "7e8fbbb2a395eac114bca703424149688be65a211f7e20e247327a459c87a81e"
+  "updated_at": "2026-08-25T07:17:03.756190421Z",
+  "version": 4,
+  "hash": "45d5b65ccef1efde0d1c58cf1fc2230d0b38f2c8866a80165342ca7ccc047457"
 }

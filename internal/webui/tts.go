@@ -17,7 +17,7 @@ func (s *Server) handleTTSStream(w http.ResponseWriter, r *http.Request) {
 
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 
@@ -112,7 +112,7 @@ func (s *Server) handleTTSStatus(w http.ResponseWriter, r *http.Request) {
 
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 

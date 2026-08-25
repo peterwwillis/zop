@@ -12,7 +12,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 
@@ -29,7 +29,7 @@ func (s *Server) handleToolsToggle(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 

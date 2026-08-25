@@ -159,7 +159,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 
@@ -187,7 +187,7 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 
@@ -202,7 +202,7 @@ func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 	// Save current messages before clearing
@@ -223,7 +223,7 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 
@@ -289,7 +289,7 @@ func (s *Server) handleAgentSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 
@@ -314,7 +314,7 @@ func (s *Server) handleProviderSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 
@@ -343,7 +343,7 @@ func (s *Server) handleModelSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 
@@ -368,7 +368,7 @@ func (s *Server) handleModelSwitch(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 
@@ -482,7 +482,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 

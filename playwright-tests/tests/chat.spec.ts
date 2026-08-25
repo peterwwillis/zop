@@ -8,6 +8,15 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('#chat-title')).toBeVisible();
   await waitForAppReady(page);
+
+  // Every test shares ONE server-side session (single-login storageState),
+  // and app boot renders the persisted transcript (loadMessages). A prior
+  // test whose stream fully completed leaves its exchange on the server, so
+  // a fresh page can boot with old messages already rendered and break
+  // strict-mode locators (.message.assistant resolving to 2 elements).
+  // Reset both server transcript and DOM so each test starts known-empty.
+  await page.click('#new-chat-btn');
+  await expect(page.locator('.message')).toHaveCount(0);
 });
 
 test('send a message and receive streaming response', async ({ page }) => {

@@ -215,11 +215,15 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 
 // writeUserErr maps authentication failures (no/invalid session cookie) to
 // 401 Unauthorized and everything else to 500 Internal Server Error.
-func writeUserErr(w http.ResponseWriter, err error) {
+// Non-auth errors are logged with method and path: these were previously
+// silent 500s (e.g. "client disconnected while building controller" bursts
+// during SPA boot) that made E2E failures undiagnosable from server logs.
+func writeUserErr(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, errNotAuthenticated) {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
+	log.Printf("[webui] %s %s: returning 500: %v", r.Method, r.URL.Path, err)
 	writeError(w, http.StatusInternalServerError, err.Error())
 }
 

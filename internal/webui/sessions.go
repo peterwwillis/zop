@@ -257,7 +257,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSessionList(w http.ResponseWriter, r *http.Request) {
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 	sessions, err := uc.ctrl.ListSessions()
@@ -305,7 +305,7 @@ func (s *Server) handleSessionList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 	var req struct {
@@ -343,7 +343,7 @@ func (s *Server) handleSessionSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 	var req struct {
@@ -373,7 +373,7 @@ func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 	name := r.PathValue("name")
@@ -401,7 +401,7 @@ func (s *Server) handleSessionMove(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 	var req struct {
@@ -427,7 +427,7 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 	}
 	uc, err := s.getUserController(r)
 	if err != nil {
-		writeUserErr(w, err)
+		writeUserErr(w, r, err)
 		return
 	}
 	oldName := r.PathValue("name")
