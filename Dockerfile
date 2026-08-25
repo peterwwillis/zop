@@ -97,6 +97,9 @@ COPY --from=sherpa-builder /build/sherpa-onnx/build/_deps/onnxruntime-src/lib/li
 COPY --from=sherpa-builder /build/sherpa-onnx/sherpa-onnx/c-api/c-api.h /build/internal/tts/_lib/include/
 
 ARG BUILD_TAGS="whisper tts"
+# Extra go build -ldflags. Override with e.g.
+# --build-arg GO_LDFLAGS='-s -w -extldflags "-static"' for a fully static binary.
+ARG GO_LDFLAGS="-s -w"
 ENV CGO_ENABLED=1
 ENV CGO_CFLAGS="-I/build/internal/whisper/whisper.cpp/include -I/build/internal/tts/_lib/include"
 ENV CGO_LDFLAGS="-L/build/internal/whisper/whisper.cpp/build/src -L/build/internal/tts/_lib/build/lib"
@@ -105,7 +108,7 @@ COPY . .
 
 RUN go build \
     -tags "${BUILD_TAGS}" \
-    -ldflags="-s -w" \
+    -ldflags="${GO_LDFLAGS}" \
     -o zop \
     ./cmd/zop
 

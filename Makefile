@@ -95,6 +95,7 @@ _tts_dep     = $(if $(filter tts,$(BUILD_TAGS)),tts-fetch,)
 
 .PHONY: all deps vet build clean test test-host test-unit test-integration test-e2e \
          test-cli test-image-build build-image build-bin build-static \
+         build-bin-static \
          whisper-fetch whisper-clean \
          tts-fetch tts-clean \
          vet-whisper build-whisper test-whisper \
@@ -102,7 +103,7 @@ _tts_dep     = $(if $(filter tts,$(BUILD_TAGS)),tts-fetch,)
          setup-go setup-go-clean go-env \
          fyne-cross-install setup-darwin
 
-all: build-bin
+all: build-bin-static
 
 # ==============================================================
 # Standard Go targets
@@ -125,6 +126,10 @@ build: $(_whisper_dep) $(_tts_dep)
 ## build-bin: Build the zop CLI binary in Docker and copy to local directory
 build-bin:
 	BINARY=$(BINARY) bash scripts/build.sh
+
+## build-bin-static: Build a fully static Linux binary in Docker (runs on any glibc/musl host)
+build-bin-static:
+	BINARY=$(BINARY)-static STATIC=1 bash scripts/build.sh
 
 ## build-static: Build a fully static CLI binary (Linux only, requires static system libs).
 build-static: $(_whisper_dep) $(_tts_dep)

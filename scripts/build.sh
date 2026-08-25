@@ -22,12 +22,24 @@ CONTEXT="${ZOP_DOCKER_CONTEXT}"
 IMAGE="${ZOP_BUILD_IMAGE}"
 BINARY_OUT="${BINARY}"
 
+# STATIC=1 builds a fully static binary (no dynamic glibc/libstdc++ dependencies)
+STATIC="${STATIC:-}"
+GO_LDFLAGS="-s -w"
+if [ "${STATIC}" = "1" ]; then
+  GO_LDFLAGS='-s -w -extldflags "-static"'
+  # Keep the -static suffix even if BINARY was overridden via env or .env.local
+  case "${BINARY_OUT}" in
+    *-static) ;;
+    *) BINARY_OUT="${BINARY_OUT}-static" ;;
+  esac
+fi
+
 DOCKER="docker --context ${CONTEXT}"
 
 echo "=== Building zop binary in Docker ==="
 
 # Build the go-builder stage
-$DOCKER build --target go-builder -t "${IMAGE}" "${PROJECT_DIR}"
+$DOCKER build --target go-builder --build-arg GO_LDFLAGS="${GO_LDFLAGS}" -t "${IMAGE}" "${PROJECT_DIR}"
 
 # Create a temporary container to extract the binary
 CID="$($DOCKER create "${IMAGE}")"
