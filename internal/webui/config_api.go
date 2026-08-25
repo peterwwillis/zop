@@ -2,6 +2,8 @@ package webui
 
 import (
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"reflect"
 
@@ -19,24 +21,39 @@ func orEmptySlice(s interface{}) interface{} {
 	return []interface{}{}
 }
 
+// handleConfigFull serves the full configuration for the Settings editor.
+// It prefers the per-user controller's merged view, but falls back to reading
+// the config file directly when no controller can be built (e.g. the config
+// on disk is currently invalid) so Settings stays usable to FIX the config.
 func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	uc, err := s.getUserController(r)
+
+	if uc, err := s.getUserController(r); err == nil {
+		cfg := uc.ctrl.Config()
+		if cfg == nil {
+			writeError(w, http.StatusInternalServerError, "no config loaded")
+			return
+		}
+		writeJSON(w, configFullFromConfig(cfg))
+		return
+	} else {
+		log.Printf("[webui] serving raw config (controller unavailable): %v", err)
+	}
+
+	raw, err := config.LoadRaw(s.configPath)
 	if err != nil {
-		writeUserErr(w, err)
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	writeJSON(w, configFullFromRaw(raw))
+}
 
-	cfg := uc.ctrl.Config()
-	if cfg == nil {
-		writeError(w, http.StatusInternalServerError, "no config loaded")
-		return
-	}
-
-	// Build serializable config map
+// configFullFromConfig builds the JSON shape consumed by the settings editor
+// from a loaded Config.
+func configFullFromConfig(cfg *config.Config) map[string]interface{} {
 	agents := make(map[string]interface{})
 	for name, a := range cfg.Agents {
 		agents[name] = map[string]interface{}{
@@ -110,43 +127,71 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 			"regex_array": entry.RegexArray,
 		})
 	}
+	toolPolicy := map[string]interface{}{
+		"allow_list": allowList,
+		// Non-nil empty slices so empty lists serialize as [] not null.
+		"deny_list":  orEmptySlice(cfg.ToolPolicy.DenyList),
+		"allow_tags": orEmptySlice(cfg.ToolPolicy.AllowTags),
+		"deny_tags":  orEmptySlice(cfg.ToolPolicy.DenyTags),
+	}
 
-	writeJSON(w, map[string]interface{}{
-		"agents":      agents,
-		"providers":   providers,
-		"models":      models,
-		"templates":   templates,
-		"mcp_servers": mcpServers,
-		"tool_policy": map[string]interface{}{
-			"allow_list": allowList,
-			// Non-nil empty slices so empty lists serialize as [] not null.
-			"deny_list":  orEmptySlice(cfg.ToolPolicy.DenyList),
-			"allow_tags": orEmptySlice(cfg.ToolPolicy.AllowTags),
-			"deny_tags":  orEmptySlice(cfg.ToolPolicy.DenyTags),
-		},
+	return map[string]interface{}{
+		"agents":        agents,
+		"providers":     providers,
+		"models":        models,
+		"templates":     templates,
+		"mcp_servers":   mcpServers,
+		"tool_policy":   toolPolicy,
 		"disable_tools": cfg.DisableTools,
-		"tts": map[string]interface{}{
-			"model_url":         cfg.TTS.ModelURL,
-			"model_name":        cfg.TTS.ModelName,
-			"piper_model":       cfg.TTS.PiperModel,
-			"provider":          cfg.TTS.Provider,
-			"chunk_size":        cfg.TTS.ChunkSize,
-			"sanitize_markdown": cfg.TTS.SanitizeMarkdown,
-			"speed":             cfg.TTS.Speed,
-			"safety_delay_ms":   cfg.TTS.SafetyDelayMS,
-			"prebuffer_ms":      cfg.TTS.PrebufferMS,
-		},
-	})
+		"tts":           ttsConfigMap(cfg.TTS),
+	}
+}
+
+// ttsConfigMap builds the JSON shape of the TTS settings for the editor.
+func ttsConfigMap(t config.TTSConfig) map[string]interface{} {
+	return map[string]interface{}{
+		"model_url":         t.ModelURL,
+		"model_name":        t.ModelName,
+		"piper_model":       t.PiperModel,
+		"provider":          t.Provider,
+		"chunk_size":        t.ChunkSize,
+		"sanitize_markdown": t.SanitizeMarkdownEnabled(),
+		"speed":             t.Speed,
+		"safety_delay_ms":   t.SafetyDelayMS,
+		"prebuffer_ms":      t.PrebufferMS,
+	}
+}
+
+// configFullFromRaw builds the same editor JSON shape directly from the raw
+// config file contents. It is used when no controller can be built (invalid
+// config on disk) so the settings editor still round-trips whatever is in the
+// file, letting the user repair it from the web UI.
+func configFullFromRaw(raw config.RawConfig) map[string]interface{} {
+	out := make(map[string]interface{}, len(raw)+2)
+
+	for _, section := range []string{"agents", "providers", "models", "templates", "mcp_servers", "tool_policy", "tts"} {
+		sec, ok := raw[section].(map[string]interface{})
+		if !ok || sec == nil {
+			sec = map[string]interface{}{}
+		}
+		if section == "tool_policy" {
+			if _, ok := sec["allow_list"]; !ok {
+				sec["allow_list"] = []interface{}{}
+			}
+		}
+		out[section] = sec
+	}
+	if v, ok := raw["disable_tools"]; ok {
+		out["disable_tools"] = v
+	} else {
+		out["disable_tools"] = false
+	}
+	return out
 }
 
 func (s *Server) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	uc, err := s.getUserController(r)
-	if err != nil {
-		writeUserErr(w, err)
 		return
 	}
 
@@ -160,22 +205,31 @@ func (s *Server) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Convert json.Number values to the appropriate Go numeric types.
-	raw = convertNumbers(raw).(map[string]interface{})
+	rawMap := convertNumbers(raw).(map[string]interface{})
 
-	configPath := uc.ctrl.ConfigPath()
-	if err := writeConfigMap(configPath, raw); err != nil {
+	// Validate BEFORE writing: a structurally invalid configuration (e.g. an
+	// agent referencing a deleted provider) must never reach disk, otherwise
+	// every later request that builds a controller fails and the web UI is
+	// bricked until the file is repaired by hand.
+	if err := config.ValidateRaw(rawMap); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid configuration: %v", err))
+		return
+	}
+
+	// Write using the server's own config path rather than a per-session
+	// controller's: saving must work even when no controller can currently be
+	// built from the on-disk config.
+	if err := writeConfigMap(s.configPath, rawMap); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	// Invalidate the cached controller so the next request creates a fresh one
-	// with the updated configuration.
-	cookie, _ := r.Cookie(cookieName)
-	if cookie != nil {
-		s.ctrlMu.Lock()
-		delete(s.controllers, cookie.Value)
-		s.ctrlMu.Unlock()
-	}
+	// Drop ALL cached controllers so every session rebuilds from the updated
+	// configuration; stale controllers would keep serving (and persisting
+	// changes from) the previous config.
+	s.ctrlMu.Lock()
+	s.closeControllersLocked()
+	s.ctrlMu.Unlock()
 
 	writeJSON(w, map[string]string{"status": "ok"})
 }

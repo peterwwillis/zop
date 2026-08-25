@@ -15,8 +15,14 @@ import (
 	"github.com/peterwwillis/zop/internal/provider"
 )
 
-// validNameRegex is the regexp that session names must satisfy.
-var validNameRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,65}$`)
+// validNameRegex matches the characters allowed in session names. Names are
+// used as filenames (<name>.json), so path separators and control characters
+// are excluded; spaces and common punctuation are allowed so human-friendly
+// chat titles like "The roman republic" work in the web UI.
+var validNameRegex = regexp.MustCompile(`^[a-zA-Z0-9 ._,'!&()+\-]+$`)
+
+// maxSessionNameLen caps session name length (file-name friendly).
+const maxSessionNameLen = 100
 
 const autoSessionStateFile = ".auto_sessions_state"
 
@@ -127,10 +133,22 @@ func (m *Manager) getMetadataLocked(name string) (*SessionMetadata, error) {
 	return &meta, nil
 }
 
-// ValidateName checks that name conforms to naming rules.
+// ValidateName checks that name conforms to naming rules: 1-100 chars drawn
+// from letters, digits, spaces, and . _ , ' ! & ( ) + - ; it must not start
+// with a dot (hidden files / auto-session state collision) or end with a
+// space or dot (invalid on some filesystems).
 func ValidateName(name string) error {
-	if !validNameRegex.MatchString(name) {
-		return fmt.Errorf("session name %q must be 1-65 chars (a-z, A-Z, 0-9, _, -)", name)
+	switch {
+	case name == "":
+		return fmt.Errorf("session name must not be empty")
+	case len(name) > maxSessionNameLen:
+		return fmt.Errorf("session name %q must be at most %d chars", name, maxSessionNameLen)
+	case !validNameRegex.MatchString(name):
+		return fmt.Errorf("session name %q may only contain letters, digits, spaces, and . _ , ' ! & ( ) + - characters", name)
+	case strings.HasPrefix(name, "."):
+		return fmt.Errorf("session name %q must not start with a dot", name)
+	case strings.HasSuffix(name, " ") || strings.HasSuffix(name, "."):
+		return fmt.Errorf("session name %q must not end with a space or dot", name)
 	}
 	return nil
 }

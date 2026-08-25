@@ -114,7 +114,7 @@ func newSpeaker(cfg config.TTSConfig) (Speaker, error) {
 	return &cgoSpeaker{
 		tts:              tts,
 		speed:            speed,
-		sanitizeMarkdown: cfg.SanitizeMarkdown,
+		sanitizeMarkdown: cfg.SanitizeMarkdownEnabled(),
 		chunkSize:        chunkSize,
 	}, nil
 }

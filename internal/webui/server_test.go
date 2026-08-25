@@ -627,11 +627,14 @@ func TestHandleProviderModelsGet(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/providers/openai/models", nil)
 	req.AddCookie(cookie)
 	srv.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-
-	var resp map[string]interface{}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	require.Contains(t, resp, "models")
+	// 200 with a model list on success; without network access ListModels
+	// fails and must surface a real error status (not "0 models").
+	require.Contains(t, []int{http.StatusOK, http.StatusBadGateway}, rec.Code)
+	if rec.Code == http.StatusOK {
+		var resp map[string]interface{}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Contains(t, resp, "models")
+	}
 }
 
 func TestHandleProviderModelsUnknown(t *testing.T) {
@@ -642,13 +645,8 @@ func TestHandleProviderModelsUnknown(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/providers/nonexistent/models", nil)
 	req.AddCookie(cookie)
 	srv.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-
-	var resp map[string]interface{}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	models, ok := resp["models"].([]interface{})
-	require.True(t, ok)
-	require.Empty(t, models)
+	// Unknown providers are a client error now (not a silent empty list).
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
 func TestHandleProviderModelsDiscover(t *testing.T) {
@@ -660,7 +658,7 @@ func TestHandleProviderModelsDiscover(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/providers/openai/models", bytes.NewReader(body))
 	req.AddCookie(cookie)
 	srv.ServeHTTP(rec, req)
-	require.Contains(t, []int{http.StatusOK, http.StatusInternalServerError, http.StatusBadRequest, http.StatusServiceUnavailable}, rec.Code)
+	require.Contains(t, []int{http.StatusOK, http.StatusInternalServerError, http.StatusBadRequest, http.StatusServiceUnavailable, http.StatusBadGateway}, rec.Code)
 }
 
 // ── Session Move ───────────────────────────────────────────────────────

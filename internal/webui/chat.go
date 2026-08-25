@@ -405,19 +405,15 @@ func (s *Server) handleProviderModelsGet(w http.ResponseWriter, r *http.Request,
 	cfg := uc.ctrl.Config()
 	prov, err := provider.NewProvider(name, cfg)
 	if err != nil {
-		writeJSON(w, map[string]interface{}{
-			"models": []provider.ModelInfo{},
-			"error":  err.Error(),
-		})
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	models, err := prov.ListModels(r.Context())
 	if err != nil {
-		writeJSON(w, map[string]interface{}{
-			"models": []provider.ModelInfo{},
-			"error":  err.Error(),
-		})
+		// A real status code (not 200 + error field) so clients can surface
+		// WHY discovery failed instead of reporting "0 models loaded".
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 
@@ -433,19 +429,13 @@ func (s *Server) handleProviderModelsDiscover(w http.ResponseWriter, r *http.Req
 	cfg := uc.ctrl.Config()
 	prov, err := provider.NewProvider(name, cfg)
 	if err != nil {
-		writeJSON(w, map[string]interface{}{
-			"models": []provider.ModelInfo{},
-			"error":  err.Error(),
-		})
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	models, err := prov.ListModels(r.Context())
 	if err != nil {
-		writeJSON(w, map[string]interface{}{
-			"models": []provider.ModelInfo{},
-			"error":  err.Error(),
-		})
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 

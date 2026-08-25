@@ -467,7 +467,7 @@ func TestResolveModel(t *testing.T) {
 }
 
 // TestLoadRawOnDefaultConfig is the regression test for H9: the shipped
-// default.toml contains scalar-valued sections ([tts] speed = 1.5) that the
+// default.toml contains scalar-valued sections ([tts] speed = 1.0) that the
 // old triple-nested RawConfig could not decode, breaking `zop config` and
 // web persistence out of the box.
 func TestLoadRawOnDefaultConfig(t *testing.T) {
@@ -521,8 +521,8 @@ func TestRawConfigLosslessRoundTrip(t *testing.T) {
 		t.Errorf("agent.model = %q, want mutated-model", agent.Model)
 	}
 	// ...and unrelated sections must survive untouched.
-	if cfg.TTS.Speed != 1.5 {
-		t.Errorf("[tts] speed lost during round trip: got %v, want 1.5", cfg.TTS.Speed)
+	if cfg.TTS.Speed != 1.0 {
+		t.Errorf("[tts] speed lost during round trip: got %v, want 1.0", cfg.TTS.Speed)
 	}
 	if len(cfg.Models) == 0 {
 		t.Error("[models] entries lost during round trip")

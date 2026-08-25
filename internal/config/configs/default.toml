@@ -184,7 +184,6 @@ model_id    = "mistral"
 max_tokens  = 4096
 temperature = 0.8
 top_p       = 0.95
-
 # ─────────────────────────────────────────────
 # Voice Output (TTS)
 # ─────────────────────────────────────────────
@@ -194,7 +193,7 @@ top_p       = 0.95
 # piper_model = "en_US-amy-low.onnx"
 # provider = "cpu"        # cpu, cuda, coreml, directml, tensorrt
 # chunk_size = 100        # approx tokens per chunk
-# sanitize_markdown = true # strip markdown before speaking
-speed = 1.5
+sanitize_markdown = true # strip markdown before speaking (never read markdown aloud)
+speed = 1.0              # speech rate; values >1 sound fast and high-pitched
 # safety_delay_ms = 1000  # ms to wait before starting playback (avoids mic feedback)
 prebuffer_ms = 500       # ms of audio to buffer before starting playback

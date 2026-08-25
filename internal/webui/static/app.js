@@ -85,6 +85,13 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     statusIndicator.className = 'indicator ' + (type || 'idle');
   }
 
+  // apiError extracts a server-provided message from a failed response so
+  // backend errors are visible in the UI instead of silently ignored.
+  async function apiError(res, fallback) {
+    const data = await res.json().catch(() => ({}));
+    return data.error || fallback || ('Request failed (' + res.status + ')');
+  }
+
   // Log modal
   async function loadLogs() {
     try {
@@ -202,7 +209,10 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   async function loadSessions() {
     try {
       const res = await fetch('/api/sessions');
-      if (!res.ok) return;
+      if (!res.ok) {
+        setStatus('Error loading sessions: ' + await apiError(res), 'error');
+        return;
+      }
       const data = await res.json();
       renderSessions(data.folders || [], data.current || '');
     } catch (e) {
@@ -302,9 +312,12 @@ const manualControlsModel = document.getElementById('manual-controls-model');
 
   async function deleteSession(name) {
     try {
-      await fetch('/api/sessions/' + encodeURIComponent(name), {
+      const res = await fetch('/api/sessions/' + encodeURIComponent(name), {
         method: 'DELETE'
       });
+      if (!res.ok) {
+        setStatus('Error deleting session: ' + await apiError(res), 'error');
+      }
       loadSessions();
       if (chatTitle.value === name) {
         chatTitle.value = 'New chat';
@@ -321,11 +334,16 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     const name = prompt('Folder name:');
     if (!name) return;
     try {
-      await fetch('/api/folders', {
+      setStatus('Creating folder...', 'busy');
+      const res = await fetch('/api/folders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name })
       });
+      if (!res.ok) {
+        throw new Error(await apiError(res, 'Failed to create folder'));
+      }
+      setStatus('Ready', 'idle');
       loadSessions();
     } catch (e) {
       console.error('new folder', e);
@@ -352,7 +370,10 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   async function loadSettings() {
     try {
       const res = await fetch('/api/settings');
-      if (!res.ok) return;
+      if (!res.ok) {
+        setStatus('Error loading settings: ' + await apiError(res), 'error');
+        return;
+      }
       currentSettings = await res.json();
       const enabled = !!currentSettings.tools_enabled;
       toolsDropdownToggle.checked = enabled;
@@ -416,6 +437,15 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     toolsToggleInSettings.addEventListener('change', () => setToolsEnabled(toolsToggleInSettings.checked));
   }
 
+  // Markdown rendering toggle (persisted per browser)
+  const renderMarkdownToggle = document.getElementById('render-markdown-toggle');
+  if (renderMarkdownToggle) {
+    renderMarkdownToggle.checked = renderMarkdownEnabled();
+    renderMarkdownToggle.addEventListener('change', () => {
+      setRenderMarkdownEnabled(renderMarkdownToggle.checked);
+    });
+  }
+
   toolsBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     toolsDropdown.classList.toggle('hidden');
@@ -449,11 +479,17 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   async function loadFullConfig() {
     try {
       const res = await fetch('/api/config/full');
-      if (!res.ok) return;
+      if (!res.ok) {
+        settingsSaveStatus.textContent = 'Error loading config: ' + await apiError(res);
+        settingsSaveStatus.className = 'error';
+        return;
+      }
       fullConfig = await res.json();
       renderConfigEditors();
     } catch (e) {
       console.error('loadFullConfig', e);
+      settingsSaveStatus.textContent = 'Error loading config: ' + e.message;
+      settingsSaveStatus.className = 'error';
     }
   }
 
@@ -707,9 +743,18 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   function collectConfigFromEditors() {
     const result = JSON.parse(JSON.stringify(fullConfig));
 
-    // Collect map editors
-    ['agents', 'providers', 'models', 'templates', 'mcp_servers'].forEach(section => {
-      const container = document.getElementById(section.replace('_', '-') + '-editor');
+    // Collect map editors. Section -> editor container id (note: the MCP
+    // container is "mcp-editor", not a mechanical transform of the section
+    // name; a bad lookup here would silently skip a whole section on save).
+    const sectionEditors = {
+      agents: 'agents-editor',
+      providers: 'providers-editor',
+      models: 'models-editor',
+      templates: 'templates-editor',
+      mcp_servers: 'mcp-editor'
+    };
+    Object.keys(sectionEditors).forEach(section => {
+      const container = document.getElementById(sectionEditors[section]);
       if (!container) return;
       result[section] = {};
       container.querySelectorAll('.config-section-body').forEach(body => {
@@ -814,7 +859,10 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   async function loadConfig() {
     try {
       const res = await fetch('/api/config');
-      if (!res.ok) return;
+      if (!res.ok) {
+        setStatus('Error loading config: ' + await apiError(res), 'error');
+        return;
+      }
       const data = await res.json();
       populateSelect(agentSelect, data.agents || [], data.active_agent);
       populateSelect(providerSelect, data.providers || [], data.current_provider);
@@ -828,7 +876,10 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     if (!providerName) return;
     try {
       const res = await fetch('/api/providers/' + encodeURIComponent(providerName) + '/models');
-      if (!res.ok) return;
+      if (!res.ok) {
+        setStatus('Error loading models: ' + await apiError(res), 'error');
+        return;
+      }
       const data = await res.json();
       const models = (data.models || []).map(m => m.id);
       populateSelect(modelSelect, models, currentModel || '');
@@ -982,10 +1033,84 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   }
 
   function formatAssistantText(text) {
+    if (renderMarkdownEnabled()) {
+      return renderMarkdown(text);
+    }
     return escapeHtml(text)
       .replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>')
       .replace(/`([^`]+)`/g, '<code>$1</code>')
       .replace(/\n/g, '<br>');
+  }
+
+  // ── Markdown rendering (optional, off switch in Settings → Tools) ──
+
+  function renderMarkdownEnabled() {
+    return localStorage.getItem('zop-render-markdown') !== '0';
+  }
+
+  function setRenderMarkdownEnabled(on) {
+    localStorage.setItem('zop-render-markdown', on ? '1' : '0');
+    // Re-render any already-displayed assistant messages from raw text.
+    document.querySelectorAll('#messages .message.assistant').forEach(el => {
+      if (typeof el._fullText !== 'string') return;
+      const content = el.querySelector('.message-content');
+      if (content) content.innerHTML = formatAssistantText(el._fullText);
+    });
+  }
+
+  const mdRenderBlock = '\u0000MDZOPBLOCK';
+
+  // renderMarkdown converts assistant markdown to safe HTML. All non-code
+  // text is HTML-escaped first; link targets are restricted to http(s).
+  function renderMarkdown(text) {
+    // Pull fenced code blocks out first so their contents are never
+    // formatted, then restore them verbatim (escaped) at the end.
+    const blocks = [];
+    text = String(text).replace(/```\w*\n?[\s\S]*?(?:```|$)/g, m => {
+      blocks.push('<pre><code>' + escapeHtml(m.replace(/^```\w*\n?/, '').replace(/```$/, '')) + '</code></pre>');
+      return mdRenderBlock + (blocks.length - 1) + '\u0000';
+    });
+
+    let html = escapeHtml(text)
+      .replace(/^######\s+(.+)$/gm, '<h6>$1</h6>')
+      .replace(/^#####\s+(.+)$/gm, '<h5>$1</h5>')
+      .replace(/^####\s+(.+)$/gm, '<h4>$1</h4>')
+      .replace(/^###\s+(.+)$/gm, '<h3>$1</h3>')
+      .replace(/^##\s+(.+)$/gm, '<h2>$1</h2>')
+      .replace(/^#\s+(.+)$/gm, '<h1>$1</h1>')
+      .replace(/^&gt;\s?(.+)$/gm, '<blockquote>$1</blockquote>')
+      .replace(/^\s*[-*+]\s+(.+)$/gm, '<li>$1</li>')
+      .replace(/^\s*\d+\.\s+(.+)$/gm, '<li>$1</li>')
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
+      .replace(/(^|[^*\w])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+      .replace(/(^|[^_\w])_([^_\n]+)_/g, '$1<em>$2</em>')
+      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+
+    // Wrap runs of <li> lines in <ul>.
+    const lines = html.split('\n');
+    const out = [];
+    let inList = false;
+    for (const line of lines) {
+      const isLi = /^\s*<li>/.test(line);
+      if (isLi && !inList) { out.push('<ul>'); inList = true; }
+      else if (!isLi && inList) { out.push('</ul>'); inList = false; }
+      out.push(line);
+    }
+    if (inList) out.push('</ul>');
+    html = out.join('\n');
+
+    html = html.replace(/\n{2,}/g, '<br>')
+      .replace(/\n/g, '<br>')
+      // Tidy list internals (newlines between items became <br>).
+      .replace(/<\/li><br>/g, '</li>')
+      .replace(/<ul><br>/g, '<ul>')
+      .replace(/<br><\/ul>/g, '</ul>');
+
+    // Restore code block placeholders last (their content contains newlines).
+    html = html.replace(new RegExp(mdRenderBlock + '(\\d+)\\u0000', 'g'), (_, i) => blocks[+i]);
+    return html;
   }
 
   // Initialize AudioContext for TTS playback.
@@ -1026,44 +1151,96 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     ttsAbortCtrl = myCtrl;
 
     try {
-      console.log('[TTS] fetching audio, text length:', text.length);
-      const res = await fetch('/api/tts/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-        signal: myCtrl.signal
-      });
-
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        console.error('[TTS] fetch failed:', data.error || res.status);
-        return;
-      }
-      if (ttsAbortCtrl !== myCtrl) return;
-
-      const blob = await res.blob();
-      console.log('[TTS] received', blob.size, 'bytes, type:', blob.type);
-      if (ttsAbortCtrl !== myCtrl) return;
-
+      console.log('[TTS] speaking text, length:', text.length);
       initAudioContext();
 
-      const audioBuf = await ttsCtx.decodeAudioData(await blob.arrayBuffer());
-      console.log('[TTS] decoded', audioBuf.duration.toFixed(1), 's at', audioBuf.sampleRate, 'Hz');
-      if (ttsAbortCtrl !== myCtrl) return;
-
-      const source = ttsCtx.createBufferSource();
-      source.buffer = audioBuf;
-      source.connect(ttsCtx.destination);
-      source.onended = function() {
-        if (ttsCurrentAudio === source) ttsCurrentAudio = null;
-      };
-      ttsCurrentAudio = source;
-      source.start();
+      // Batched playback: synthesize small segments and start playing the
+      // first one as soon as it decodes while later segments are fetched in
+      // the background. Buffering the whole utterance before decoding made
+      // long texts sit silent for many seconds.
+      const segments = splitTextForSpeech(text);
+      if (!segments.length) return;
+      let next = fetchTTSSegment(segments[0], myCtrl);
+      for (let i = 0; i < segments.length; i++) {
+        const audioBuf = await next;
+        next = i + 1 < segments.length ? fetchTTSSegment(segments[i + 1], myCtrl) : Promise.resolve(null);
+        if (!audioBuf || ttsAbortCtrl !== myCtrl) break;
+        await playTTSSegment(audioBuf, myCtrl);
+      }
+      await next.catch(() => {});
     } catch (e) {
       if (e.name !== 'AbortError') {
         console.error('TTS error:', e);
       }
+    } finally {
+      if (ttsAbortCtrl === myCtrl) {
+        ttsAbortCtrl = null;
+      }
     }
+  }
+
+  // splitTextForSpeech splits text into sentence-aligned segments of roughly
+  // targetLen characters so synthesis starts fast and streams continuously.
+  function splitTextForSpeech(text, targetLen) {
+    targetLen = targetLen || 220;
+    const maxLen = targetLen * 1.5;
+    const sentences = String(text).match(/[^.!?:\n]+[.!?]*[\s]*|\n+/g) || [String(text)];
+    const segments = [];
+    let cur = '';
+    for (const s of sentences) {
+      if (cur && cur.length + s.length > maxLen) {
+        segments.push(cur.trim());
+        cur = '';
+      }
+      cur += s;
+      // Hard-split pathological runs without sentence boundaries.
+      while (cur.length > maxLen) {
+        let cut = cur.lastIndexOf(' ', targetLen);
+        if (cut <= 0) cut = targetLen;
+        segments.push(cur.slice(0, cut).trim());
+        cur = cur.slice(cut);
+      }
+    }
+    if (cur.trim()) segments.push(cur.trim());
+    return segments.filter(Boolean);
+  }
+
+  async function fetchTTSSegment(segment, myCtrl) {
+    try {
+      const res = await fetch('/api/tts/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: segment }),
+        signal: myCtrl.signal
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        console.error('[TTS] fetch failed:', data.error || res.status);
+        return null;
+      }
+      if (ttsAbortCtrl !== myCtrl) return null;
+      const buf = await res.arrayBuffer();
+      if (ttsAbortCtrl !== myCtrl) return null;
+      return await ttsCtx.decodeAudioData(buf);
+    } catch (e) {
+      if (e.name !== 'AbortError') console.error('[TTS] segment error:', e);
+      throw e;
+    }
+  }
+
+  function playTTSSegment(audioBuf, myCtrl) {
+    return new Promise(resolve => {
+      if (ttsAbortCtrl !== myCtrl) return resolve();
+      const source = ttsCtx.createBufferSource();
+      source.buffer = audioBuf;
+      source.connect(ttsCtx.destination);
+      source.onended = () => {
+        if (ttsCurrentAudio === source) ttsCurrentAudio = null;
+        resolve();
+      };
+      ttsCurrentAudio = source;
+      source.start();
+    });
   }
 
   function stopSpeech() {

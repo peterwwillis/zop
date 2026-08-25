@@ -104,8 +104,21 @@ func (p *openAICompatibleProvider) ListModels(ctx context.Context) ([]ModelInfo,
 	return result, nil
 }
 
+// ollamaBaseURL normalizes an OpenAI-compatible base URL for native Ollama
+// API endpoints (/api/tags). Ollama providers are commonly configured with
+// the OpenAI-compatible endpoint "http://host:11434/v1"; appending /api/tags
+// to that yields /v1/api/tags, which 404s and made model discovery report
+// zero models. Strip any /v1 suffix (with optional trailing slash).
+func ollamaBaseURL(baseURL string) string {
+	u := strings.TrimRight(baseURL, "/")
+	if strings.HasSuffix(u, "/v1") {
+		u = strings.TrimSuffix(u, "/v1")
+	}
+	return u
+}
+
 func (p *openAICompatibleProvider) listModelsOllama(ctx context.Context) ([]ModelInfo, error) {
-	baseURL := p.cfg.BaseURL
+	baseURL := ollamaBaseURL(p.cfg.BaseURL)
 	if baseURL == "" {
 		baseURL = "http://localhost:11434"
 	}

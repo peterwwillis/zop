@@ -554,3 +554,45 @@ html, body { height: 100%; font-family: system-ui, -apple-system, sans-serif; ba
 /* Forced first-login password change */
 .login-box .muted { color: var(--text-secondary, #888); font-size: 0.85rem; margin: 4px 0 12px; }
 #change-password-form h2 { margin: 8px 0; font-size: 1.1rem; }
+
+/* ── Rendered markdown in assistant messages ── */
+.message .message-content { white-space: normal; }
+.message-content h1, .message-content h2, .message-content h3,
+.message-content h4, .message-content h5, .message-content h6 {
+  margin: 0.5em 0 0.3em;
+  line-height: 1.25;
+}
+.message-content h1 { font-size: 1.3em; }
+.message-content h2 { font-size: 1.2em; }
+.message-content h3 { font-size: 1.1em; }
+.message-content p { margin: 0.3em 0; }
+.message-content ul, .message-content ol { margin: 0.3em 0; padding-left: 1.4em; }
+.message-content li { margin: 0.15em 0; }
+.message-content blockquote {
+  margin: 0.4em 0;
+  padding: 0.2em 0.8em;
+  border-left: 3px solid var(--border);
+  opacity: 0.85;
+}
+.message-content code {
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Consolas, monospace;
+  background: rgba(127, 127, 127, 0.18);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  font-size: 0.9em;
+}
+.message-content pre {
+  background: rgba(0, 0, 0, 0.75);
+  color: #e5e5e5;
+  padding: 10px 12px;
+  border-radius: 8px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  margin: 0.5em 0;
+}
+.message-content pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 0.85em;
+}
+.message-content a { color: #60a5fa; }

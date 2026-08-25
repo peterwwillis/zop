@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -98,7 +99,7 @@ func TestAutoSessionStateValidatesName(t *testing.T) {
 	m, err := chat.NewManager(dir)
 	require.NoError(t, err)
 
-	assert.Error(t, m.SetLastAutoSession("default", "bad name with spaces"))
+	assert.Error(t, m.SetLastAutoSession("default", "bad/name with slash"))
 }
 
 func TestValidateName(t *testing.T) {
@@ -110,9 +111,16 @@ func TestValidateName(t *testing.T) {
 		{"valid_name123", false},
 		{"a", false},
 		{"", true},
-		{"has space", true},
+		{"The roman republic", false},
+		{"has space", false},
+		{"it's fine (2024)!", false},
 		{"has/slash", true},
-		{"toolooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooong", true},
+		{"has\\backslash", true},
+		{".hidden", true},
+		{"trailing space ", true},
+		{"trailing dot.", true},
+		{strings.Repeat("x", 101), true},
+		{strings.Repeat("x", 100), false},
 	}
 	for _, tc := range tests {
 		err := chat.ValidateName(tc.name)
@@ -186,10 +194,10 @@ func TestMetadataInvalidName(t *testing.T) {
 	m, err := chat.NewManager(dir)
 	require.NoError(t, err)
 
-	err = m.SaveMetadata("bad name", chat.SessionMetadata{})
+	err = m.SaveMetadata("bad/name", chat.SessionMetadata{})
 	assert.Error(t, err)
 
-	_, err = m.GetMetadata("bad name")
+	_, err = m.GetMetadata("bad/name")
 	assert.Error(t, err)
 }
 

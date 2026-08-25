@@ -89,15 +89,24 @@ type TemplateConfig struct {
 
 // TTSConfig holds settings for text-to-speech output.
 type TTSConfig struct {
-	ModelURL         string  `toml:"model_url"`
-	ModelName        string  `toml:"model_name"`
-	PiperModel       string  `toml:"piper_model"`
-	Provider         string  `toml:"provider"`
-	ChunkSize        int     `toml:"chunk_size"`
-	SanitizeMarkdown bool    `toml:"sanitize_markdown"`
+	ModelURL  string `toml:"model_url"`
+	ModelName string `toml:"model_name"`
+	PiperModel string `toml:"piper_model"`
+	Provider  string `toml:"provider"`
+	ChunkSize int    `toml:"chunk_size"`
+	// SanitizeMarkdown controls whether markdown syntax is stripped before
+	// text is spoken. It is a pointer so an unset value can default to true:
+	// reading raw markdown characters aloud is almost never wanted.
+	SanitizeMarkdown *bool   `toml:"sanitize_markdown"`
 	Speed            float32 `toml:"speed"`
 	SafetyDelayMS    int     `toml:"safety_delay_ms"`
 	PrebufferMS      int     `toml:"prebuffer_ms"`
+}
+
+// SanitizeMarkdownEnabled reports whether markdown should be stripped before
+// speech. Unset defaults to true.
+func (t TTSConfig) SanitizeMarkdownEnabled() bool {
+	return t.SanitizeMarkdown == nil || *t.SanitizeMarkdown
 }
 
 // Config is the top-level configuration structure.
@@ -181,11 +190,6 @@ func Load(path string) (*Config, error) {
 		path = DefaultConfigPath()
 	}
 
-	cfg, err := defaultConfig()
-	if err != nil {
-		return nil, err
-	}
-
 	if _, err := EnsureConfigFile(path); err != nil {
 		return nil, err
 	}
@@ -195,41 +199,68 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config %q: %w", path, err)
 	}
 
-	// If the file contains sections, clear the corresponding defaults so that
-	// deletions in the user's file are respected.
+	return decodeConfigWithDefaults(data)
+}
+
+// decodeConfigWithDefaults parses TOML config data on top of the built-in
+// defaults. Sections present in data clear the corresponding defaults so
+// deletions in the user's file are respected.
+func decodeConfigWithDefaults(data []byte) (*Config, error) {
+	cfg, err := defaultConfig()
+	if err != nil {
+		return nil, err
+	}
+
 	var raw map[string]interface{}
-	if _, err := toml.Decode(string(data), &raw); err == nil {
-		if _, ok := raw["agents"]; ok {
-			cfg.Agents = make(map[string]AgentConfig)
-		}
-		if _, ok := raw["providers"]; ok {
-			cfg.Providers = make(map[string]ProviderConfig)
-		}
-		if _, ok := raw["models"]; ok {
-			cfg.Models = make(map[string]ModelConfig)
-		}
-		if _, ok := raw["templates"]; ok {
-			cfg.Templates = make(map[string]TemplateConfig)
-		}
-		if _, ok := raw["mcp_servers"]; ok {
-			cfg.MCPServers = make(map[string]MCPServerConfig)
-		}
-		if _, ok := raw["tool_policy"]; ok {
-			cfg.ToolPolicy = ToolPolicy{}
-		}
-		if _, ok := raw["tts"]; ok {
-			cfg.TTS = TTSConfig{}
-		}
-		if _, ok := raw["disable_tools"]; ok {
-			cfg.DisableTools = false
-		}
+	if err := toml.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parsing config: %w", err)
+	}
+	if _, ok := raw["agents"]; ok {
+		cfg.Agents = make(map[string]AgentConfig)
+	}
+	if _, ok := raw["providers"]; ok {
+		cfg.Providers = make(map[string]ProviderConfig)
+	}
+	if _, ok := raw["models"]; ok {
+		cfg.Models = make(map[string]ModelConfig)
+	}
+	if _, ok := raw["templates"]; ok {
+		cfg.Templates = make(map[string]TemplateConfig)
+	}
+	if _, ok := raw["mcp_servers"]; ok {
+		cfg.MCPServers = make(map[string]MCPServerConfig)
+	}
+	if _, ok := raw["tool_policy"]; ok {
+		cfg.ToolPolicy = ToolPolicy{}
+	}
+	if _, ok := raw["tts"]; ok {
+		cfg.TTS = TTSConfig{}
+	}
+	if _, ok := raw["disable_tools"]; ok {
+		cfg.DisableTools = false
 	}
 
 	if _, err := toml.Decode(string(data), cfg); err != nil {
-		return nil, fmt.Errorf("parsing config %q: %w", path, err)
+		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 
 	return cfg, nil
+}
+
+// ValidateRaw validates an untyped raw config map exactly as if it were
+// written to disk and loaded back (defaults merged for absent sections).
+// Writers of whole config files (e.g. the web UI save endpoint) call this
+// BEFORE writing so an invalid configuration never reaches disk.
+func ValidateRaw(raw RawConfig) error {
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(map[string]interface{}(raw)); err != nil {
+		return fmt.Errorf("encoding config: %w", err)
+	}
+	cfg, err := decodeConfigWithDefaults(buf.Bytes())
+	if err != nil {
+		return err
+	}
+	return cfg.Validate()
 }
 
 // Validate cross-checks structural references in the config so obvious

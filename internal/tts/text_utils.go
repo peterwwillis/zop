@@ -7,6 +7,7 @@ import (
 
 var (
 	reCodeBlock      = regexp.MustCompile("(?s)```.*?```")
+	reImage          = regexp.MustCompile(`!\[(.*?)\]\(.*?\)`)
 	reLink           = regexp.MustCompile(`\[(.*?)\]\(.*?\)|<(.*?)>`)
 	reLinkInner      = regexp.MustCompile(`\[(.*?)\]\(.*?\)`)
 	reBacktick       = regexp.MustCompile("`")
@@ -30,6 +31,10 @@ var (
 func sanitizeMarkdown(text string) string {
 	// 1. Remove code blocks entirely (TTS usually fails on them or reads them weirdly)
 	text = reCodeBlock.ReplaceAllString(text, "")
+
+	// 1b. Handle images: ![alt](url) -> alt (must run before plain links or
+	// the leading '!' would survive).
+	text = reImage.ReplaceAllString(text, "$1")
 
 	// 2. Handle links: [text](url) -> text
 	text = reLink.ReplaceAllStringFunc(text, func(s string) string {

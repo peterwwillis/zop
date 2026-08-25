@@ -15,15 +15,14 @@ func newWebCmd(gf *globalFlags) *cobra.Command {
 		Use:   "web",
 		Short: "Start the zop web UI server",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			var logManager *webui.LogManager
-			if logFile != "" {
-				var err error
-				logManager, err = webui.NewLogManager(logFile)
-				if err != nil {
-					return fmt.Errorf("initializing log manager: %w", err)
-				}
-				defer logManager.Close()
+			// Always create the log manager: it captures stderr into a
+			// circular buffer for /api/logs even when --log-file is not
+			// passed. Without it the web UI Logs window stayed empty.
+			logManager, err := webui.NewLogManager(logFile)
+			if err != nil {
+				return fmt.Errorf("initializing log manager: %w", err)
 			}
+			defer logManager.Close()
 
 			controller, err := zopapp.NewController(gf.configFile, "web", gf.agent, zopapp.WithTTS(true))
 			if err != nil {
