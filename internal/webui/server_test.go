@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -720,6 +721,51 @@ func TestLastSessionStoreLoadErrors(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("not json"), 0600))
 	_, err := newLastSessionStore(path)
 	require.Error(t, err)
+}
+
+// A file containing literal "null" (which Marshal writes for an empty map)
+// must not leave the in-memory map nil, or the next Set panics with
+// "assignment to entry in nil map".
+func TestLastSessionStoreNullFileDoesNotPanic(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "last_session.json")
+	require.NoError(t, os.WriteFile(path, []byte("null"), 0600))
+
+	ls, err := newLastSessionStore(path)
+	require.NoError(t, err)
+	require.Empty(t, ls.Get("user1"))
+	require.NotNil(t, ls.sessions)
+
+	// Must not panic.
+	require.NoError(t, ls.Set("user1", "session-a"))
+	require.Equal(t, "session-a", ls.Get("user1"))
+
+	// Roundtrip: the rewritten file is valid JSON again.
+	ls2, err := newLastSessionStore(path)
+	require.NoError(t, err)
+	require.Equal(t, "session-a", ls2.Get("user1"))
+}
+
+// recoverMiddleware must convert a panicking handler into a 500 (not crash
+// the server) and log the panic value together with the stack.
+func TestRecoverMiddlewareReturns500AndLogsStack(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	handler := recoverMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic("boom: assignment to entry in nil map")
+	}))
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/boom", nil))
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+
+	out := buf.String()
+	require.Contains(t, out, "boom")
+	require.Contains(t, out, "GET /api/boom")
+	// Stack trace present so the origin handler is identifiable.
+	require.Contains(t, out, "goroutine")
 }
 
 // ── Session Persistence ────────────────────────────────────────────────

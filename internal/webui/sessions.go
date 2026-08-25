@@ -212,6 +212,12 @@ func newLastSessionStore(path string) (*LastSessionStore, error) {
 	if err := json.Unmarshal(data, &ls.sessions); err != nil {
 		return nil, fmt.Errorf("parsing last session store: %w", err)
 	}
+	// A file containing literal "null" unmarshals to a NIL map (and Marshal
+	// itself writes "null" for an empty/nil map), which would make the next
+	// Set() panic with "assignment to entry in nil map".
+	if ls.sessions == nil {
+		ls.sessions = make(map[string]string)
+	}
 	return ls, nil
 }
 
