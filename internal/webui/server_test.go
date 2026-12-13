@@ -6,17 +6,20 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	zopapp "github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/config"
+	"github.com/peterwwillis/zop/internal/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -782,8 +785,9 @@ func TestSessionSwitchPersistsLastSession(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	// Verify last session was stored
-	require.Equal(t, "persisted-session", srv.lastSessionStore.Get("admin"))
+	// Verify last session was stored in its stored (agent-suffixed) form
+	require.Equal(t, "persisted-session-"+sessionController(t, srv, cookie).ActiveAgent(),
+		srv.lastSessionStore.Get("admin"))
 }
 
 func TestSessionCreatePersistsLastSession(t *testing.T) {
@@ -797,7 +801,9 @@ func TestSessionCreatePersistsLastSession(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	require.Equal(t, "created-session", srv.lastSessionStore.Get("admin"))
+	// Stored form: create records the agent-suffixed name, not the raw request.
+	require.Equal(t, "created-session-"+sessionController(t, srv, cookie).ActiveAgent(),
+		srv.lastSessionStore.Get("admin"))
 }
 
 func TestChatClearDoesNotLoseSession(t *testing.T) {
@@ -1321,4 +1327,406 @@ func TestRequestIsTLS(t *testing.T) {
 	proxied := httptest.NewRequest(http.MethodPost, "/api/login", nil)
 	proxied.Header.Set("X-Forwarded-Proto", "https")
 	assert.True(t, requestIsTLS(proxied), "X-Forwarded-Proto https counts as TLS")
+}
+
+// ── Session lifecycle (ding-6443c6a2) ────────────────────────────────────
+//
+// Handler-level coverage: "New chat" must not resurrect the cleared session on
+// the next controller rebuild, deleting the current session must not resurrect
+// it on the next save, deletes/renames must resolve the agent suffix, rename
+// collisions are 409s, invalid names are 400s, and every last-session write
+// stores the stored (agent-suffixed) name.
+
+// sessionController returns the per-user controller, building it with a cheap
+// authenticated request if necessary.
+func sessionController(t *testing.T, srv *Server, cookie *http.Cookie) *zopapp.Controller {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	srv.ctrlMu.Lock()
+	defer srv.ctrlMu.Unlock()
+	uc := srv.controllers[cookie.Value]
+	require.NotNil(t, uc, "no controller was built for the session cookie")
+	return uc.ctrl
+}
+
+// forgetController drops and closes the cached controller for a cookie, so the
+// next authenticated request rebuilds it from disk — the same path a reload,
+// config save, restart, or relogin takes.
+func forgetController(t *testing.T, srv *Server, cookie *http.Cookie) {
+	t.Helper()
+	srv.ctrlMu.Lock()
+	uc := srv.controllers[cookie.Value]
+	delete(srv.controllers, cookie.Value)
+	srv.ctrlMu.Unlock()
+	if uc != nil && uc.ctrl != nil {
+		require.NoError(t, uc.ctrl.Close())
+	}
+}
+
+// userSessionDir returns the directory where a web user's sessions live.
+func userSessionDir(srv *Server, user string) string {
+	return filepath.Join(filepath.Dir(srv.configPath), "sessions", user)
+}
+
+// sessionFilePath returns the transcript path for a STORED session name.
+func sessionFilePath(srv *Server, user, stored string) string {
+	return filepath.Join(userSessionDir(srv, user), stored+".json")
+}
+
+// sessionRequest performs an authenticated request with an optional JSON body.
+func sessionRequest(t *testing.T, srv *Server, cookie *http.Cookie, method, path string, payload interface{}) *httptest.ResponseRecorder {
+	t.Helper()
+	var body io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		require.NoError(t, err)
+		body = bytes.NewReader(data)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(method, path, body)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	return rec
+}
+
+// blockingProvider parks inside Complete until release is closed, so tests can
+// exercise handlers while a turn is still streaming.
+type blockingProvider struct {
+	reached chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func newBlockingProvider() *blockingProvider {
+	return &blockingProvider{reached: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (m *blockingProvider) Complete(ctx context.Context, req provider.CompletionRequest) (provider.CompletionResponse, error) {
+	m.once.Do(func() { close(m.reached) })
+	<-m.release
+	return provider.CompletionResponse{Content: "late reply"}, nil
+}
+
+func (m *blockingProvider) Name() string { return "blocking" }
+
+func (m *blockingProvider) ListModels(ctx context.Context) ([]provider.ModelInfo, error) {
+	return nil, nil
+}
+
+// createSession creates (and switches to) a session through the API.
+func createSession(t *testing.T, srv *Server, cookie *http.Cookie, name string) {
+	t.Helper()
+	rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions", map[string]string{"name": name})
+	require.Equal(t, http.StatusOK, rec.Code, "create %q failed: %s", name, rec.Body.String())
+}
+
+// "New chat" clears the conversation, so the session remembered for a rebuild
+// must be the fresh one — otherwise a reload/restart/config save restores the
+// session that was just cleared and its conversation comes back.
+func TestChatClearDoesNotRestoreClearedSession(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+	agent := ctrl.ActiveAgent()
+
+	ctrl.SetProvider(&streamingMockProvider{content: "old answer"})
+	createSession(t, srv, cookie, "clear-me")
+	cleared := ctrl.CurrentSession()
+	require.Equal(t, "clear-me-"+agent, cleared)
+
+	_, err := ctrl.SendPrompt(context.Background(), "secret question", nil)
+	require.NoError(t, err)
+	require.FileExists(t, sessionFilePath(srv, "admin", cleared))
+
+	rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/chat/clear", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	fresh := ctrl.CurrentSession()
+	require.NotEqual(t, cleared, fresh, "clearing must move to a fresh session")
+	require.Equal(t, fresh, srv.lastSessionStore.Get("admin"),
+		"the last-session store still points at the cleared session")
+
+	// A rebuild must restore the fresh session, not the cleared one.
+	forgetController(t, srv, cookie)
+	rebuilt := sessionController(t, srv, cookie)
+	require.Equal(t, fresh, rebuilt.CurrentSession())
+	for _, m := range rebuilt.Messages() {
+		require.NotContains(t, m.Content, "secret question",
+			"the cleared conversation came back after a controller rebuild")
+	}
+}
+
+// Deleting the CURRENT session must also move the controller off it, or the
+// next commit re-creates the file the user just deleted.
+func TestSessionDeleteCurrentDoesNotResurrect(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+	agent := ctrl.ActiveAgent()
+
+	ctrl.SetProvider(&streamingMockProvider{content: "answer"})
+	createSession(t, srv, cookie, "delete-me")
+	stored := ctrl.CurrentSession()
+	require.Equal(t, "delete-me-"+agent, stored)
+	_, err := ctrl.SendPrompt(context.Background(), "hello there", nil)
+	require.NoError(t, err)
+
+	path := sessionFilePath(srv, "admin", stored)
+	require.FileExists(t, path)
+
+	rec := sessionRequest(t, srv, cookie, http.MethodDelete, "/api/sessions/delete-me", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoFileExists(t, path, "the deleted transcript is still on disk")
+
+	require.NotEqual(t, stored, ctrl.CurrentSession(),
+		"the controller still points at the deleted session")
+	require.NotEqual(t, stored, srv.lastSessionStore.Get("admin"),
+		"the last-session store still points at the deleted session")
+
+	// The next save writes the fresh session and must not resurrect the file.
+	require.NoError(t, ctrl.SaveCurrentSession())
+	require.NoFileExists(t, path, "a save after deleting the current session resurrected it")
+
+	// Nor does a rebuild.
+	forgetController(t, srv, cookie)
+	rebuilt := sessionController(t, srv, cookie)
+	require.NotEqual(t, stored, rebuilt.CurrentSession())
+	require.NoFileExists(t, path)
+}
+
+// A delete issued with the base name must delete the agent-suffixed file. It
+// used to target a nonexistent file, swallow ErrNotExist and answer ok while
+// the session survived.
+func TestSessionDeleteByBaseNameRemovesSuffixedFile(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+	agent := ctrl.ActiveAgent()
+
+	ctrl.SetProvider(&streamingMockProvider{content: "answer"})
+	createSession(t, srv, cookie, "keeper")
+	keeperStored := ctrl.CurrentSession()
+	_, err := ctrl.SendPrompt(context.Background(), "keeper chat", nil)
+	require.NoError(t, err)
+
+	createSession(t, srv, cookie, "victim")
+	victimStored := ctrl.CurrentSession()
+	require.Equal(t, "victim-"+agent, victimStored)
+	_, err = ctrl.SendPrompt(context.Background(), "victim chat", nil)
+	require.NoError(t, err)
+
+	// Back to "keeper" so the delete targets a NON-current session.
+	rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions/keeper/switch", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, keeperStored, ctrl.CurrentSession())
+
+	victimPath := sessionFilePath(srv, "admin", victimStored)
+	require.FileExists(t, victimPath)
+
+	rec = sessionRequest(t, srv, cookie, http.MethodDelete, "/api/sessions/victim", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoFileExists(t, victimPath,
+		"deleting by base name left the suffixed session file behind")
+	require.FileExists(t, sessionFilePath(srv, "admin", keeperStored),
+		"deleting another session removed the wrong transcript")
+}
+
+// Renaming onto an existing session must be refused with 409 and leave both
+// transcripts intact.
+func TestSessionRenameOntoExistingReturns409(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+	agent := ctrl.ActiveAgent()
+
+	ctrl.SetProvider(&streamingMockProvider{content: "answer"})
+	createSession(t, srv, cookie, "rename-src")
+	srcStored := ctrl.CurrentSession()
+	_, err := ctrl.SendPrompt(context.Background(), "source chat", nil)
+	require.NoError(t, err)
+
+	createSession(t, srv, cookie, "rename-dst")
+	dstStored := ctrl.CurrentSession()
+	_, err = ctrl.SendPrompt(context.Background(), "target chat", nil)
+	require.NoError(t, err)
+
+	// Rename the current session onto the existing one.
+	rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions/rename-src/switch", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	rec = sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions/rename-src/rename",
+		map[string]string{"new_name": "rename-dst"})
+	require.Equal(t, http.StatusConflict, rec.Code,
+		"renaming onto an existing session must be 409, got %s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), "already exists")
+
+	require.FileExists(t, sessionFilePath(srv, "admin", srcStored), "source transcript lost")
+	require.FileExists(t, sessionFilePath(srv, "admin", dstStored), "target transcript overwritten")
+	require.Equal(t, "rename-src-"+agent, ctrl.CurrentSession(),
+		"a refused rename moved the active session")
+}
+
+// An invalid new name must be a 400 and must not touch the default
+// "mobile-<agent>" session that the silent fallback resolved to.
+func TestSessionRenameRejectsInvalidName(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+	agent := ctrl.ActiveAgent()
+
+	ctrl.SetProvider(&streamingMockProvider{content: "answer"})
+	createSession(t, srv, cookie, "good-src")
+	srcStored := ctrl.CurrentSession()
+	_, err := ctrl.SendPrompt(context.Background(), "keep me", nil)
+	require.NoError(t, err)
+
+	defaultPath := sessionFilePath(srv, "admin", "mobile-"+agent)
+
+	for _, bad := range []string{"../evil", ".hidden", "bad/name", "trailing ", strings.Repeat("x", 101)} {
+		rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions/good-src/rename",
+			map[string]string{"new_name": bad})
+		require.Equal(t, http.StatusBadRequest, rec.Code,
+			"renaming to %q must be 400, got %s", bad, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "session name")
+		require.NoFileExists(t, defaultPath,
+			"renaming to %q overwrote the default session", bad)
+	}
+
+	// An empty new name is a client error too, not a fallback rename.
+	rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions/good-src/rename",
+		map[string]string{"new_name": ""})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	require.Equal(t, srcStored, ctrl.CurrentSession())
+	require.FileExists(t, sessionFilePath(srv, "admin", srcStored))
+	require.NoFileExists(t, defaultPath)
+}
+
+// Create, switch and move must reject invalid names with 400 instead of
+// letting them reach the controller.
+func TestSessionHandlersRejectInvalidNames(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	cases := []struct {
+		what    string
+		method  string
+		path    string
+		payload interface{}
+	}{
+		{"create dot name", http.MethodPost, "/api/sessions", map[string]string{"name": ".hidden"}},
+		{"create path name", http.MethodPost, "/api/sessions", map[string]string{"name": "bad/name"}},
+		{"switch dot name", http.MethodPost, "/api/sessions/.hidden/switch", nil},
+		{"switch path name", http.MethodPost, "/api/sessions/bad%2Fname/switch", nil},
+		{"move dot name", http.MethodPost, "/api/sessions/.hidden/move", map[string]string{"folder": "f"}},
+	}
+	for _, tc := range cases {
+		rec := sessionRequest(t, srv, cookie, tc.method, tc.path, tc.payload)
+		require.Equal(t, http.StatusBadRequest, rec.Code,
+			"%s must be 400, got %s", tc.what, rec.Body.String())
+	}
+}
+
+// The switch handler must use the path name: the body is not a second source
+// of truth.
+func TestSessionSwitchUsesPathValue(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+	agent := ctrl.ActiveAgent()
+
+	rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions/path-name/switch",
+		map[string]string{"name": "body-name"})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	require.Equal(t, "path-name-"+agent, ctrl.CurrentSession(),
+		"the switch used the body name instead of the path name")
+	require.Equal(t, "path-name-"+agent, srv.lastSessionStore.Get("admin"))
+
+	// A switch with only the path (no body) works too.
+	rec = sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions/path-only/switch", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "path-only-"+agent, ctrl.CurrentSession())
+}
+
+// Every last-session write stores the stored (agent-suffixed) form, so the
+// rebuild and rename matchers never have to guess between two spellings.
+func TestLastSessionStoreRecordsStoredName(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+	agent := ctrl.ActiveAgent()
+
+	// create
+	createSession(t, srv, cookie, "store-create")
+	require.Equal(t, "store-create-"+agent, srv.lastSessionStore.Get("admin"))
+
+	// switch
+	rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions/store-switch/switch", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "store-switch-"+agent, srv.lastSessionStore.Get("admin"))
+
+	// chat send
+	ctrl.SetProvider(&streamingMockProvider{content: "ok"})
+	rec = postChatSend(t, srv, cookie, "hi")
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, ctrl.CurrentSession(), srv.lastSessionStore.Get("admin"))
+	assert.True(t, strings.HasSuffix(srv.lastSessionStore.Get("admin"), "-"+agent))
+
+	// rename of the remembered session keeps the suffixed form
+	rec = sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions/store-switch/rename",
+		map[string]string{"new_name": "store-renamed"})
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "store-renamed-"+agent, srv.lastSessionStore.Get("admin"))
+}
+
+// Session mutations that are refused mid-send are a 409, not a 500.
+func TestSessionMutationsDuringSendReturn409(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+
+	createSession(t, srv, cookie, "streaming")
+	stored := ctrl.CurrentSession()
+
+	prov := newBlockingProvider()
+	ctrl.SetProvider(prov)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := ctrl.SendPrompt(context.Background(), "slow question", nil)
+		done <- err
+	}()
+	select {
+	case <-prov.reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("send never reached the provider")
+	}
+
+	for _, tc := range []struct {
+		what   string
+		method string
+		path   string
+	}{
+		{"clear", http.MethodPost, "/api/chat/clear"},
+		{"delete current", http.MethodDelete, "/api/sessions/streaming"},
+		{"switch", http.MethodPost, "/api/sessions/elsewhere/switch"},
+	} {
+		rec := sessionRequest(t, srv, cookie, tc.method, tc.path, nil)
+		require.Equal(t, http.StatusConflict, rec.Code,
+			"%s during a send must be 409, got %s", tc.what, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "still streaming")
+	}
+	require.Equal(t, stored, ctrl.CurrentSession(), "a refused mutation moved the session")
+
+	close(prov.release)
+	require.NoError(t, <-done)
+
+	// Once the turn is finished the same mutations succeed again.
+	rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions/elsewhere/switch", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
 }

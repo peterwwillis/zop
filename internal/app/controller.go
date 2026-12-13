@@ -684,8 +684,11 @@ func (c *Controller) RenameSession(old, new string) error {
 	// saves keep using one file.
 	oldStored := c.resolveSessionNameLocked(old)
 	newStored := c.resolveSessionNameLocked(new)
+	// Whether this rename moves the ACTIVE session; read before the rename so
+	// the check does not depend on state after the move.
+	wasCurrent := oldStored == c.sessionNameLocked()
 	if oldStored == newStored {
-		// No-op rename to the same stored name; Save+Delete of the same path
+		// No-op rename to the same stored name; moving the file onto itself
 		// would destroy the transcript.
 		return nil
 	}
@@ -695,7 +698,7 @@ func (c *Controller) RenameSession(old, new string) error {
 		return err
 	}
 	if !found {
-		if oldStored != c.sessionNameLocked() {
+		if !wasCurrent {
 			// Renaming a nonexistent session must not silently create the
 			// target (Manager.Get returns empty, not an error, for missing
 			// files), which produced duplicate sidebar entries.
@@ -706,28 +709,29 @@ func (c *Controller) RenameSession(old, new string) error {
 		return nil
 	}
 
-	msgs, err := c.sessionMgr.Get(oldStored)
-	if err != nil {
+	// One atomic file move (transcript and sidecar) instead of save-then-
+	// delete, which could leave two copies or none after a crash. A rename
+	// onto an existing name fails with chat.ErrExists instead of quietly
+	// destroying the other session's transcript.
+	if err := c.sessionMgr.Rename(oldStored, newStored); err != nil {
 		return err
-	}
-	if err := c.sessionMgr.Save(newStored, msgs); err != nil {
-		return err
-	}
-	if err := c.sessionMgr.Delete(oldStored); err != nil {
-		// Ignore "does not exist" since the session may only be in memory.
-		if !errors.Is(err, chat.ErrNotExist) {
-			return err
-		}
 	}
 	// Web callers pass either the base or the resolved (suffixed) current
 	// session name as old; both mean "rename what is currently active".
-	if c.sessionBase == old || oldStored == c.sessionNameLocked() {
+	if wasCurrent || c.sessionBase == old {
 		c.sessionBase = new
 	}
 	return nil
 }
 
 // DeleteSession deletes a specific session by name.
+//
+// Callers may pass either the base name or the stored (agent-suffixed) name:
+// the name is resolved through resolveSessionNameLocked exactly like rename
+// and switch do. Deleting the unresolved base name used to target a file that
+// does not exist, swallow the ErrNotExist, and report success while the
+// session survived.
+//
 // Deleting the active session while a turn is streaming is refused with
 // ErrSendInProgress: the turn's commit would write the transcript back and
 // resurrect the deleted file. Deleting any other session is a pure file
@@ -747,7 +751,7 @@ func (c *Controller) DeleteSession(name string) error {
 	if c.sessionMgr == nil {
 		return fmt.Errorf("session manager not available")
 	}
-	if err := c.sessionMgr.Delete(name); err != nil {
+	if err := c.sessionMgr.Delete(c.resolveSessionNameLocked(name)); err != nil {
 		// Ignore "does not exist" since the session may only be in memory.
 		if !errors.Is(err, chat.ErrNotExist) {
 			return err

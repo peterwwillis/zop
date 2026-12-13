@@ -263,10 +263,14 @@ func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[webui] failed to save session before clear: %v", err)
 	}
 	if err := uc.ctrl.ResetSession(); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeSessionErr(w, err)
 		return
 	}
-	writeJSON(w, map[string]string{"status": "ok"})
+	// Record the fresh session: without this the previous (cleared) session
+	// stayed remembered and the next controller rebuild restored it, bringing
+	// the cleared conversation back.
+	s.rememberLastSession(s.usernameFromRequest(r), uc.ctrl.CurrentSession())
+	writeJSON(w, map[string]string{"status": "ok", "session": uc.ctrl.CurrentSession()})
 }
 
 func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
@@ -326,13 +330,9 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 
 	_ = sse.WriteEvent("done", "")
 
-	// Persist the last active session for this user
-	if username := s.usernameFromRequest(r); username != "" {
-		sessionName := uc.ctrl.CurrentSession()
-		if err := s.lastSessionStore.Set(username, sessionName); err != nil {
-			log.Printf("[webui] failed to persist last session: %v", err)
-		}
-	}
+	// Persist the last active session for this user (already the stored,
+	// agent-suffixed form).
+	s.rememberLastSession(s.usernameFromRequest(r), uc.ctrl.CurrentSession())
 }
 
 func (s *Server) handleAgentSwitch(w http.ResponseWriter, r *http.Request) {

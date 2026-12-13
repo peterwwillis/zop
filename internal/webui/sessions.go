@@ -2,8 +2,8 @@ package webui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/peterwwillis/zop/internal/fsutil"
 	"log"
 	"net/http"
 	"os"
@@ -11,6 +11,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	zopapp "github.com/peterwwillis/zop/internal/app"
+	"github.com/peterwwillis/zop/internal/chat"
+	"github.com/peterwwillis/zop/internal/fsutil"
 )
 
 // FolderStore maps session names to folder names, namespaced per web user
@@ -249,6 +253,61 @@ func (l *LastSessionStore) Set(username, session string) error {
 	return l.save()
 }
 
+// rememberLastSession records the user's active session so a later controller
+// rebuild (reload, restart, config save, relogin) restores it.
+//
+// The name MUST be the stored (agent-suffixed) form — CurrentSession() or
+// ResolveSessionName() — because that is what the session files are called.
+// Mixing raw and suffixed names here made the rename/rebuild matchers guess
+// between two spellings of the same session.
+func (s *Server) rememberLastSession(user, session string) {
+	if user == "" {
+		return
+	}
+	if err := s.lastSessionStore.Set(user, session); err != nil {
+		log.Printf("[webui] failed to persist last session: %v", err)
+	}
+}
+
+// storedSessionName maps a name as a client (or an older version, which wrote
+// raw request names) recorded it onto the stored, agent-suffixed form used by
+// the session files. An empty name stays empty: nothing was recorded.
+func storedSessionName(ctrl *zopapp.Controller, name string) string {
+	if name == "" {
+		return ""
+	}
+	return ctrl.ResolveSessionName(name)
+}
+
+// validateSessionName rejects unusable session names with a 400 (and the
+// validation message) instead of letting them reach the controller, where an
+// invalid name silently falls back to the default "mobile-<agent>" session
+// and the next save overwrites it.
+func validateSessionName(w http.ResponseWriter, name string) bool {
+	if err := chat.ValidateName(name); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	return true
+}
+
+// writeSessionErr maps the errors session handlers can get from the
+// controller onto HTTP status codes: a turn still streaming and a rename onto
+// an existing name are both conflicts, a missing session is a 404, anything
+// else is an internal error.
+func writeSessionErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, zopapp.ErrSendInProgress):
+		writeError(w, http.StatusConflict, "a response is still streaming; try again shortly")
+	case errors.Is(err, chat.ErrExists):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, chat.ErrNotExist):
+		writeError(w, http.StatusNotFound, err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -326,20 +385,22 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "name required")
 		return
 	}
-	if err := uc.ctrl.SwitchSession(req.Name); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if !validateSessionName(w, req.Name) {
 		return
 	}
+	if err := uc.ctrl.SwitchSession(req.Name); err != nil {
+		writeSessionErr(w, err)
+		return
+	}
+	// Everything below uses the stored (agent-suffixed) name: the same name
+	// the session file and the sidebar list use.
+	stored := uc.ctrl.CurrentSession()
+	user := s.usernameFromRequest(r)
 	if req.Folder != "" {
-		_ = s.folderStore.SetFolder(s.usernameFromRequest(r), uc.ctrl.ResolveSessionName(req.Name), req.Folder)
+		_ = s.folderStore.SetFolder(user, stored, req.Folder)
 	}
-	// Persist the last active session for this user
-	if username := s.usernameFromRequest(r); username != "" {
-		if err := s.lastSessionStore.Set(username, req.Name); err != nil {
-			log.Printf("[webui] failed to persist last session: %v", err)
-		}
-	}
-	writeJSON(w, map[string]string{"status": "ok", "session": req.Name})
+	s.rememberLastSession(user, stored)
+	writeJSON(w, map[string]string{"status": "ok", "session": stored})
 }
 
 func (s *Server) handleSessionSwitch(w http.ResponseWriter, r *http.Request) {
@@ -347,29 +408,28 @@ func (s *Server) handleSessionSwitch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// The path is the one source of truth for the session being switched to;
+	// reading the body as well let a mismatched body win.
+	name := r.PathValue("name")
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "name required")
+		return
+	}
+	if !validateSessionName(w, name) {
+		return
+	}
 	uc, err := s.getUserController(r)
 	if err != nil {
 		writeUserErr(w, r, err)
 		return
 	}
-	var req struct {
-		Name string `json:"name"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+	if err := uc.ctrl.SwitchSession(name); err != nil {
+		writeSessionErr(w, err)
 		return
 	}
-	if err := uc.ctrl.SwitchSession(req.Name); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	// Persist the last active session for this user
-	if username := s.usernameFromRequest(r); username != "" {
-		if err := s.lastSessionStore.Set(username, req.Name); err != nil {
-			log.Printf("[webui] failed to persist last session: %v", err)
-		}
-	}
-	writeJSON(w, map[string]string{"status": "ok", "session": req.Name})
+	stored := uc.ctrl.CurrentSession()
+	s.rememberLastSession(s.usernameFromRequest(r), stored)
+	writeJSON(w, map[string]string{"status": "ok", "session": stored})
 }
 
 func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
@@ -387,11 +447,31 @@ func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "name required")
 		return
 	}
+	user := s.usernameFromRequest(r)
+	// Resolve BEFORE the delete: this is both the file that must go and the
+	// test for "the user just deleted the session they are sitting in".
+	stored := uc.ctrl.ResolveSessionName(name)
+	wasCurrent := stored == uc.ctrl.CurrentSession()
 	if err := uc.ctrl.DeleteSession(name); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeSessionErr(w, err)
 		return
 	}
-	_ = s.folderStore.SetFolder(s.usernameFromRequest(r), uc.ctrl.ResolveSessionName(name), "")
+	_ = s.folderStore.SetFolder(user, stored, "")
+	if wasCurrent {
+		// Move the controller off the deleted session, otherwise the next
+		// commit re-creates the file the user just deleted.
+		if err := uc.ctrl.ResetSession(); err != nil {
+			writeSessionErr(w, err)
+			return
+		}
+		// Record the fresh session so a rebuild restores IT and not the
+		// deleted one.
+		s.rememberLastSession(user, uc.ctrl.CurrentSession())
+	} else if storedSessionName(uc.ctrl, s.lastSessionStore.Get(user)) == stored {
+		// The deleted session was not active but was remembered; forget it so
+		// a rebuild cannot switch back to a file that no longer exists.
+		s.rememberLastSession(user, "")
+	}
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
@@ -403,6 +483,9 @@ func (s *Server) handleSessionMove(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" {
 		writeError(w, http.StatusBadRequest, "name required")
+		return
+	}
+	if !validateSessionName(w, name) {
 		return
 	}
 	uc, err := s.getUserController(r)
@@ -448,29 +531,34 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "names required")
 		return
 	}
-	if err := uc.ctrl.RenameSession(oldName, req.NewName); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	// An unvalidated new name used to reach the controller, where an invalid
+	// name silently resolves to the default "mobile-<agent>" session and the
+	// next save overwrites it.
+	if !validateSessionName(w, req.NewName) {
 		return
 	}
-	// Folder and last-session bookkeeping must use the stored (agent-suffixed)
-	// session names; raw names here created phantom sidebar entries pointing
-	// at transcripts that do not exist on disk.
+	if !validateSessionName(w, oldName) {
+		return
+	}
 	user := s.usernameFromRequest(r)
+	// Resolve before the rename: these are the stored names the folder and
+	// last-session bookkeeping use, and they are how we tell whether the
+	// remembered session is the one being renamed.
 	oldStored := uc.ctrl.ResolveSessionName(oldName)
+	lastWasRenamed := storedSessionName(uc.ctrl, s.lastSessionStore.Get(user)) == oldStored
+	if err := uc.ctrl.RenameSession(oldName, req.NewName); err != nil {
+		writeSessionErr(w, err)
+		return
+	}
 	newStored := uc.ctrl.ResolveSessionName(req.NewName)
 	if folder := s.folderStore.GetFolder(user, oldStored); folder != "" {
 		_ = s.folderStore.SetFolder(user, oldStored, "")
 		_ = s.folderStore.SetFolder(user, newStored, folder)
 	}
-	// Update last session reference if the renamed session was the current one
-	if user != "" {
-		if current := s.lastSessionStore.Get(user); current == oldStored || current == oldName {
-			if err := s.lastSessionStore.Set(user, newStored); err != nil {
-				log.Printf("[webui] failed to persist last session: %v", err)
-			}
-		}
+	if lastWasRenamed {
+		s.rememberLastSession(user, newStored)
 	}
-	writeJSON(w, map[string]string{"status": "ok"})
+	writeJSON(w, map[string]string{"status": "ok", "session": newStored})
 }
 
 func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {

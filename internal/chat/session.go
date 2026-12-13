@@ -376,6 +376,50 @@ func (m *Manager) List() ([]string, error) {
 // Callers should match with errors.Is instead of string comparison.
 var ErrNotExist = errors.New("does not exist")
 
+// ErrExists is returned (wrapped) when a session with the requested name is
+// already on disk, i.e. an operation would overwrite another transcript.
+// Callers should match with errors.Is instead of string comparison.
+var ErrExists = errors.New("already exists")
+
+// Rename moves a session transcript, and its metadata sidecar, to a new name.
+//
+// The move is one os.Rename per file (rename is atomic within a filesystem),
+// so a crash cannot leave the transcript in two places or lose it; the old
+// save-then-delete dance could do both. An existing target is never
+// overwritten: that would destroy a transcript the user still sees in the
+// session list.
+func (m *Manager) Rename(oldName, newName string) error {
+	if err := ValidateName(oldName); err != nil {
+		return err
+	}
+	if err := ValidateName(newName); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if oldName == newName {
+		return nil
+	}
+	if _, err := os.Stat(m.sessionPath(newName)); err == nil {
+		return fmt.Errorf("session %q %w", newName, ErrExists)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(m.sessionPath(oldName), m.sessionPath(newName)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("session %q %w", oldName, ErrNotExist)
+		}
+		return err
+	}
+	// The sidecar follows the transcript. A session without metadata is
+	// normal (metadata is optional), so a missing sidecar is not an error.
+	if err := os.Rename(m.metadataPath(oldName), m.metadataPath(newName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("renaming session metadata %q: %w", newName, err)
+	}
+	return nil
+}
+
 // Delete removes a session and its metadata sidecar.
 func (m *Manager) Delete(name string) error {
 	if err := ValidateName(name); err != nil {
