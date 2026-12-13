@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -37,18 +38,85 @@ type AgentConfig struct {
 	Stream               *bool       `toml:"stream"`
 }
 
+// Provider engine names admitted by ProviderConfig.Engine. Each name has a
+// matching constructor in the provider package's dispatch table; the provider
+// package's TestEngineTableMatchesConfig fails if the two drift apart.
+const (
+	EngineOpenAI     = "openai"
+	EngineOpenRouter = "openrouter"
+	EngineOllama     = "ollama"
+	EngineAnthropic  = "anthropic"
+	EngineGoogle     = "google"
+	EngineAzure      = "azure"
+)
+
+// validEngines is the single source of truth for engine names: config
+// validation accepts exactly these and provider dispatch resolves exactly
+// these.
+var validEngines = map[string]bool{
+	EngineOpenAI:     true,
+	EngineOpenRouter: true,
+	EngineOllama:     true,
+	EngineAnthropic:  true,
+	EngineGoogle:     true,
+	EngineAzure:      true,
+}
+
+// ValidEngines returns the accepted engine names in alphabetical order.
+func ValidEngines() []string {
+	names := make([]string, 0, len(validEngines))
+	for name := range validEngines {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// IsValidEngine reports whether engine names a known backend. Matching is
+// case-insensitive and ignores surrounding space, exactly like dispatch.
+func IsValidEngine(engine string) bool {
+	return validEngines[normalizeEngine(engine)]
+}
+
+// normalizeEngine lowercases and trims an engine name so validation and
+// dispatch agree on what " OpenAI " means.
+func normalizeEngine(engine string) string {
+	return strings.ToLower(strings.TrimSpace(engine))
+}
+
 // ProviderConfig holds connection settings for an AI provider.
 type ProviderConfig struct {
-	// Engine is the provider backend to use: "openai", "anthropic", "google".
-	// If not specified, defaults to the provider name itself.
-	// OpenAI-compatible backends (OpenAI, OpenRouter, Ollama, Azure, etc.) use "openai".
+	// Engine is the provider backend to use. Valid values are the names
+	// returned by ValidEngines(): "openai", "openrouter", "ollama",
+	// "anthropic", "google", "azure".
+	//
+	// If not specified, the engine defaults to the provider's own name, so
+	// [providers.ollama] works with no engine line at all. A provider whose
+	// name is not itself an engine must set engine explicitly.
+	//
+	// For plain OpenAI-compatible servers (llama.cpp, llama-swap, vLLM, LM
+	// Studio, ...) use "openai" with base_url.
 	Engine string `toml:"engine"`
 	// APIKeyEnv is the environment variable that contains the API key.
 	APIKeyEnv string `toml:"api_key_env"`
-	// BaseURL overrides the provider's default API endpoint.
+	// BaseURL overrides the provider's default API endpoint. For engine
+	// "azure" this must be the resource endpoint
+	// (https://<resource>.openai.azure.com), without /openai or /v1: the
+	// Azure deployment path is appended by the client.
 	BaseURL string `toml:"base_url"`
-	// APIVersion for Azure OpenAI
+	// APIVersion is the Azure OpenAI api-version query value. Ignored by
+	// other engines.
 	APIVersion string `toml:"api_version"`
+}
+
+// EffectiveEngine returns the engine that will handle requests for the named
+// provider: Engine when set, otherwise the provider's own name. Both
+// validation and provider dispatch use this so they cannot disagree.
+func (p ProviderConfig) EffectiveEngine(providerName string) string {
+	if engine := normalizeEngine(p.Engine); engine != "" {
+		return engine
+	}
+	return normalizeEngine(providerName)
 }
 
 // ModelConfig describes a model and its generation hyperparameters.
@@ -199,7 +267,17 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config %q: %w", path, err)
 	}
 
-	return decodeConfigWithDefaults(data)
+	cfg, err := decodeConfigWithDefaults(data)
+	if err != nil {
+		return nil, err
+	}
+	// Validate here so every entry point (CLI, web UI, controller) reports a
+	// broken config with the exact offending key instead of failing later
+	// with an unrelated runtime error.
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config %q: %w", path, err)
+	}
+	return cfg, nil
 }
 
 // decodeConfigWithDefaults parses TOML config data on top of the built-in
@@ -265,12 +343,22 @@ func ValidateRaw(raw RawConfig) error {
 
 // Validate cross-checks structural references in the config so obvious
 // misconfigurations surface at load time instead of as late runtime errors.
+// Every message names the offending entry and key.
 func (c *Config) Validate() error {
 	var errs []string
-	for name, agent := range c.Agents {
-		if agent.Provider != "" {
-			if _, ok := c.Providers[agent.Provider]; !ok {
-				errs = append(errs, fmt.Sprintf("agent %q references undefined provider %q", name, agent.Provider))
+	// Agents that came wholesale from the embedded defaults are conveniences,
+	// not user statements: a file that only overrides [providers] must not be
+	// rejected because an unused fallback agent (claude, gemini, ...) points at
+	// a provider the user removed. Agents the user actually wrote are checked.
+	if !agentsAreBuiltinDefaults(c.Agents) {
+		for name, agent := range c.Agents {
+			if agent.Provider != "" {
+				if _, ok := c.Providers[agent.Provider]; !ok {
+					errs = append(errs, fmt.Sprintf("agent %q references undefined provider %q", name, agent.Provider))
+				}
+			}
+			if agent.Model == "" {
+				errs = append(errs, fmt.Sprintf("agent %q has no model", name))
 			}
 		}
 	}
@@ -280,16 +368,48 @@ func (c *Config) Validate() error {
 		}
 	}
 	for name, p := range c.Providers {
-		switch strings.ToLower(p.Engine) {
-		case "", "openai", "anthropic", "google":
-		default:
-			errs = append(errs, fmt.Sprintf("provider %q has unknown engine %q", name, p.Engine))
+		engine := p.EffectiveEngine(name)
+		if engine == "" {
+			errs = append(errs, fmt.Sprintf("provider %q has no engine", name))
+			continue
+		}
+		if !IsValidEngine(engine) {
+			if p.Engine == "" {
+				errs = append(errs, fmt.Sprintf("provider %q has no engine and its name is not a known engine, so the engine cannot be inferred; set engine to one of: %s",
+					name, strings.Join(ValidEngines(), ", ")))
+			} else {
+				errs = append(errs, fmt.Sprintf("provider %q has unknown engine %q (valid engines: %s)",
+					name, p.Engine, strings.Join(ValidEngines(), ", ")))
+			}
+		}
+	}
+	for name, s := range c.MCPServers {
+		if s.URL == "" && s.Command == "" {
+			errs = append(errs, fmt.Sprintf("mcp server %q has neither url nor command", name))
 		}
 	}
 	if len(errs) > 0 {
+		sort.Strings(errs)
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// agentsAreBuiltinDefaults reports whether agents is exactly the built-in
+// default agent set, i.e. the loaded file had no [agents] section and the
+// entries were inherited rather than written by the user.
+func agentsAreBuiltinDefaults(agents map[string]AgentConfig) bool {
+	defaults, err := defaultConfig()
+	if err != nil || len(defaults.Agents) != len(agents) {
+		return false
+	}
+	for name, want := range defaults.Agents {
+		got, ok := agents[name]
+		if !ok || !reflect.DeepEqual(got, want) {
+			return false
+		}
+	}
+	return true
 }
 
 // GetAgent returns the AgentConfig for the named agent.

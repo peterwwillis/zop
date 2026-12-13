@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
+
+	openai "github.com/sashabaranov/go-openai"
 
 	"github.com/peterwwillis/zop/internal/config"
 )
@@ -102,6 +105,86 @@ type Provider interface {
 	ListModels(ctx context.Context) ([]ModelInfo, error)
 }
 
+// engineConstructor builds a Provider for one engine name.
+type engineConstructor func(providerName string, provCfg config.ProviderConfig) (Provider, error)
+
+// engineConstructors is the dispatch table: one entry per engine accepted by
+// config.ValidEngines(). TestEngineTableMatchesConfig fails when this table and
+// config's engine set disagree, so validation can never reject an engine that
+// dispatch supports (or accept one that dispatch does not).
+var engineConstructors = map[string]engineConstructor{
+	config.EngineOpenAI:     newOpenAIEngine,
+	config.EngineOpenRouter: newOpenAIEngine,
+	config.EngineOllama:     newOpenAIEngine,
+	config.EngineAzure:      newAzureEngine,
+	config.EngineAnthropic: func(_ string, provCfg config.ProviderConfig) (Provider, error) {
+		return newAnthropic(provCfg)
+	},
+	config.EngineGoogle: func(_ string, provCfg config.ProviderConfig) (Provider, error) {
+		return newGoogle(provCfg)
+	},
+}
+
+// newOpenAIEngine wraps the OpenAI-compatible constructor for the table.
+func newOpenAIEngine(providerName string, provCfg config.ProviderConfig) (Provider, error) {
+	return newOpenAICompatible(providerName, provCfg)
+}
+
+// azureProvider reuses the OpenAI-compatible implementation with Azure's URL
+// and header conventions (deployment path plus api-version query, api-key
+// header). Only model listing differs: Azure has no public list-models API.
+type azureProvider struct {
+	*openAICompatibleProvider
+}
+
+// ListModels reports why Azure cannot enumerate models instead of returning a
+// misleading 404 from an endpoint Azure does not serve.
+func (p *azureProvider) ListModels(_ context.Context) ([]ModelInfo, error) {
+	return nil, fmt.Errorf("azure: model listing is not supported; use the deployment name from the Azure portal as the model id")
+}
+
+// azureEndpointSuffixes are path suffixes users commonly include when they
+// paste an Azure endpoint. The client appends /openai/deployments/<name>
+// itself, so these must be stripped or every request 404s.
+var azureEndpointSuffixes = []string{"/openai/deployments", "/openai", "/v1"}
+
+// normalizeAzureBaseURL reduces a configured base_url to the bare resource
+// endpoint (https://<resource>.openai.azure.com).
+func normalizeAzureBaseURL(base string) string {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	for changed := true; changed; {
+		changed = false
+		for _, suffix := range azureEndpointSuffixes {
+			if strings.HasSuffix(base, suffix) {
+				base = strings.TrimSuffix(base, suffix)
+				changed = true
+			}
+		}
+	}
+	return base
+}
+
+// newAzureEngine builds an Azure OpenAI provider. The deployment name is the
+// model id, so the SDK's default model->deployment mapper is replaced with an
+// identity function.
+func newAzureEngine(providerName string, provCfg config.ProviderConfig) (Provider, error) {
+	base := normalizeAzureBaseURL(provCfg.BaseURL)
+	if base == "" {
+		return nil, fmt.Errorf("provider %q: engine \"azure\" requires base_url set to the Azure resource endpoint (https://<resource>.openai.azure.com)", providerName)
+	}
+	clientCfg := openai.DefaultAzureConfig(provCfg.APIKey(), base)
+	clientCfg.AzureModelMapperFunc = func(model string) string { return model }
+	if provCfg.APIVersion != "" {
+		clientCfg.APIVersion = provCfg.APIVersion
+	}
+	clientCfg.HTTPClient = &http.Client{}
+	return &azureProvider{openAICompatibleProvider: &openAICompatibleProvider{
+		name:   providerName,
+		client: openai.NewClientWithConfig(clientCfg),
+		cfg:    clientCfg,
+	}}, nil
+}
+
 // NewProvider constructs the appropriate Provider for the given provider name + config.
 // Unlike New, this takes a provider name directly rather than an agent.
 func NewProvider(provName string, cfg *config.Config) (Provider, error) {
@@ -110,21 +193,13 @@ func NewProvider(provName string, cfg *config.Config) (Provider, error) {
 		return nil, err
 	}
 
-	engine := provCfg.Engine
-	if engine == "" {
-		engine = provName
+	engine := provCfg.EffectiveEngine(provName)
+	constructor, ok := engineConstructors[engine]
+	if !ok {
+		return nil, fmt.Errorf("unknown provider engine %q for provider %q (valid engines: %s)",
+			engine, provName, strings.Join(config.ValidEngines(), ", "))
 	}
-
-	switch engine {
-	case "openai", "openrouter", "ollama", "azure":
-		return newOpenAICompatible(provName, provCfg)
-	case "anthropic":
-		return newAnthropic(provCfg)
-	case "google":
-		return newGoogle(provCfg)
-	default:
-		return nil, fmt.Errorf("unknown provider engine %q", engine)
-	}
+	return constructor(provName, provCfg)
 }
 
 // New constructs the appropriate Provider for the given agent + config.

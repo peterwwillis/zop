@@ -110,18 +110,22 @@ func TestProviderAPIKey(t *testing.T) {
 
 func TestProviderEngineConfig(t *testing.T) {
 	content := `
+[agents.ollama]
+provider = "ollama"
+model = "llama3"
+
 [providers.custom-openai]
 engine = "openai"
 api_key_env = "CUSTOM_KEY"
 base_url = "https://custom.example.com/v1"
 
 [providers.azure]
-engine = "openai"
+engine = "azure"
 api_key_env = "AZURE_KEY"
 base_url = "https://my-resource.openai.azure.com"
 api_version = "2024-02-01"
 
-[providers.default-ollama]
+[providers.ollama]
 base_url = "http://localhost:11434/v1"
 
 [providers.explicit-ollama]
@@ -144,19 +148,175 @@ base_url = "http://localhost:11434/v1"
 	// Test Azure provider
 	p, err = cfg.GetProvider("azure")
 	require.NoError(t, err)
-	assert.Equal(t, "openai", p.Engine)
+	assert.Equal(t, "azure", p.Engine)
 	assert.Equal(t, "2024-02-01", p.APIVersion)
 
-	// Test provider without engine - should default to provider name when used
-	// (the engine logic is in provider.New, not in config)
-	p, err = cfg.GetProvider("default-ollama")
+	// Test provider without engine: the provider name itself is the engine.
+	p, err = cfg.GetProvider("ollama")
 	require.NoError(t, err)
 	assert.Equal(t, "", p.Engine)
+	assert.Equal(t, "ollama", p.EffectiveEngine("ollama"))
 	assert.Equal(t, "http://localhost:11434/v1", p.BaseURL)
 
 	p, err = cfg.GetProvider("explicit-ollama")
 	require.NoError(t, err)
 	assert.Equal(t, "openai", p.Engine)
+}
+
+// TestValidateAcceptsEveryValidEngine guards the ticket regression where the
+// settings editor rejected engine values the CLI runs fine with (ollama,
+// openrouter, azure). The dispatch side of the same table is asserted in
+// internal/provider.TestEngineTableMatchesConfig.
+func TestValidateAcceptsEveryValidEngine(t *testing.T) {
+	engines := config.ValidEngines()
+	require.NotEmpty(t, engines)
+	assert.Equal(t, []string{"anthropic", "azure", "google", "ollama", "openai", "openrouter"}, engines)
+
+	for _, engine := range engines {
+		t.Run(engine, func(t *testing.T) {
+			cfg := &config.Config{
+				Providers: map[string]config.ProviderConfig{"p": {Engine: engine}},
+			}
+			require.NoError(t, cfg.Validate(), "engine %q must validate", engine)
+			assert.True(t, config.IsValidEngine(engine))
+		})
+	}
+}
+
+// TestValidateEngineCaseAndSpaceInsensitive: dispatch lowercases the engine,
+// so validation must accept the same spellings.
+func TestValidateEngineCaseAndSpaceInsensitive(t *testing.T) {
+	cfg := &config.Config{
+		Providers: map[string]config.ProviderConfig{"p": {Engine: " OLLAMA "}},
+	}
+	require.NoError(t, cfg.Validate())
+	assert.Equal(t, "ollama", cfg.Providers["p"].EffectiveEngine("p"))
+}
+
+// TestValidateRawAcceptsOpenAICompatibleEngines is the web-save regression:
+// the settings editor refused ollama/openrouter/azure configs that the CLI
+// accepts.
+func TestValidateRawAcceptsOpenAICompatibleEngines(t *testing.T) {
+	raw := config.RawConfig{
+		"agents": map[string]interface{}{
+			"default": map[string]interface{}{"provider": "ollama", "model": "llama3"},
+		},
+		"providers": map[string]interface{}{
+			"ollama":     map[string]interface{}{"engine": "ollama", "base_url": "http://localhost:11434/v1"},
+			"openrouter": map[string]interface{}{"engine": "openrouter", "api_key_env": "OPENROUTER_API_KEY"},
+			"azure":      map[string]interface{}{"engine": "azure", "base_url": "https://r.openai.azure.com", "api_version": "2024-02-01"},
+		},
+	}
+	require.NoError(t, config.ValidateRaw(raw))
+}
+
+func TestValidateRawRejectsUnknownEngine(t *testing.T) {
+	raw := config.RawConfig{
+		"providers": map[string]interface{}{
+			"bad": map[string]interface{}{"engine": "gpt-9000"},
+		},
+	}
+	err := config.ValidateRaw(raw)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `provider "bad" has unknown engine "gpt-9000"`)
+}
+
+// TestEffectiveEngine documents how an omitted engine resolves.
+func TestEffectiveEngine(t *testing.T) {
+	p := config.ProviderConfig{Engine: "Anthropic"}
+	assert.Equal(t, "anthropic", p.EffectiveEngine("my-claude"))
+
+	p = config.ProviderConfig{}
+	assert.Equal(t, "ollama", p.EffectiveEngine("Ollama"))
+}
+
+// TestLoadRejectsStructurallyBrokenConfig is the ticket regression for
+// config.Load never validating: broken configs used to load and fail later
+// with an unrelated runtime error.
+func TestLoadRejectsStructurallyBrokenConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "agent references missing provider",
+			content: "[agents.default]\nprovider = \"ghost\"\nmodel = \"gpt4o\"\n",
+			want:    `agent "default" references undefined provider "ghost"`,
+		},
+		{
+			name:    "agent has no model",
+			content: "[agents.default]\nprovider = \"openai\"\n",
+			want:    `agent "default" has no model`,
+		},
+		{
+			name:    "model has empty model_id",
+			content: "[models.empty]\ntemperature = 0.5\n",
+			want:    `model "empty" has empty model_id`,
+		},
+		{
+			name:    "mcp server without url or command",
+			content: "[mcp_servers.dead]\nargs = [\"x\"]\n",
+			want:    `mcp server "dead" has neither url nor command`,
+		},
+		{
+			name:    "unknown engine",
+			content: "[providers.p]\nengine = \"nope\"\n",
+			want:    `provider "p" has unknown engine "nope"`,
+		},
+		{
+			name:    "provider name is not an engine and engine is omitted",
+			content: "[providers.my-local]\nbase_url = \"http://localhost:1234/v1\"\n",
+			want:    `provider "my-local" has no engine and its name is not a known engine`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0600))
+
+			_, err := config.Load(path)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+			assert.Contains(t, err.Error(), "invalid config")
+		})
+	}
+}
+
+// TestDefaultConfigValidates keeps the shipped default.toml loadable now that
+// Load validates: a stricter check must not break the out-of-the-box config.
+func TestDefaultConfigValidates(t *testing.T) {
+	path := tempConfigPath(t)
+	cfg, err := config.Load(path)
+	require.NoError(t, err)
+	require.NoError(t, cfg.Validate())
+}
+
+// TestLoadToleratesInheritedDefaultAgents: a file that overrides only
+// [providers] keeps the built-in fallback agents, whose providers may no
+// longer exist. Those inherited agents are conveniences, so they must not
+// reject the config; agents the user writes are still checked.
+func TestLoadToleratesInheritedDefaultAgents(t *testing.T) {
+	content := `
+[providers.openai]
+api_key_env = "MY_OPENAI_KEY"
+`
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+
+	cfg, err := config.Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, "MY_OPENAI_KEY", cfg.Providers["openai"].APIKeyEnv)
+
+	// A user-written agent that points at a provider the file does not define
+	// is still an error, even when providers were overridden the same way.
+	path2 := filepath.Join(t.TempDir(), "config.toml")
+	broken := "[agents.default]\nprovider = \"openai\"\nmodel = \"gpt4o\"\n\n[providers.my-local]\nengine = \"openai\"\nbase_url = \"http://localhost:1234/v1\"\n"
+	require.NoError(t, os.WriteFile(path2, []byte(broken), 0600))
+	_, err = config.Load(path2)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `agent "default" references undefined provider "openai"`)
 }
 
 func TestLoadDisableToolsConfig(t *testing.T) {
