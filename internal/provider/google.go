@@ -73,15 +73,16 @@ type googleFunctionResponse struct {
 	Response map[string]interface{} `json:"response"`
 }
 
-// googleGenerationConfig carries the sampling parameters. Temperature and TopP
-// are pointers so a configured 0 (the deterministic setting) reaches the wire:
-// with omitempty on plain floats it was omitted and Gemini applied its own
-// default instead.
+// googleGenerationConfig carries the sampling parameters. Temperature, TopP
+// and TopK are pointers so a configured 0 reaches the wire: with omitempty on
+// plain numbers it was omitted and Gemini applied its own default instead.
+// 0 means deterministic sampling for temperature/top_p and "no top-k
+// constraint" for top_k, so all three must be sent even when 0.
 type googleGenerationConfig struct {
 	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
 	Temperature     *float32 `json:"temperature,omitempty"`
 	TopP            *float32 `json:"topP,omitempty"`
-	TopK            int      `json:"topK,omitempty"`
+	TopK            *int     `json:"topK,omitempty"`
 }
 
 type googleResponse struct {
@@ -177,7 +178,7 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 		})
 	}
 
-	temperature, topP := req.Model.Temperature, req.Model.TopP
+	temperature, topP, topK := req.Model.Temperature, req.Model.TopP, req.Model.TopK
 	gReq := googleRequest{
 		Contents:          contents,
 		SystemInstruction: systemInstruction,
@@ -185,7 +186,7 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 			MaxOutputTokens: req.Model.MaxTokens,
 			Temperature:     &temperature,
 			TopP:            &topP,
-			TopK:            req.Model.TopK,
+			TopK:            &topK,
 		},
 	}
 	if len(funcDecls) > 0 {

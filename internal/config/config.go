@@ -130,6 +130,15 @@ const (
 	DefaultTopP        float32 = 1.0
 )
 
+// DefaultTopK is the value an absent top_k decodes to. The provider APIs do
+// not agree on a numeric top-k default (Gemini varies it per model), so the
+// value that reproduces "unset" is 0, which Gemini accepts as "no top-k
+// constraint". It exists so top_k follows the same presence-checked pattern
+// as temperature/top_p: an absent key means the provider default behaviour, an
+// explicit 0 means the user asked for 0, and the adapter always sends the
+// field instead of dropping it through omitempty (ding-712db7d9).
+const DefaultTopK int = 0
+
 // ModelConfig describes a model and its generation hyperparameters.
 type ModelConfig struct {
 	// ModelID is the provider-specific model identifier (e.g. "gpt-4o").
@@ -142,7 +151,9 @@ type ModelConfig struct {
 	MaxTokens   int     `toml:"max_tokens"`
 	Temperature float32 `toml:"temperature"`
 	TopP        float32 `toml:"top_p"`
-	// TopK is used by some providers (e.g. Google).
+	// TopK is used by some providers (e.g. Google). 0 means "no top-k
+	// constraint", so the adapter must send it rather than treat it as
+	// unset; an absent key decodes to DefaultTopK.
 	TopK int `toml:"top_k"`
 	// RepeatPenalty / frequency_penalty (OpenAI) / repetition_penalty.
 	RepeatPenalty float32 `toml:"repeat_penalty"`
@@ -348,10 +359,10 @@ func decodeConfigWithDefaults(data []byte) (*Config, error) {
 	return cfg, nil
 }
 
-// applyModelGenerationDefaults fills temperature and top_p for the models
-// whose TOML entry does not mention them, so that after decoding a zero value
-// can only mean the user wrote 0. The presence check has to look at the raw
-// table: the typed struct cannot tell an absent key from an explicit 0.
+// applyModelGenerationDefaults fills temperature, top_p and top_k for the
+// models whose TOML entry does not mention them, so that after decoding a zero
+// value can only mean the user wrote 0. The presence check has to look at the
+// raw table: the typed struct cannot tell an absent key from an explicit 0.
 func applyModelGenerationDefaults(models map[string]ModelConfig, rawModels interface{}) {
 	table, ok := rawModels.(map[string]interface{})
 	if !ok {
@@ -367,6 +378,12 @@ func applyModelGenerationDefaults(models map[string]ModelConfig, rawModels inter
 		if _, ok := entry["top_p"]; !ok {
 			m.TopP = DefaultTopP
 		}
+		// Today DefaultTopK is 0, so this assignment is the identity; it is
+		// here so the presence rule covers top_k too and a future change of
+		// the default reaches every model that leaves the key out.
+		if _, ok := entry["top_k"]; !ok {
+			m.TopK = DefaultTopK
+		}
 		models[name] = m
 	}
 }
@@ -375,7 +392,12 @@ func applyModelGenerationDefaults(models map[string]ModelConfig, rawModels inter
 // the config: only the id is known, so the generation parameters carry the
 // documented defaults rather than an implicit 0.
 func DefaultModelConfig(modelID string) ModelConfig {
-	return ModelConfig{ModelID: modelID, Temperature: DefaultTemperature, TopP: DefaultTopP}
+	return ModelConfig{
+		ModelID:     modelID,
+		Temperature: DefaultTemperature,
+		TopP:        DefaultTopP,
+		TopK:        DefaultTopK,
+	}
 }
 
 // ValidateRaw validates an untyped raw config map exactly as if it were

@@ -284,6 +284,8 @@ func TestSamplingZeroReachesWire(t *testing.T) {
 		// them in generationConfig.
 		paramsKey string
 		topPKey   string
+		// topKKey is empty for the engines that have no top-k parameter.
+		topKKey string
 	}{
 		{
 			name: "openai",
@@ -309,6 +311,7 @@ func TestSamplingZeroReachesWire(t *testing.T) {
 			reply:     `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`,
 			paramsKey: "generationConfig",
 			topPKey:   "topP",
+			topKKey:   "topK",
 		},
 	}
 
@@ -355,6 +358,72 @@ func TestSamplingZeroReachesWire(t *testing.T) {
 					assert.Equal(t, "0", strings.TrimSpace(string(params[key])),
 						"%s sent the wrong %q; request was %s", e.name, key, lastReq())
 				}
+				if e.topKKey != "" {
+					require.Contains(t, params, e.topKKey,
+						"%s must send %q even when it is 0; request was %s", e.name, e.topKKey, lastReq())
+					assert.Equal(t, "0", strings.TrimSpace(string(params[e.topKKey])),
+						"%s sent the wrong %q; request was %s", e.name, e.topKKey, lastReq())
+				}
+			})
+		}
+	}
+}
+
+// top_k follows the same rule as temperature/top_p (ding-712db7d9): 0 is a
+// valid setting ("no top-k constraint") and must reach the wire instead of
+// being dropped by omitempty. An unconfigured top_k must keep meaning the
+// provider default, which config decoding expresses as config.DefaultTopK, so
+// both cases produce the same request body.
+func TestGoogleTopKZeroReachesWire(t *testing.T) {
+	cases := []struct {
+		name  string
+		model config.ModelConfig
+	}{
+		{
+			name:  "explicit zero",
+			model: config.ModelConfig{ModelID: "test-model", MaxTokens: 16, TopK: 0},
+		},
+		{
+			name:  "no top_k configured",
+			model: config.DefaultModelConfig("test-model"),
+		},
+	}
+	for _, tc := range cases {
+		for _, stream := range []bool{false, true} {
+			name := tc.name
+			if stream {
+				name += "/stream"
+			}
+			t.Run(name, func(t *testing.T) {
+				srv, lastReq := captureServer(t, `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`)
+				defer srv.Close()
+
+				prov, err := newGoogle(config.ProviderConfig{BaseURL: srv.URL})
+				require.NoError(t, err)
+
+				req := CompletionRequest{
+					Messages: []Message{{Role: "user", Content: "hi"}},
+					Model:    tc.model,
+				}
+				if stream {
+					req.Stream = true
+					req.StreamFunc = func(string) {}
+				}
+				_, _ = prov.Complete(context.Background(), req)
+
+				var root map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(lastReq(), &root))
+				require.Contains(t, root, "generationConfig", "request was %s", lastReq())
+
+				var params map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(root["generationConfig"], &params))
+
+				require.Contains(t, params, "topK",
+					"google must send topK even when it is 0; request was %s", lastReq())
+				assert.Equal(t, "0", strings.TrimSpace(string(params["topK"])),
+					"google sent the wrong topK; request was %s", lastReq())
+				assert.Equal(t, config.DefaultTopK, 0,
+					"an unconfigured top_k must decode to \"no constraint\"")
 			})
 		}
 	}
