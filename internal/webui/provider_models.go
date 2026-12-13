@@ -20,7 +20,10 @@ type ProviderModelsStore struct {
 	changed bool
 }
 
-// NewProviderModelsStore loads or creates a provider models store.
+// NewProviderModelsStore loads or creates a provider models store. A file
+// that exists but cannot be parsed is reported as an error rather than
+// silently ignored: the cache is a convenience, but a nil or partial map
+// would panic on the first Set (discovery).
 func NewProviderModelsStore(path string) (*ProviderModelsStore, error) {
 	if path == "" {
 		configDir, err := os.UserConfigDir()
@@ -36,8 +39,20 @@ func NewProviderModelsStore(path string) (*ProviderModelsStore, error) {
 	}
 
 	data, err := os.ReadFile(path)
-	if err == nil {
-		_ = json.Unmarshal(data, &s.models)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return s, nil
+		}
+		return nil, fmt.Errorf("reading provider models store: %w", err)
+	}
+	if err := json.Unmarshal(data, &s.models); err != nil {
+		return nil, fmt.Errorf("parsing provider models store: %w", err)
+	}
+	// A file containing literal "null" unmarshals to a NIL map (and Marshal
+	// itself writes "null" for an empty/nil map), which would make the next
+	// Set() panic with "assignment to entry in nil map".
+	if s.models == nil {
+		s.models = make(map[string][]provider.ModelInfo)
 	}
 	return s, nil
 }
