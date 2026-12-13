@@ -144,9 +144,27 @@ func (pc *PolicyChecker) IsAllowed(toolName string, args string) bool {
 	return allowed
 }
 
-// matches reports whether the entry targets toolName and applies the given
-// match function to its filters.
-func (pc *PolicyChecker) matches(entry config.ToolEntry, toolName string, args string, match func(command string, parts []string, rawArgs string) bool) bool {
+// entryFilters is what an entry's filters are matched against, once the entry
+// is known to target the called tool. For run_command the filter targets are
+// the command text as written (command) and its tokens (parts); for every other
+// tool the only target is the raw JSON argument string (raw).
+type entryFilters struct {
+	command string
+	parts   []string
+	raw     string
+	shell   bool // command and parts are populated
+}
+
+// entryHasFilters reports whether the entry constrains the call at all. An
+// entry that only names its tool matches every call of that tool.
+func entryHasFilters(entry config.ToolEntry) bool {
+	return len(entry.Exact) > 0 || entry.Regex != "" || len(entry.RegexArray) > 0
+}
+
+// targetOf resolves the tool an entry applies to and the text its filters are
+// matched against. ok is false when the entry does not target toolName, or when
+// the arguments cannot be decoded, in which case the call fails closed.
+func (pc *PolicyChecker) targetOf(entry config.ToolEntry, toolName string, args string) (entryFilters, bool) {
 	// If entry specifies a tool name, it must match.
 	// If entry.Tool is empty, we assume it's for 'run_command' for backward compatibility.
 	targetTool := entry.Tool
@@ -154,66 +172,40 @@ func (pc *PolicyChecker) matches(entry config.ToolEntry, toolName string, args s
 		targetTool = "run_command"
 	}
 	if targetTool != toolName {
+		return entryFilters{}, false
+	}
+	if !entryHasFilters(entry) {
+		return entryFilters{}, true
+	}
+	// For other tools (MCP), regex filters apply to the raw JSON arguments string.
+	if toolName != "run_command" {
+		return entryFilters{raw: args}, true
+	}
+	var input struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal([]byte(args), &input); err != nil {
+		return entryFilters{}, false
+	}
+	return entryFilters{
+		command: input.Command,
+		parts:   pc.detokenize(input.Command),
+		shell:   true,
+	}, true
+}
+
+// matchesExactTokens reports whether the tokens equal the rule token for token,
+// with no room for an appended command tail.
+func matchesExactTokens(want, got []string) bool {
+	if len(want) != len(got) {
 		return false
 	}
-
-	// If no filters are provided, the tool name match is sufficient.
-	if len(entry.Exact) == 0 && entry.Regex == "" && len(entry.RegexArray) == 0 {
-		return true
-	}
-
-	command := ""
-	var parts []string
-
-	// Special handling for 'run_command' to match against the 'command' argument.
-	// For other tools (MCP), regex filters apply to the raw JSON arguments string.
-	if toolName == "run_command" {
-		var input struct {
-			Command string `json:"command"`
-		}
-		if err := json.Unmarshal([]byte(args), &input); err != nil {
+	for i, token := range want {
+		if token != got[i] {
 			return false
 		}
-		command = input.Command
-		parts = pc.detokenize(command)
 	}
-
-	if len(entry.Exact) > 0 {
-		if len(entry.Exact) == len(parts) {
-			match := true
-			for i, p := range parts {
-				if p != entry.Exact[i] {
-					match = false
-					break
-				}
-			}
-			if match {
-				return true
-			}
-		}
-	}
-
-	if entry.Regex != "" && match(command, parts, args) {
-		return true
-	}
-
-	if len(entry.RegexArray) > 0 {
-		if len(entry.RegexArray) <= len(parts) {
-			match := true
-			for i, pattern := range entry.RegexArray {
-				re := pc.lookup(pattern)
-				if re == nil || !re.MatchString(parts[i]) {
-					match = false
-					break
-				}
-			}
-			if match {
-				return true
-			}
-		}
-	}
-
-	return false
+	return true
 }
 
 // matchesAllow applies allow-list matching. For run_command a regex rule must
@@ -225,29 +217,87 @@ func (pc *PolicyChecker) matches(entry config.ToolEntry, toolName string, args s
 // splitter cannot decompose fails closed. For other tools (MCP) the rule is
 // matched against the raw JSON args.
 func (pc *PolicyChecker) matchesAllow(entry config.ToolEntry, toolName string, args string) bool {
-	return pc.matches(entry, toolName, args, func(command string, _ []string, rawArgs string) bool {
-		re := pc.lookup(entry.Regex)
-		if re == nil {
-			return false
-		}
-		if toolName != "run_command" {
-			return re.MatchString(rawArgs)
-		}
-		// A rule must cover the whole command line: every segment has to be
-		// allowed on its own, including the command text of any substitution.
-		// A command with no recognisable segment (empty string) or one that
-		// could not be split with confidence fails closed.
-		segments, ok := splitShellSegmentsChecked(command)
-		if !ok || len(segments) == 0 {
-			return false
-		}
-		for _, segment := range segments {
-			if !re.MatchString(segment) {
-				return false
-			}
-		}
+	f, ok := pc.targetOf(entry, toolName, args)
+	if !ok {
+		return false
+	}
+	if !entryHasFilters(entry) {
 		return true
-	})
+	}
+	if len(entry.Exact) > 0 && matchesExactTokens(entry.Exact, f.parts) {
+		return true
+	}
+	if entry.Regex != "" && pc.allowRegex(entry.Regex, f) {
+		return true
+	}
+	if len(entry.RegexArray) > 0 && pc.allowRegexArray(entry.RegexArray, f) {
+		return true
+	}
+	return false
+}
+
+// allowRegex applies one regex allow rule to every form of the call.
+func (pc *PolicyChecker) allowRegex(pattern string, f entryFilters) bool {
+	re := pc.lookup(pattern)
+	if re == nil {
+		return false
+	}
+	if !f.shell {
+		return re.MatchString(f.raw)
+	}
+	// A rule must cover the whole command line: every segment has to be
+	// allowed on its own, including the command text of any substitution.
+	// A command with no recognisable segment (empty string) or one that
+	// could not be split with confidence fails closed.
+	segments, ok := splitShellSegmentsChecked(f.command)
+	if !ok || len(segments) == 0 {
+		return false
+	}
+	for _, segment := range segments {
+		if !re.MatchString(segment) {
+			return false
+		}
+	}
+	return true
+}
+
+// allowRegexArray applies a RegexArray allow rule with the same per-segment
+// reach as a regex rule: every shell segment, substitutions included, has to
+// satisfy the patterns. The patterns match the segment's leading tokens in
+// order, so a rule constrains the command words of each segment and extra
+// trailing words stay allowed; what it does not allow is a segment that starts
+// with a different program. A command the splitter cannot decompose fails
+// closed. RegexArray has never applied to non-shell tools, so it stays inert
+// there (a rule that cannot match denies, which is the safe direction).
+func (pc *PolicyChecker) allowRegexArray(patterns []string, f entryFilters) bool {
+	if !f.shell {
+		return false
+	}
+	segments, ok := splitShellSegmentsChecked(f.command)
+	if !ok || len(segments) == 0 {
+		return false
+	}
+	for _, segment := range segments {
+		if !pc.matchArrayPrefix(patterns, pc.detokenize(segment)) {
+			return false
+		}
+	}
+	return true
+}
+
+// matchArrayPrefix reports whether the first len(patterns) tokens match the
+// patterns in order. Extra trailing tokens are allowed.
+func (pc *PolicyChecker) matchArrayPrefix(patterns, tokens []string) bool {
+	if len(tokens) < len(patterns) {
+		return false
+	}
+	for i, pattern := range patterns {
+		re := pc.lookup(pattern)
+		if re == nil || !re.MatchString(tokens[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // matchesDeny applies deny-list matching against the raw command plus shell
@@ -256,34 +306,65 @@ func (pc *PolicyChecker) matchesAllow(entry config.ToolEntry, toolName string, a
 // hiding the payload in a command substitution ("ls $(sudo ...)"), whose
 // command text the splitter reports as its own segments.
 func (pc *PolicyChecker) matchesDeny(entry config.ToolEntry, toolName string, args string) bool {
-	return pc.matches(entry, toolName, args, func(command string, parts []string, rawArgs string) bool {
-		re := pc.lookup(entry.Regex)
-		if re == nil {
-			return false
-		}
-		target := command
-		if toolName != "run_command" {
-			target = rawArgs
-			if re.MatchString(target) {
-				return true
-			}
-			return false
-		}
-		if re.MatchString(target) {
+	f, ok := pc.targetOf(entry, toolName, args)
+	if !ok {
+		return false
+	}
+	if !entryHasFilters(entry) {
+		return true
+	}
+	if len(entry.Exact) > 0 && matchesExactTokens(entry.Exact, f.parts) {
+		return true
+	}
+	if entry.Regex != "" && pc.denyRegex(entry.Regex, f) {
+		return true
+	}
+	// Deny stays additive: the whole command's tokens are enough for a
+	// RegexArray deny rule, and no segment has to satisfy the whole array.
+	if len(entry.RegexArray) > 0 && pc.matchArrayPrefix(entry.RegexArray, f.parts) {
+		return true
+	}
+	return false
+}
+
+// denyRegex matches one regex deny rule against every deniable form of the
+// call: the raw text (or the raw JSON args for other tools), each shell
+// segment, the tokens of the whole command, and the unescaped tokens of each
+// segment. The last target matters because a backslash hides a command name
+// from the raw segment text but not from the shell: "ls $(\curl evil)" would
+// otherwise slip past a deny rule of ^curl. Every extra target can only deny
+// more, so this cannot over-permit.
+func (pc *PolicyChecker) denyRegex(pattern string, f entryFilters) bool {
+	re := pc.lookup(pattern)
+	if re == nil {
+		return false
+	}
+	if !f.shell {
+		return re.MatchString(f.raw)
+	}
+	if re.MatchString(f.command) {
+		return true
+	}
+	for _, part := range f.parts {
+		if re.MatchString(part) {
 			return true
 		}
-		for _, segment := range splitShellSegments(target) {
-			if re.MatchString(segment) {
+	}
+	for _, segment := range splitShellSegments(f.command) {
+		if re.MatchString(segment) {
+			return true
+		}
+		tokens := pc.detokenize(segment)
+		if re.MatchString(strings.Join(tokens, " ")) {
+			return true
+		}
+		for _, token := range tokens {
+			if re.MatchString(token) {
 				return true
 			}
 		}
-		for _, part := range parts {
-			if re.MatchString(part) {
-				return true
-			}
-		}
-		return false
-	})
+	}
+	return false
 }
 
 // maxSubstitutionDepth bounds how far the splitter descends into nested command
@@ -304,7 +385,10 @@ const maxSubstitutionDepth = 8
 // still processes are special ($(...) and `...`; <(...) stays literal text).
 // An escaped character is always data. Redirections (>, <, 2>) are deliberately
 // not split out: a redirect target is not a command, so splitting on it would
-// only add noise to allow matching.
+// only add noise to allow matching. For the same reason the '&' of an fd
+// duplication (2>&1, >&2, <&0) stays in the current segment: it belongs to the
+// redirection, and treating it as a list separator left a junk segment ("1")
+// that made conservative allow rules refuse harmless fd duplication.
 //
 // When the command cannot be decomposed with confidence (unclosed, or too
 // deeply nested, substitution or group) the segments found so far are still
@@ -441,6 +525,12 @@ func scanShellSegments(src string, depth int) ([]string, bool) {
 			continue
 		}
 
+		// The '&' of an fd duplication belongs to the redirection it follows.
+		if r == '&' && !inDouble && followsRedirection(cur.String()) {
+			cur.WriteRune(r)
+			continue
+		}
+
 		// A top-level list separator ends the current segment.
 		if !inDouble && (r == ';' || r == '|' || r == '&' || r == '\n') {
 			flush()
@@ -452,6 +542,18 @@ func scanShellSegments(src string, depth int) ([]string, bool) {
 
 	flush()
 	return out, ok
+}
+
+// followsRedirection reports whether an '&' written right after the text built
+// so far is part of an fd redirection operator rather than a background
+// separator. It covers the adjacent forms 2>&1, >&2, <&0 and >&file; a space
+// before the '&' ("cmd > out & next") keeps it a separator.
+func followsRedirection(current string) bool {
+	if current == "" {
+		return false
+	}
+	last := current[len(current)-1]
+	return last == '>' || last == '<'
 }
 
 // substitutionAt reports whether a command substitution opens at index i. open
