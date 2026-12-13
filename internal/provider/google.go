@@ -108,13 +108,16 @@ type googleModelInfo struct {
 }
 
 func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
-	var systemInstruction *googleContent
+	// Combine all system messages instead of last-one-wins. The CLI and web
+	// stack several system messages (agent prompt, ZOP.md, tools notice);
+	// keeping only the last silently dropped the configured prompt.
+	var systemParts []string
 	var contents []googleContent
 
 	for _, m := range req.Messages {
 		if m.Role == "system" {
-			systemInstruction = &googleContent{
-				Parts: []googlePart{{Text: m.Content}},
+			if m.Content != "" {
+				systemParts = append(systemParts, m.Content)
 			}
 			continue
 		}
@@ -140,22 +143,24 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 			// The generateContent API only accepts user/model roles;
 			// functionResponse parts belong in a user-role content.
 			role = "user"
-			var resp map[string]interface{}
-			if len(strings.TrimSpace(m.Content)) > 0 {
-				if err := json.Unmarshal([]byte(m.Content), &resp); err != nil {
-					return CompletionResponse{}, fmt.Errorf("decoding tool result for %q: %w", m.ToolID, err)
-				}
-			} else {
-				resp = map[string]interface{}{}
-			}
 			parts = append(parts, googlePart{
-				FunctionResponse: &googleFunctionResponse{Name: m.ToolID, Response: resp},
+				FunctionResponse: &googleFunctionResponse{
+					Name:     m.ToolID,
+					Response: googleFunctionResponseBody(m.Content),
+				},
 			})
 		default:
 			parts = append(parts, googlePart{Text: m.Content})
 		}
 		if len(parts) > 0 {
 			contents = append(contents, googleContent{Role: role, Parts: parts})
+		}
+	}
+
+	var systemInstruction *googleContent
+	if len(systemParts) > 0 {
+		systemInstruction = &googleContent{
+			Parts: []googlePart{{Text: strings.Join(systemParts, "\n\n")}},
 		}
 	}
 
@@ -284,12 +289,31 @@ func (p *googleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	result := make([]ModelInfo, len(modelResp.Models))
 	for i, m := range modelResp.Models {
 		result[i] = ModelInfo{
-			ID:          m.Name,
+			// The API returns names like "models/gemini-1.5-pro", but
+			// request URLs are built from the ID, so keeping the prefix
+			// produced models/models/... (404) and broke glob matching.
+			ID:          strings.TrimPrefix(m.Name, "models/"),
 			Name:        m.DisplayName,
 			Description: m.Description,
 		}
 	}
 	return result, nil
+}
+
+// googleFunctionResponseBody builds the object Gemini expects in
+// functionResponse.response. The API requires a JSON object there, but tool
+// errors ("Error: tool ... not found") and MCP tools hand back plain text,
+// which used to abort the round with "decoding tool result". Such text is
+// wrapped as {"result": <text>} instead.
+func googleFunctionResponseBody(content string) map[string]interface{} {
+	if strings.TrimSpace(content) == "" {
+		return map[string]interface{}{}
+	}
+	var obj map[string]interface{}
+	if err := json.Unmarshal([]byte(content), &obj); err == nil && obj != nil {
+		return obj
+	}
+	return map[string]interface{}{"result": content}
 }
 
 // setAPIKey attaches the API key via header rather than a URL query string,
