@@ -33,6 +33,10 @@ cleanup() {
 trap cleanup EXIT
 
 echo "=== Building runtime image ==="
+# Fail fast if the gitignored vendored trees are absent (fresh clone): both the
+# runtime and test stages COPY them.
+bash "${SCRIPT_DIR}/lib/check-vendored-trees.sh" "${PROJECT_DIR}" || exit 1
+
 $DOCKER build --target runtime -t zop-e2e "${PROJECT_DIR}"
 # Test-runner image: node + @playwright/test + a COPY-fresh snapshot of the
 # specs (avoids colima bind-mount staleness for frequently-edited files).

@@ -191,6 +191,8 @@ RUN mkdir -p /playwright
 COPY playwright-tests/run.sh /playwright/run.sh
 RUN chmod +x /playwright/run.sh
 COPY scripts/test-all.sh /test/test-all.sh
+# test-all.sh's pre-build guard; keep the path in sync with SCRIPT_DIR=/test.
+COPY scripts/lib/check-vendored-trees.sh /test/lib/check-vendored-trees.sh
 RUN chmod +x /test/test-all.sh
 
 # JSON form (buildkit lint) but still expanded by a shell at run time, so the

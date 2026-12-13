@@ -28,6 +28,9 @@ DOCKER="docker --context ${CONTEXT}"
 
 echo "=== Integration Pre-flight Checks ==="
 
+# 0. Fail fast if the gitignored vendored trees are absent (fresh clone).
+bash "${SCRIPT_DIR}/lib/check-vendored-trees.sh" "${PROJECT_DIR}" || exit 1
+
 # 1. Check ZOP_TEST_LLM_URL is non-empty
 if [ -z "${LLM_URL}" ]; then
   echo "FATAL: ZOP_TEST_LLM_URL is not set"

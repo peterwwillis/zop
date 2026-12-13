@@ -45,6 +45,9 @@ echo ""
 
 # ── Build test image ──
 echo "--- Building test image ---"
+# Fail fast if the gitignored vendored trees are absent (fresh clone).
+bash "${SCRIPT_DIR}/lib/check-vendored-trees.sh" "${PROJECT_DIR}" || exit 1
+
 $DOCKER build --target test -t "${IMAGE}" . || {
   echo "Image build failed."
   exit 1

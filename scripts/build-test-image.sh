@@ -24,5 +24,9 @@ IMAGE="${ZOP_TEST_IMAGE:-zop-test}"
 DOCKER="docker --context ${CONTEXT}"
 
 echo "=== Building Docker test image ==="
+
+# Fail fast if the gitignored vendored trees are absent (fresh clone).
+bash "${SCRIPT_DIR}/lib/check-vendored-trees.sh" "${PROJECT_DIR}" || exit 1
+
 $DOCKER build --target test -t "${IMAGE}" "${PROJECT_DIR}"
 echo "Test image built: ${IMAGE}"

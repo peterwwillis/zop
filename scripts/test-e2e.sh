@@ -67,6 +67,10 @@ echo "Playwright WebSocket endpoint is reachable at ${CHECK_HOST}:${CHECK_PORT}"
 echo ""
 echo "=== E2E Tests (Playwright) ==="
 
+# Fail fast if the gitignored vendored trees are absent (fresh clone). The test
+# stage COPYs them regardless of BUILD_TAGS.
+bash "${SCRIPT_DIR}/lib/check-vendored-trees.sh" "${PROJECT_DIR}" || exit 1
+
 # Build test image (skip TTS CGO since sherpa-onnx libs aren't needed for web UI tests)
 $DOCKER build --target test -t "${IMAGE}" --build-arg BUILD_TAGS="" "${PROJECT_DIR}"
 
