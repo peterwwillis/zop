@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -180,15 +179,10 @@ func TestLoggingMiddlewareSanitizesControlChars(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), req)
 
 	// The capture goroutine drains the stderr pipe asynchronously.
-	var buf string
-	require.Eventually(t, func() bool {
-		buf = lm.ReadBuffer()
-		return strings.Contains(buf, "GET /api/sessions/foo bar [31m 404")
-	}, 5*time.Second, 10*time.Millisecond,
+	logsEventually(t, lm.ReadBuffer, "GET /api/sessions/foo bar [31m 404",
 		"the sanitized request line must appear in the log buffer")
-	buf = lm.ReadBuffer()
-	require.NotContains(t, buf, "foo\nbar", "a raw newline must never reach the log")
-	require.NotContains(t, buf, "\x1b", "terminal escapes must never reach the log")
+	logsDontContain(t, lm.ReadBuffer, "foo\nbar", "a raw newline must never reach the log")
+	logsDontContain(t, lm.ReadBuffer, "\x1b", "terminal escapes must never reach the log")
 }
 
 func TestSanitizeLogValue(t *testing.T) {

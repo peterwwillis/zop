@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -775,9 +774,7 @@ func TestLastSessionStoreNullFileDoesNotPanic(t *testing.T) {
 // recoverMiddleware must convert a panicking handler into a 500 (not crash
 // the server) and log the panic value together with the stack.
 func TestRecoverMiddlewareReturns500AndLogsStack(t *testing.T) {
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	logs := captureLogs(t)
 
 	handler := recoverMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		panic("boom: assignment to entry in nil map")
@@ -787,11 +784,10 @@ func TestRecoverMiddlewareReturns500AndLogsStack(t *testing.T) {
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/boom", nil))
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
 
-	out := buf.String()
-	require.Contains(t, out, "boom")
-	require.Contains(t, out, "GET /api/boom")
+	logsContain(t, logs, "boom", "the panic value must be logged")
+	logsContain(t, logs, "GET /api/boom", "the failing request must be identifiable")
 	// Stack trace present so the origin handler is identifiable.
-	require.Contains(t, out, "goroutine")
+	logsContain(t, logs, "goroutine", "the origin handler must be identifiable from the stack")
 }
 
 // ── Session Persistence ────────────────────────────────────────────────
@@ -900,9 +896,7 @@ func TestGetUserControllerSingleFlight(t *testing.T) {
 // modelCache, so a partially built Server degrades into a normal error instead
 // of a recovered panic.
 func TestGetUserControllerOnServerLiteralDoesNotPanicOnNilMaps(t *testing.T) {
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	logs := captureLogs(t)
 
 	store, err := NewUserStore(filepath.Join(t.TempDir(), "users.json"))
 	require.NoError(t, err)
@@ -933,17 +927,17 @@ func TestGetUserControllerOnServerLiteralDoesNotPanicOnNilMaps(t *testing.T) {
 	req.AddCookie(cookie)
 	srv.ServeHTTP(rec, req)
 
-	require.NotContains(t, buf.String(), "assignment to entry in nil map",
-		"getUserController must initialise nil controller maps: %s", buf.String())
-	require.NotContains(t, buf.String(), "panic serving",
-		"no handler panic is acceptable on a struct-literal Server: %s", buf.String())
+	logsDontContain(t, logs, "assignment to entry in nil map",
+		"getUserController must initialise nil controller maps")
+	logsDontContain(t, logs, "panic serving",
+		"no handler panic is acceptable on a struct-literal Server")
 	// The build failure surfaces as a normal 500 under the JSON error
 	// contract: a generic body to the client, the cause in the server log.
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
 	require.Contains(t, rec.Body.String(), "internal error",
 		"the 500 body must use the generic error contract: %s", rec.Body.String())
-	require.Contains(t, buf.String(), "creating controller",
-		"the real build error must be logged server-side: %s", buf.String())
+	logsContain(t, logs, "creating controller",
+		"the real build error must be logged server-side")
 
 	srv.ctrlMu.Lock()
 	defer srv.ctrlMu.Unlock()

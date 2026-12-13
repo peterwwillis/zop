@@ -323,10 +323,9 @@ func TestBootstrapPasswordNeverLogged(t *testing.T) {
 
 	// The announcement still happens (operators need the context), without the
 	// secret: /api/logs serves this buffer and file to any authenticated user.
-	require.Eventually(t, func() bool {
-		return strings.Contains(lm.ReadBuffer(), "generated password")
-	}, 5*time.Second, 10*time.Millisecond, "bootstrap should still be logged (without the password)")
-	require.NotContains(t, lm.ReadBuffer(), password, "log buffer must not contain the password")
+	logsEventually(t, lm.ReadBuffer, "generated password",
+		"bootstrap should still be logged (without the password)")
+	logsDontContain(t, lm.ReadBuffer, password, "log buffer must not contain the password")
 
 	fileContent, err := os.ReadFile(logPath)
 	require.NoError(t, err)
@@ -344,7 +343,7 @@ func TestBootstrapPasswordNeverLogged(t *testing.T) {
 	require.False(t, (&Server{userStore: existing}).PrintGeneratedPasswordNotice(&terminal))
 
 	// The buffer still has no trace of the secret after both prints.
-	require.NotContains(t, lm.ReadBuffer(), password)
+	logsDontContain(t, lm.ReadBuffer, password, "the secret must not reach the log buffer")
 }
 
 // ── (d) logout ────────────────────────────────────────────────────────
