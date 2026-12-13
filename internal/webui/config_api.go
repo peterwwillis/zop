@@ -45,7 +45,7 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 
 	raw, err := config.LoadRaw(s.configPath)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, "load raw config", err)
 		return
 	}
 	writeJSON(w, configFullFromRaw(raw))
@@ -222,7 +222,9 @@ func (s *Server) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 	dec.UseNumber()
 	var raw map[string]interface{}
 	if err := dec.Decode(&raw); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		// The body cap installed by authMiddleware surfaces here as a decode
+		// error, so an over-cap save must be 413 (not a misleading 400).
+		writeBodyError(w, err)
 		return
 	}
 
@@ -242,7 +244,7 @@ func (s *Server) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 	// controller's: saving must work even when no controller can currently be
 	// built from the on-disk config.
 	if err := writeConfigMap(s.configPath, rawMap); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, "save config", err)
 		return
 	}
 

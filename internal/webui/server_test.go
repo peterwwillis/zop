@@ -24,9 +24,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// disableTTSDownloads points ZOP_TTS_MODEL at a regular file, so the TTS
+// engine's model check fails at once ("not a directory") instead of
+// downloading a voice model from github.com.
+//
+// A test cannot simply build a controller with TTS off: the web UI builds a
+// per-user controller with zopapp.WithTTS(true) (see buildControllerAsLeader),
+// so the model path is the only lever a test has. Without this, every
+// controller build waited ~12s for a download the test network cannot make,
+// which starved the suite under memory pressure and made it flaky.
+//
+// The tts package logs "TTS model not found ... downloading from ..." *before*
+// it tries to create the directory, so that line still appears; the following
+// mkdir fails at once, no HTTP request is made, and the controller carries on
+// without a speaker (see the "TTS initialization failed" line in the log).
+func disableTTSDownloads(t *testing.T) {
+	t.Helper()
+	modelPath := filepath.Join(t.TempDir(), "tts-model-path-is-not-a-directory")
+	require.NoError(t, os.WriteFile(modelPath, nil, 0o600))
+	t.Setenv("ZOP_TTS_MODEL", modelPath)
+}
+
 // newTestServer creates a Server backed by a temporary config.
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
+	disableTTSDownloads(t)
 	cacheDir := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cacheDir)
 
@@ -322,8 +344,9 @@ func TestHandleModels(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/models", nil)
 	req.AddCookie(cookie)
 	srv.ServeHTTP(rec, req)
-	// May return 200 with empty list or error depending on provider
-	require.Contains(t, []int{http.StatusOK, http.StatusInternalServerError}, rec.Code)
+	// May return 200 with empty list or error depending on provider. A provider
+	// failure is a 502 (see error_contract_test.go), never a 200 + error field.
+	require.Contains(t, []int{http.StatusOK, http.StatusBadGateway}, rec.Code)
 }
 
 // ── Sessions ──────────────────────────────────────────────────────────

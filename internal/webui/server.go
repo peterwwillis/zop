@@ -241,7 +241,7 @@ func (s *Server) handleAuthCheck(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -254,9 +254,25 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 	}
 }
 
+// writeError is the single error path for the whole API. The Content-Type
+// header MUST be set before WriteHeader: once the status line is out, header
+// changes are ignored and every error shipped as text/plain, breaking clients
+// that parse the {error: msg} envelope.
 func writeError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	writeJSON(w, map[string]string{"error": msg})
+	if err := json.NewEncoder(w).Encode(map[string]string{"error": msg}); err != nil {
+		log.Printf("[webui] error encoding JSON error body: %v", err)
+	}
+}
+
+// writeInternalError logs the full error server-side and returns a generic 500
+// body. Internal error strings carry disk paths, provider URLs and upstream
+// messages; they belong in the log, not in a response. what is a short,
+// caller-chosen operation name (e.g. "list sessions") used only for the log.
+func writeInternalError(w http.ResponseWriter, what string, err error) {
+	log.Printf("[webui] internal error (%s): %v", what, err)
+	writeError(w, http.StatusInternalServerError, "internal error")
 }
 
 // writeBodyError maps a JSON decode error to a status: 413 when the body cap
@@ -281,8 +297,11 @@ func writeUserErr(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	log.Printf("[webui] %s %s: returning 500: %v", r.Method, r.URL.Path, err)
-	writeError(w, http.StatusInternalServerError, err.Error())
+	// Non-auth errors are internal (controller build, provider, disk). Log the
+	// detail, never send it: raw provider/disk strings used to leak in the 500
+	// body on every SPA boot failure.
+	log.Printf("[webui] %s %s: returning 500: %v", r.Method, sanitizeLogValue(r.URL.Path), err)
+	writeError(w, http.StatusInternalServerError, "internal error")
 }
 
 // responseRecorder wraps an http.ResponseWriter to capture the status code.
@@ -333,7 +352,7 @@ func recoverMiddleware(next http.Handler) http.Handler {
 				// "assignment to entry in nil map") is impossible to
 				// attribute to a handler from logs alone.
 				log.Printf("[webui] panic serving %s %s: %v\n%s", r.Method, sanitizeLogValue(r.URL.Path), rec, debug.Stack())
-				http.Error(w, "internal server error", http.StatusInternalServerError)
+				writeError(w, http.StatusInternalServerError, "internal error")
 			}
 		}()
 		next.ServeHTTP(w, r)

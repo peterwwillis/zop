@@ -37,7 +37,7 @@ func (s *Server) handleToolsToggle(w http.ResponseWriter, r *http.Request) {
 		Enabled bool `json:"enabled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeBodyError(w, err)
 		return
 	}
 	uc.ctrl.SetToolsEnabled(req.Enabled)

@@ -417,7 +417,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
@@ -494,7 +494,7 @@ func (s *Server) clientKey(r *http.Request) string {
 // the only API endpoint available to users flagged MustChangePassword.
 func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	cookie, err := r.Cookie(cookieName)

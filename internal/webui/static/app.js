@@ -872,7 +872,7 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       const data = await res.json();
       populateSelect(agentSelect, data.agents || [], data.active_agent);
       populateSelect(providerSelect, data.providers || [], data.current_provider);
-      populateSelect(modelSelect, data.models || [], data.current_model || '');
+      populateSelect(modelSelect, data.models || [], data.current_model_key || data.current_model || '');
     } catch (e) {
       console.error('loadConfig', e);
     }

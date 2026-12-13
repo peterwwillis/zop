@@ -304,7 +304,7 @@ func writeSessionErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, chat.ErrNotExist):
 		writeError(w, http.StatusNotFound, err.Error())
 	default:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, "session operation", err)
 	}
 }
 
@@ -327,7 +327,7 @@ func (s *Server) handleSessionList(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions, err := uc.ctrl.ListSessions()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, "list sessions", err)
 		return
 	}
 	current := uc.ctrl.CurrentSession()
@@ -360,6 +360,15 @@ func (s *Server) handleSessionList(w http.ResponseWriter, r *http.Request) {
 		folders = append(folders, folderItem{Name: "", Sessions: noFolder})
 	}
 
+	// Never answer with null: the SPA iterates these arrays, and a nil slice
+	// marshals to null, which crashed the sidebar's forEach on an empty state.
+	if sessions == nil {
+		sessions = []string{}
+	}
+	if folders == nil {
+		folders = []folderItem{}
+	}
+
 	writeJSON(w, map[string]interface{}{
 		"sessions": sessions,
 		"current":  current,
@@ -378,7 +387,7 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 		Folder string `json:"folder,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeBodyError(w, err)
 		return
 	}
 	if req.Name == "" {
@@ -497,13 +506,13 @@ func (s *Server) handleSessionMove(w http.ResponseWriter, r *http.Request) {
 		Folder string `json:"folder"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeBodyError(w, err)
 		return
 	}
 	// Store the resolved (suffixed) name so folder entries always match the
 	// session files the sidebar lists.
 	if err := s.folderStore.SetFolder(s.usernameFromRequest(r), uc.ctrl.ResolveSessionName(name), req.Folder); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, "set session folder", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -524,7 +533,7 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 		NewName string `json:"new_name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeBodyError(w, err)
 		return
 	}
 	if oldName == "" || req.NewName == "" {
@@ -570,7 +579,7 @@ func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
 			Name string `json:"name"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON")
+			writeBodyError(w, err)
 			return
 		}
 		req.Name = strings.TrimSpace(req.Name)
@@ -580,7 +589,7 @@ func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
 		}
 		// Persist the folder so it survives reloads and appears in lists (M20).
 		if err := s.folderStore.CreateFolder(s.usernameFromRequest(r), req.Name); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeInternalError(w, "create folder", err)
 			return
 		}
 		writeJSON(w, map[string]string{"status": "ok", "folder": req.Name})
@@ -591,7 +600,7 @@ func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.folderStore.DeleteFolder(s.usernameFromRequest(r), name); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeInternalError(w, "delete folder", err)
 			return
 		}
 		writeJSON(w, map[string]string{"status": "ok"})

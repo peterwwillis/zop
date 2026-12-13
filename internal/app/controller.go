@@ -56,11 +56,15 @@ func (c *Controller) isCurrentSession(name string) bool {
 
 // Controller coordinates config, providers, and chat history for the mobile UI.
 type Controller struct {
-	mu             sync.Mutex
-	sendMu         sync.Mutex // serializes SendPrompt; TryLock rejects concurrent sends
-	cfg            *config.Config
-	configPath     string
-	agentName      string
+	mu         sync.Mutex
+	sendMu     sync.Mutex // serializes SendPrompt; TryLock rejects concurrent sends
+	cfg        *config.Config
+	configPath string
+	agentName  string
+	// modelKey is the [models] config key (e.g. "fast") that produced
+	// modelConfig, as opposed to modelConfig.ModelID (e.g. "gpt-4o-mini").
+	// UI selectors list keys, so they need the key to show the truth.
+	modelKey       string
 	modelConfig    config.ModelConfig
 	providerConfig config.ProviderConfig
 	prov           provider.Provider
@@ -248,6 +252,7 @@ func (c *Controller) SetProviderByName(name string) error {
 	c.prov = prov
 	c.providerConfig = provCfg
 	c.modelConfig = modelCfg
+	c.modelKey = agent.Model
 	c.systemPrompt = ""
 	tmplStr, err := c.resolveSystemPromptLocked()
 	if err != nil {
@@ -272,6 +277,7 @@ func (c *Controller) SetModel(modelName string) error {
 		// If we can't list models, just use the name as the model ID
 		// (with generation defaults, not zero values).
 		c.modelConfig = config.DefaultModelConfig(modelName)
+		c.modelKey = modelName
 		return nil
 	}
 	var modelIDs []string
@@ -283,9 +289,11 @@ func (c *Controller) SetModel(modelName string) error {
 		// Fall back to using the model name as the literal model ID
 		// (with generation defaults, not zero values).
 		c.modelConfig = config.DefaultModelConfig(modelName)
+		c.modelKey = modelName
 		return nil
 	}
 	c.modelConfig = modelCfg
+	c.modelKey = modelName
 	return nil
 }
 
@@ -293,6 +301,20 @@ func (c *Controller) SetModel(modelName string) error {
 func (c *Controller) CurrentModelName() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.modelConfig.ModelID
+}
+
+// CurrentModelKey returns the [models] config key of the active model (the
+// name the selectors list), falling back to the model ID when the active model
+// was never a config key. ModelNames() returns keys but modelConfig holds the
+// resolved ID, so without this the web UI compared a key list against an ID and
+// selected the wrong entry (or none) whenever the two differed.
+func (c *Controller) CurrentModelKey() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.modelKey != "" {
+		return c.modelKey
+	}
 	return c.modelConfig.ModelID
 }
 
@@ -527,7 +549,6 @@ func (c *Controller) TTSConfig() config.TTSConfig {
 	defer c.mu.Unlock()
 	return c.cfg.TTS
 }
-
 
 // DisableTTS disables text-to-speech by closing and nil-ing the speaker.
 func (c *Controller) DisableTTS() {
@@ -1062,6 +1083,7 @@ func (c *Controller) reloadProviderLocked() error {
 	provCfg, err := c.cfg.GetProvider(agent.Provider)
 
 	c.modelConfig = modelCfg
+	c.modelKey = agent.Model
 	c.providerConfig = provCfg
 	c.prov = prov
 	c.systemPrompt = ""

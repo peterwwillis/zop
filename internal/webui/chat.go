@@ -221,15 +221,20 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	providers := uc.ctrl.ProviderNames()
 	currentProvider := uc.ctrl.CurrentProviderName()
 	currentModel := uc.ctrl.CurrentModelName()
+	// models are config KEYS, so the selector needs the key of the active
+	// model, not its resolved model_id (they differ when a key maps to a
+	// different model_id). current_model stays for API compatibility.
+	currentModelKey := uc.ctrl.CurrentModelKey()
 	models := uc.ctrl.ModelNames()
 
 	writeJSON(w, map[string]interface{}{
-		"agents":           agents,
-		"active_agent":     activeAgent,
-		"providers":        providers,
-		"current_provider": currentProvider,
-		"current_model":    currentModel,
-		"models":           models,
+		"agents":            agents,
+		"active_agent":      activeAgent,
+		"providers":         providers,
+		"current_provider":  currentProvider,
+		"current_model":     currentModel,
+		"current_model_key": currentModelKey,
+		"models":            models,
 	})
 }
 
@@ -298,7 +303,7 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		Prompt string `json:"prompt"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeBodyError(w, err)
 		return
 	}
 	req.Prompt = strings.TrimSpace(req.Prompt)
@@ -367,7 +372,7 @@ func (s *Server) handleAgentSwitch(w http.ResponseWriter, r *http.Request) {
 		Agent string `json:"agent"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeBodyError(w, err)
 		return
 	}
 	if err := uc.ctrl.SetAgent(req.Agent); err != nil {
@@ -392,7 +397,7 @@ func (s *Server) handleProviderSwitch(w http.ResponseWriter, r *http.Request) {
 		Provider string `json:"provider"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeBodyError(w, err)
 		return
 	}
 	if err := uc.ctrl.SetProviderByName(req.Provider); err != nil {
@@ -421,7 +426,7 @@ func (s *Server) handleModelSwitch(w http.ResponseWriter, r *http.Request) {
 		Model string `json:"model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeBodyError(w, err)
 		return
 	}
 	if err := uc.ctrl.SetModel(req.Model); err != nil {
@@ -558,10 +563,11 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 
 	models, err := uc.ctrl.Provider().ListModels(r.Context())
 	if err != nil {
-		writeJSON(w, map[string]interface{}{
-			"models": []provider.ModelInfo{},
-			"error":  err.Error(),
-		})
+		// Same contract as GET /api/providers/{name}/models: a provider
+		// failure is a bad-gateway error, not a 200 carrying an error field.
+		// Two status codes for one failure made clients guess whether the
+		// list was empty or broken.
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	writeJSON(w, map[string]interface{}{"models": models})

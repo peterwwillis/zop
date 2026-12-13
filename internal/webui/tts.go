@@ -65,7 +65,7 @@ func (s *Server) handleTTSStream(w http.ResponseWriter, r *http.Request) {
 		Text string `json:"text"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeBodyError(w, err)
 		return
 	}
 	req.Text = strings.TrimSpace(req.Text)
