@@ -1,0 +1,328 @@
+// Unit tests for internal/webui/static/app-lib.js (the pure helpers used by
+// app.js). Run with: node --test internal/webui/jstests/
+//
+// No browser, no jsdom, no dependencies: the only DOM surface app-lib.js uses
+// is document.createElement('option'), covered by ./dom-stub.mjs.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+import lib from '../static/app-lib.js';
+import { installDomStub } from './dom-stub.mjs';
+
+const {
+  escapeHtml,
+  renderMarkdown,
+  formatAssistantText,
+  splitTextForSpeech,
+  createSSEParser,
+  populateSelect
+} = lib;
+
+// ── escapeHtml ────────────────────────────────────────────────────────────
+
+test('escapeHtml escapes the five HTML-significant characters', () => {
+  assert.equal(escapeHtml('a & b'), 'a &amp; b');
+  assert.equal(escapeHtml('<b>hi</b>'), '&lt;b&gt;hi&lt;/b&gt;');
+  assert.equal(escapeHtml('"quoted"'), '&quot;quoted&quot;');
+  assert.equal(escapeHtml("it's"), 'it&#39;s');
+});
+
+test('escapeHtml escapes & before the entities it creates', () => {
+  // If & were escaped last, "&lt;" would become "&amp;lt;" and render as
+  // literal text instead of "<".
+  assert.equal(escapeHtml('&lt;'), '&amp;lt;');
+  assert.equal(escapeHtml('<&>'), '&lt;&amp;&gt;');
+});
+
+test('escapeHtml coerces input and treats null/undefined as empty', () => {
+  assert.equal(escapeHtml(null), '');
+  assert.equal(escapeHtml(undefined), '');
+  assert.equal(escapeHtml(0), '0');
+  assert.equal(escapeHtml(false), 'false');
+});
+
+// ── renderMarkdown ────────────────────────────────────────────────────────
+
+test('renderMarkdown renders headings at every level', () => {
+  assert.equal(renderMarkdown('# one'), '<h1>one</h1>');
+  assert.equal(renderMarkdown('## two'), '<h2>two</h2>');
+  assert.equal(renderMarkdown('### three'), '<h3>three</h3>');
+  assert.equal(renderMarkdown('###### six'), '<h6>six</h6>');
+});
+
+test('renderMarkdown renders emphasis, strong and inline code', () => {
+  assert.equal(renderMarkdown('a **b** c'), 'a <strong>b</strong> c');
+  assert.equal(renderMarkdown('a __b__ c'), 'a <strong>b</strong> c');
+  assert.equal(renderMarkdown('a *b* c'), 'a <em>b</em> c');
+  assert.equal(renderMarkdown('a _b_ c'), 'a <em>b</em> c');
+  assert.equal(renderMarkdown('a `code` b'), 'a <code>code</code> b');
+});
+
+test('renderMarkdown renders blockquotes and bullet/numbered lists', () => {
+  assert.equal(renderMarkdown('> quoted'), '<blockquote>quoted</blockquote>');
+  assert.equal(renderMarkdown('- a\n- b'), '<ul><li>a</li><li>b</li></ul>');
+  assert.equal(renderMarkdown('1. a\n2. b'), '<ul><li>a</li><li>b</li></ul>');
+});
+
+test('renderMarkdown joins single newlines with <br>', () => {
+  assert.equal(renderMarkdown('line one\nline two'), 'line one<br>line two');
+  // A blank line does not produce two <br>.
+  assert.equal(renderMarkdown('a\n\nb'), 'a<br>b');
+});
+
+test('renderMarkdown keeps fenced code verbatim and escaped', () => {
+  // The fenced block is a single placeholder: no <br>, no <strong>, and the
+  // fence markers themselves are removed. (The content keeps the newline that
+  // preceded the closing fence.)
+  assert.equal(
+    renderMarkdown('```js\nconst a = 1 < 2 && 3 > 2;\n```'),
+    '<pre><code>const a = 1 &lt; 2 &amp;&amp; 3 &gt; 2;\n</code></pre>'
+  );
+  assert.equal(renderMarkdown('```\n# not a heading\n```'), '<pre><code># not a heading\n</code></pre>');
+});
+
+test('renderMarkdown escapes inline code content', () => {
+  assert.equal(renderMarkdown('`<b>`'), '<code>&lt;b&gt;</code>');
+  assert.equal(renderMarkdown('`a & b`'), '<code>a &amp; b</code>');
+});
+
+test('renderMarkdown escapes raw HTML from assistant output', () => {
+  const html = renderMarkdown('<img src=x onerror=alert(1)>');
+  assert.ok(!html.includes('<img'), html);
+  assert.ok(html.includes('&lt;img'), html);
+});
+
+test('renderMarkdown links only http(s) targets', () => {
+  assert.equal(
+    renderMarkdown('[docs](https://example.com/a?b=1)'),
+    '<a href="https://example.com/a?b=1" target="_blank" rel="noopener noreferrer">docs</a>'
+  );
+  // Non-http schemes and attribute-breaking targets are not turned into links.
+  const js = renderMarkdown('[x](javascript:alert(1))');
+  assert.ok(!js.includes('<a '), js);
+  const quoted = renderMarkdown('[x](https://example.com/"onmouseover=alert(1))');
+  assert.ok(!/href="[^"]*"[^ >]/.test(quoted), 'no raw quote may escape the href attribute: ' + quoted);
+});
+
+// ── formatAssistantText ───────────────────────────────────────────────────
+
+test('formatAssistantText with markdown off escapes and formats code spans', () => {
+  const html = formatAssistantText('a <b> `c` ```d```\ne', false);
+  assert.equal(html, 'a &lt;b&gt; <code>c</code> <pre><code>d</code></pre><br>e');
+});
+
+test('formatAssistantText with markdown on defers to renderMarkdown', () => {
+  assert.equal(formatAssistantText('# t', true), renderMarkdown('# t'));
+  assert.equal(formatAssistantText('# t', true), '<h1>t</h1>');
+});
+
+// ── splitTextForSpeech ────────────────────────────────────────────────────
+
+test('splitTextForSpeech keeps short text in one segment', () => {
+  assert.deepEqual(splitTextForSpeech('Hello there. How are you?'), ['Hello there. How are you?']);
+});
+
+test('splitTextForSpeech returns nothing for empty/whitespace input', () => {
+  assert.deepEqual(splitTextForSpeech(''), []);
+  assert.deepEqual(splitTextForSpeech('   \n  '), []);
+  assert.deepEqual(splitTextForSpeech('\n\n\n'), []);
+});
+
+test('splitTextForSpeech packs sentences up to the segment limit', () => {
+  assert.deepEqual(splitTextForSpeech('Aaa. Bbb. Ccc.', 4), ['Aaa.', 'Bbb.', 'Ccc.']);
+});
+
+test('splitTextForSpeech hard-splits runs without sentence boundaries', () => {
+  const text = 'x'.repeat(100);
+  const segments = splitTextForSpeech(text, 10);
+  assert.equal(segments.length, 10);
+  assert.equal(segments.join(''), text);
+  for (const s of segments) assert.equal(s.length, 10);
+});
+
+test('splitTextForSpeech never returns empty segments or trailing spaces', () => {
+  const segments = splitTextForSpeech('One. Two.   Three.   ', 5);
+  for (const s of segments) {
+    assert.notEqual(s, '');
+    assert.equal(s, s.trim());
+  }
+});
+
+// ── createSSEParser ───────────────────────────────────────────────────────
+
+function collect() {
+  const events = [];
+  const parser = createSSEParser((name, data) => events.push([name, data]));
+  return { events, parser };
+}
+
+test('createSSEParser parses one named event', () => {
+  const { events, parser } = collect();
+  parser.push('event: chunk\ndata: hello\n\n');
+  parser.flush();
+  assert.deepEqual(events, [['chunk', 'hello']]);
+});
+
+test('createSSEParser handles events split across arbitrary chunk boundaries', () => {
+  const { events, parser } = collect();
+  parser.push('event: chu');
+  parser.push('nk\ndata: hel');
+  parser.push('lo\n');
+  parser.push('\nevent: done\ndata: \n\n');
+  parser.flush();
+  assert.deepEqual(events, [['chunk', 'hello'], ['done', '']]);
+});
+
+test('createSSEParser accepts CRLF line endings', () => {
+  const { events, parser } = collect();
+  parser.push('event: chunk\r\ndata: hi\r\n\r\n');
+  parser.flush();
+  assert.deepEqual(events, [['chunk', 'hi']]);
+});
+
+test('createSSEParser joins multiple data lines with newlines', () => {
+  const { events, parser } = collect();
+  parser.push('event: chunk\ndata: one\ndata: two\n\n');
+  parser.flush();
+  assert.deepEqual(events, [['chunk', 'one\ntwo']]);
+});
+
+test('createSSEParser strips one leading space from data and trims event names', () => {
+  const { events, parser } = collect();
+  parser.push('event:  chunk  \ndata:   padded\n\ndata:nospace\n\n');
+  parser.flush();
+  assert.deepEqual(events, [['chunk', '  padded'], ['', 'nospace']]);
+});
+
+test('createSSEParser treats ":" lines as keepalive comments', () => {
+  const { events, parser } = collect();
+  parser.push(': keepalive\n\n: ping\n\nevent: chunk\ndata: x\n\n');
+  parser.flush();
+  assert.deepEqual(events, [['chunk', 'x']]);
+});
+
+test('createSSEParser does not dispatch empty events', () => {
+  const { events, parser } = collect();
+  parser.push('\n\n\n');
+  parser.flush();
+  assert.deepEqual(events, []);
+});
+
+test('createSSEParser flush dispatches a complete last line with no blank line', () => {
+  const { events, parser } = collect();
+  parser.push('event: chunk\ndata: tail\n');
+  parser.flush();
+  assert.deepEqual(events, [['chunk', 'tail']]);
+});
+
+test('createSSEParser parses several events from one chunk in order', () => {
+  const { events, parser } = collect();
+  parser.push('event: status\ndata: tool round\n\nevent: chunk\ndata: a\n\nevent: done\ndata: \n\n');
+  parser.flush();
+  assert.deepEqual(events, [['status', 'tool round'], ['chunk', 'a'], ['done', '']]);
+});
+
+test('createSSEParser keeps the SSE contract used by Go sse_contract_test.go', () => {
+  // internal/webui/sse_contract_test.go parses the server output with these
+  // same rules; a real server frame must produce exactly one chunk event.
+  const { events, parser } = collect();
+  parser.push('event: chunk\ndata: hello world\n\n');
+  parser.flush();
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0], ['chunk', 'hello world']);
+});
+
+// ── populateSelect ────────────────────────────────────────────────────────
+
+test('populateSelect fills options and selects the requested item', () => {
+  const dom = installDomStub();
+  try {
+    const select = dom.createElement('select');
+    populateSelect(select, ['alpha', 'beta'], 'beta');
+    assert.deepEqual(select.children.map(o => o.value), ['alpha', 'beta']);
+    assert.deepEqual(select.children.map(o => o.textContent), ['alpha', 'beta']);
+    assert.equal(select.value, 'beta');
+  } finally {
+    dom.uninstall();
+  }
+});
+
+test('populateSelect keeps the previous selection when nothing is requested', () => {
+  const dom = installDomStub();
+  try {
+    const select = dom.createElement('select');
+    populateSelect(select, ['a', 'b'], 'b');
+    populateSelect(select, ['a', 'b']);
+    assert.equal(select.value, 'b');
+  } finally {
+    dom.uninstall();
+  }
+});
+
+test('populateSelect prefers the requested over the previous selection', () => {
+  const dom = installDomStub();
+  try {
+    const select = dom.createElement('select');
+    populateSelect(select, ['a', 'b'], 'b');
+    populateSelect(select, ['a', 'b'], 'a');
+    assert.equal(select.value, 'a');
+  } finally {
+    dom.uninstall();
+  }
+});
+
+test('populateSelect drops a selection that is no longer offered', () => {
+  const dom = installDomStub();
+  try {
+    const select = dom.createElement('select');
+    populateSelect(select, ['a', 'b'], 'b');
+    populateSelect(select, ['a'], 'b');
+    assert.equal(select.value, '');
+  } finally {
+    dom.uninstall();
+  }
+});
+
+test('populateSelect replaces the option list on every call', () => {
+  const dom = installDomStub();
+  try {
+    const select = dom.createElement('select');
+    populateSelect(select, ['a', 'b'], 'a');
+    populateSelect(select, ['c'], '');
+    assert.deepEqual(select.children.map(o => o.value), ['c']);
+  } finally {
+    dom.uninstall();
+  }
+});
+
+// ── wiring ────────────────────────────────────────────────────────────────
+
+test('app-lib.js exports window.ZopLib in a browser-shaped context', () => {
+  // The browser branch of the UMD wrapper: no `module`, a global object that
+  // app.js reads as `window.ZopLib`.
+  const src = readFileSync(fileURLToPath(new URL('../static/app-lib.js', import.meta.url)), 'utf8');
+  const sandbox = { window: {} };
+  sandbox.globalThis = sandbox;
+  sandbox.window = sandbox;
+  vm.runInNewContext(src, sandbox);
+  assert.equal(typeof sandbox.ZopLib, 'object');
+  for (const name of ['escapeHtml', 'renderMarkdown', 'formatAssistantText',
+    'splitTextForSpeech', 'createSSEParser', 'populateSelect']) {
+    assert.equal(typeof sandbox.ZopLib[name], 'function', name + ' missing from window.ZopLib');
+  }
+  assert.ok(!('ZopLib' in globalThis), 'loading in the browser context must not leak into the test global');
+});
+
+test('index.html loads app-lib.js before app.js', () => {
+  const here = fileURLToPath(new URL('.', import.meta.url));
+  const html = readFileSync(here + '../static/index.html', 'utf8');
+  const libAt = html.indexOf('src="app-lib.js"');
+  const appAt = html.indexOf('src="app.js"');
+  assert.ok(libAt >= 0, 'index.html must load app-lib.js');
+  assert.ok(appAt >= 0, 'index.html must load app.js');
+  assert.ok(libAt < appAt, 'app-lib.js must load before app.js (app.js reads window.ZopLib)');
+});

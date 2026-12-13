@@ -134,6 +134,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # No Go, no browser, no npm install: node --test on the pure helpers of
+      # internal/webui/static/app-lib.js (ding-51f24aae). Fast enough to run
+      # before the slow E2E setup so a broken helper fails the job in seconds.
+      - name: JS unit tests (node --test)
+        run: make test-js
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:

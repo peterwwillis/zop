@@ -162,6 +162,60 @@ The mock server is defined in `internal/provider/mock_test.go` and used by provi
 bash scripts/test-unit.sh
 ```
 
+### Web UI JavaScript Unit Tests (node --test)
+
+The browser code in `internal/webui/static/` is split in two:
+
+| File | Contents |
+|------|----------|
+| `static/app.js` | DOM wiring, event handlers, fetch calls, SSE stream loop |
+| `static/app-lib.js` | Pure helpers: HTML escaping, markdown rendering, speech segmentation, the SSE line parser, `populateSelect` |
+
+`app-lib.js` is loaded as a classic script **before** `app.js` and exports its
+helpers as `window.ZopLib`; under node it exports the same object via
+`module.exports`. That is what makes it unit testable without a browser.
+
+The tests live in `internal/webui/jstests/` and use the built-in runner — no
+jsdom, no vitest/jest, no `node_modules`:
+
+```bash
+make test-js
+# equivalent to:
+node --test internal/webui/jstests/*.test.mjs
+```
+
+Covered behaviour (35 tests, ~100 assertions):
+
+- `escapeHtml`: the five HTML-significant characters, `&`-first ordering,
+  `null`/`undefined`/number coercion
+- `renderMarkdown`: headings h1–h6, `**strong**`/`__strong__`,
+  `*em*`/`_em_`, inline code escaping, fenced code kept verbatim and escaped,
+  blockquotes, bullet/numbered lists wrapped in `<ul>`, single newlines to
+  `<br>`, raw HTML escaped, links restricted to `http(s)` and quote-free
+  targets
+- `formatAssistantText`: markdown-on vs markdown-off paths
+- `splitTextForSpeech`: single segment for short text, sentence packing,
+  hard split of runs with no sentence boundary, no empty segments, empty
+  input returns `[]`
+- `createSSEParser`: one and many events per chunk, arbitrary chunk
+  boundaries, CRLF, multi-line `data:` joining, keepalive `:` comments,
+  `event:` trimming, empty events not dispatched, `flush()` for a last complete
+  line with no blank-line terminator (matches the Go SSE contract test in
+  `internal/webui/sse_contract_test.go`)
+- `populateSelect`: option list built from items, explicit selection wins,
+  previous selection kept when it still exists, stale selection dropped
+- `index.html` loads `app-lib.js` before `app.js`
+
+The DOM stub (`jstests/dom-stub.mjs`) implements only
+`document.createElement('option')` plus `value`/`textContent`/`appendChild`,
+which is the whole DOM surface `app-lib.js` uses. Tests that need it install
+and remove it explicitly, so an accidental DOM reference at load time fails
+the suite.
+
+These tests run on the host (node only, milliseconds) and in CI as the
+`JS unit tests (node --test)` step of the `webui-e2e` job. They are **not**
+part of the Docker test image passes, because they need no C++ libraries.
+
 ---
 
 ## Pass 2: Integration Tests (Real LLM Backend)
@@ -307,6 +361,7 @@ The Makefile does not invoke Docker directly. Every target delegates to a script
 | `make test-playwright` | Run Playwright E2E tests via dedicated docker-compose | `scripts/test-playwright.sh` |
 | `make test-host` | Run Go tests directly on the host (requires whisper.cpp + sherpa-onnx built) | — |
 | `make test-cli` | Run CLI functional tests | `scripts/test-cli.sh` |
+| `make test-js` | Run web UI JavaScript unit tests on the host | `node --test internal/webui/jstests/*.test.mjs` |
 | `make test-image-build` | Build the Docker test image | `scripts/build-test-image.sh` |
 
 ---
@@ -350,7 +405,7 @@ runner (no Docker):
 | Job | What it runs |
 |-----|--------------|
 | `test` | `go vet` + `go build` + `go test -race -coverprofile=coverage.out ./...` (untagged), then the `whisper tts` tagged build/vet/test for the packages with tag-gated tests (`internal/whisper`, `internal/tts`, `internal/webui`), then `go test -tags fyne ./internal/mobileui/` and a headless `go build -tags 'fyne ci' ./cmd/zop-mobile/` |
-| `webui-e2e` | Builds a cgo-free `zop`, starts it with a no-model config, provisions the known admin password, and runs the Playwright specs that need no LLM (`login`, `logout`, `theme`, `web-fixes`) against a browser server |
+| `webui-e2e` | Runs the JS unit tests (`make test-js`, node --test), then builds a cgo-free `zop`, starts it with a no-model config, provisions the known admin password, and runs the Playwright specs that need no LLM (`login`, `logout`, `theme`, `web-fixes`) against a browser server |
 
 The Docker-based passes in this document (`make test-unit`, `make test-all`, …)
 are the **local** path only: they need a Docker context, a Playwright browser
@@ -372,8 +427,11 @@ When adding a new feature:
 2. **Add mock tests** if the feature calls external APIs.
 3. **Add integration tests** if the feature interacts with real backends.
 4. **Add E2E tests** if the feature has a web UI component.
-5. **Run `make test`** to verify everything passes.
-6. **Update this document** if the test architecture changes.
+5. **Add a JS unit test** in `internal/webui/jstests/` if the feature adds
+   pure logic to the web UI. Put the logic in `static/app-lib.js` (not
+   `app.js`) so it can be tested without a browser, then run `make test-js`.
+6. **Run `make test`** to verify everything passes.
+7. **Update this document** if the test architecture changes.
 
 ## Scripts Reference
 
@@ -427,4 +485,4 @@ Tests never:
 
 ---
 
-*Last updated: 2026-05-11*
+*Last updated: 2026-12-13*

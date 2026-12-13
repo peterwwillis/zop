@@ -1,6 +1,14 @@
 (function () {
   'use strict';
 
+  // Pure helpers live in app-lib.js (loaded before this script) so they can be
+  // unit tested with node --test; see internal/webui/jstests/.
+  const lib = window.ZopLib;
+  const escapeHtml = lib.escapeHtml;
+  const renderMarkdown = lib.renderMarkdown;
+  const splitTextForSpeech = lib.splitTextForSpeech;
+  const populateSelect = lib.populateSelect;
+
   // DOM refs
   const loginScreen = document.getElementById('login-screen');
   const loginForm = document.getElementById('login-form');
@@ -949,19 +957,6 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     loadMessages();
   });
 
-  function populateSelect(select, items, selected) {
-    const old = select.value;
-    select.innerHTML = '';
-    items.forEach(item => {
-      const opt = document.createElement('option');
-      opt.value = item;
-      opt.textContent = item;
-      select.appendChild(opt);
-    });
-    if (selected && items.includes(selected)) select.value = selected;
-    else if (old && items.includes(old)) select.value = old;
-  }
-
   agentSelect.addEventListener('change', async () => {
     if (isSending) {
       setStatus('Wait for the current response', 'idle');
@@ -1053,13 +1048,7 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   }
 
   function formatAssistantText(text) {
-    if (renderMarkdownEnabled()) {
-      return renderMarkdown(text);
-    }
-    return escapeHtml(text)
-      .replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>')
-      .replace(/`([^`]+)`/g, '<code>$1</code>')
-      .replace(/\n/g, '<br>');
+    return lib.formatAssistantText(text, renderMarkdownEnabled());
   }
 
   // ── Markdown rendering (optional, off switch in Settings → Tools) ──
@@ -1076,65 +1065,6 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       const content = el.querySelector('.message-content');
       if (content) content.innerHTML = formatAssistantText(el._fullText);
     });
-  }
-
-  const mdRenderBlock = '\u0000MDZOPBLOCK';
-
-  // renderMarkdown converts assistant markdown to safe HTML. All non-code
-  // text is HTML-escaped first; link targets are restricted to http(s).
-  function renderMarkdown(text) {
-    // Pull fenced code blocks out first so their contents are never
-    // formatted, then restore them verbatim (escaped) at the end.
-    const blocks = [];
-    text = String(text).replace(/```\w*\n?[\s\S]*?(?:```|$)/g, m => {
-      blocks.push('<pre><code>' + escapeHtml(m.replace(/^```\w*\n?/, '').replace(/```$/, '')) + '</code></pre>');
-      return mdRenderBlock + (blocks.length - 1) + '\u0000';
-    });
-
-    let html = escapeHtml(text)
-      .replace(/^######\s+(.+)$/gm, '<h6>$1</h6>')
-      .replace(/^#####\s+(.+)$/gm, '<h5>$1</h5>')
-      .replace(/^####\s+(.+)$/gm, '<h4>$1</h4>')
-      .replace(/^###\s+(.+)$/gm, '<h3>$1</h3>')
-      .replace(/^##\s+(.+)$/gm, '<h2>$1</h2>')
-      .replace(/^#\s+(.+)$/gm, '<h1>$1</h1>')
-      .replace(/^&gt;\s?(.+)$/gm, '<blockquote>$1</blockquote>')
-      .replace(/^\s*[-*+]\s+(.+)$/gm, '<li>$1</li>')
-      .replace(/^\s*\d+\.\s+(.+)$/gm, '<li>$1</li>')
-      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
-      .replace(/(^|[^*\w])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-      .replace(/(^|[^_\w])_([^_\n]+)_/g, '$1<em>$2</em>')
-      // Link targets are http(s) only and may not contain quotes, angle
-      // brackets or backticks. All of those are already escaped by escapeHtml
-      // above; excluding them here is defence in depth so a future change to
-      // the escaper cannot reopen attribute injection.
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)'"`<>]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-
-    // Wrap runs of <li> lines in <ul>.
-    const lines = html.split('\n');
-    const out = [];
-    let inList = false;
-    for (const line of lines) {
-      const isLi = /^\s*<li>/.test(line);
-      if (isLi && !inList) { out.push('<ul>'); inList = true; }
-      else if (!isLi && inList) { out.push('</ul>'); inList = false; }
-      out.push(line);
-    }
-    if (inList) out.push('</ul>');
-    html = out.join('\n');
-
-    html = html.replace(/\n{2,}/g, '<br>')
-      .replace(/\n/g, '<br>')
-      // Tidy list internals (newlines between items became <br>).
-      .replace(/<\/li><br>/g, '</li>')
-      .replace(/<ul><br>/g, '<ul>')
-      .replace(/<br><\/ul>/g, '</ul>');
-
-    // Restore code block placeholders last (their content contains newlines).
-    html = html.replace(new RegExp(mdRenderBlock + '(\\d+)\\u0000', 'g'), (_, i) => blocks[+i]);
-    return html;
   }
 
   // Initialize AudioContext for TTS playback.
@@ -1203,32 +1133,6 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     }
   }
 
-  // splitTextForSpeech splits text into sentence-aligned segments of roughly
-  // targetLen characters so synthesis starts fast and streams continuously.
-  function splitTextForSpeech(text, targetLen) {
-    targetLen = targetLen || 220;
-    const maxLen = targetLen * 1.5;
-    const sentences = String(text).match(/[^.!?:\n]+[.!?]*[\s]*|\n+/g) || [String(text)];
-    const segments = [];
-    let cur = '';
-    for (const s of sentences) {
-      if (cur && cur.length + s.length > maxLen) {
-        segments.push(cur.trim());
-        cur = '';
-      }
-      cur += s;
-      // Hard-split pathological runs without sentence boundaries.
-      while (cur.length > maxLen) {
-        let cut = cur.lastIndexOf(' ', targetLen);
-        if (cut <= 0) cut = targetLen;
-        segments.push(cur.slice(0, cut).trim());
-        cur = cur.slice(cut);
-      }
-    }
-    if (cur.trim()) segments.push(cur.trim());
-    return segments.filter(Boolean);
-  }
-
   async function fetchTTSSegment(segment, myCtrl) {
     try {
       const res = await fetch('/api/tts/stream', {
@@ -1275,23 +1179,6 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     stopAudioPlayback();
   }
 
-  // escapeHtml makes text safe to insert into HTML text content or into a
-  // double-quoted attribute value. Ampersand MUST come first: escaping it
-  // later would turn the entities produced by the other replacements into
-  // literal text. Quotes are escaped too, because renderMarkdown builds
-  // anchors out of assistant output — an unescaped `"` in a link target
-  // would close the href attribute and inject an event handler. Entities
-  // render as the literal character in text content, so existing callers
-  // that escape plain text are unaffected.
-  function escapeHtml(text) {
-    return String(text === null || text === undefined ? '' : text)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
   // Send message with SSE
   async function sendMessage() {
     const text = messageInput.value.trim();
@@ -1322,37 +1209,16 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       }
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let buffer = '';
-      let eventName = '';
-      let eventData = '';
       // SSE events are separated by blank lines; data: lines within one
-      // event join with newlines (M18).
-      const dispatchEvent = () => {
-        if (!eventName && !eventData) return;
-        processSSEEvent(eventName, eventData, assistantMsg);
-        eventName = '';
-        eventData = '';
-      };
+      // event join with newlines (M18). The parser is unit tested in
+      // internal/webui/jstests/app-lib.test.mjs.
+      const parser = lib.createSSEParser((name, data) => processSSEEvent(name, data, assistantMsg));
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx;
-        while ((idx = buffer.indexOf('\n')) >= 0) {
-          const line = buffer.slice(0, idx).replace(/\r$/, '');
-          buffer = buffer.slice(idx + 1);
-          if (line === '') {
-            dispatchEvent();
-          } else if (line.startsWith(':')) {
-            // SSE comment / keepalive
-          } else if (line.startsWith('event:')) {
-            eventName = line.slice(6).trim();
-          } else if (line.startsWith('data:')) {
-            eventData += (eventData ? '\n' : '') + line.slice(5).replace(/^ /, '');
-          }
-        }
+        parser.push(decoder.decode(value, { stream: true }));
       }
-      dispatchEvent();
+      parser.flush();
       setStatus('Ready', 'idle');
       // Refresh session list and update title so sessions appear in sidebar
       loadSessions();

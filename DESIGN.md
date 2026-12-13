@@ -96,12 +96,15 @@ internal/
     ├── transcribe.go     # MediaRecorder audio -> whisper STT
     ├── server_test.go    # Handler tests
     ├── folder_store_test.go # FolderStore tests
-    ├── test_frontend.py  # Playwright integration tests
     └── static/
         ├── index.html    # SPA markup
         ├── app.css       # Dark/light theme, responsive layout
-        └── app.js        # Frontend application logic
+        ├── app-lib.js    # Pure frontend helpers (unit tested by node --test)
+        └── app.js        # DOM wiring, event handlers, SSE stream loop
 ```
+
+Frontend unit tests live in `internal/webui/jstests/` and run with
+`make test-js` (node's built-in test runner; see [TESTING.md](TESTING.md)).
 
 ---
 
@@ -729,7 +732,8 @@ A vanilla JavaScript SPA with no external build step or framework dependencies.
 |------|---------|
 | `static/index.html` | Single-page markup |
 | `static/app.css` | CSS custom properties for dark/light mode, responsive layout |
-| `static/app.js` | Application logic (~1100 lines) |
+| `static/app-lib.js` | Pure helpers: HTML escaping, markdown rendering, speech segmentation, SSE line parser, `populateSelect` (~190 lines, unit tested) |
+| `static/app.js` | DOM wiring, event handlers, fetch calls, SSE stream loop (~1500 lines) |
 
 **Layout**:
 - **Login screen**: Centered form, auto-redirects if session cookie is valid

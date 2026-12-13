@@ -100,7 +100,7 @@ _tts_dep     = $(if $(filter tts,$(BUILD_TAGS)),tts-fetch,)
 # ==============================================================
 
 .PHONY: all deps vet build clean test test-host test-unit test-integration test-e2e \
-         test-cli test-image-build build-image build-bin build-static \
+         test-cli test-js test-image-build build-image build-bin build-static \
          build-bin-static \
          whisper-fetch whisper-clean \
          tts-fetch tts-clean \
@@ -184,6 +184,12 @@ test-host: $(_whisper_dep) $(_tts_dep)
 ## test-cli: Run CLI functional tests (builds binary, runs commands)
 test-cli:
 	bash scripts/test-cli.sh
+
+## test-js: Run web UI JavaScript unit tests (node --test; no browser, no npm deps)
+##   Covers the pure helpers in internal/webui/static/app-lib.js.
+##   Needs only node >= 18 on the host; runs outside Docker on purpose.
+test-js:
+	node --test internal/webui/jstests/*.test.mjs
 
 ## test-image-build: Build the Docker test image via scripts/build-test-image.sh
 test-image-build:
