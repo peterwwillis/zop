@@ -320,7 +320,7 @@ func loggingMiddleware(next http.Handler) http.Handler {
 		start := time.Now()
 		rr := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rr, r)
-		log.Printf("[webui] %s %s %d %s", r.Method, r.URL.Path, rr.status, time.Since(start))
+		log.Printf("[webui] %s %s %d %s", r.Method, sanitizeLogValue(r.URL.Path), rr.status, time.Since(start))
 	})
 }
 
