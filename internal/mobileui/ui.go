@@ -26,10 +26,107 @@ import (
 )
 
 const (
-	statusIdle       = "Idle"
-	statusListening  = "Listening"
-	statusProcessing = "Processing"
+	statusIdle            = "Idle"
+	statusListening       = "Listening"
+	statusProcessing      = "Processing"
+	statusReloadingConfig = "Reloading config…"
 )
+
+// recordAndTranscribe captures microphone audio and returns the transcript.
+// It is a variable so tests can substitute a capture that needs no microphone
+// or speech model.
+var recordAndTranscribe = whisper.RecordAndTranscribe
+
+// promptMicrophonePermission shows the microphone permission prompt and calls
+// answer exactly once with the user's choice. It is a variable so tests can
+// answer the prompt without a real dialog.
+var promptMicrophonePermission = showMicrophonePermissionDialog
+
+func showMicrophonePermissionDialog(parent fyne.Window, answer func(bool)) {
+	dialog.NewConfirm("Microphone Access", "zop needs access to your microphone to transcribe audio.", answer, parent).Show()
+}
+
+// reloadControllerConfig reloads the controller configuration. It is a
+// variable so tests can hold the reload open and observe the UI in between.
+var reloadControllerConfig = func(controller *zopapp.Controller) error {
+	return controller.ReloadConfig()
+}
+
+// reloadConfigAsync reloads the configuration off the UI thread. A first-time
+// reload can download a TTS model and initialize speech synthesis, which takes
+// minutes; running that on the UI thread freezes the app. busy is disabled for
+// the duration and status shows progress text, then returns to its old text.
+func reloadConfigAsync(controller *zopapp.Controller, busy fyne.Disableable, status *widget.Label, onDone func(error)) {
+	previous := status.Text
+	busy.Disable()
+	status.SetText(statusReloadingConfig)
+	go func() {
+		err := reloadControllerConfig(controller)
+		fyne.Do(func() {
+			busy.Enable()
+			status.SetText(previous)
+			if onDone != nil {
+				onDone(err)
+			}
+		})
+	}()
+}
+
+// recordGuard serializes the microphone capture button. Without it, tapping
+// Record twice before answering the permission prompt opens two prompts and
+// starts two captures (two capture contexts and two model loads at once).
+type recordGuard struct {
+	mu        sync.Mutex
+	pending   bool // the permission prompt is showing
+	capturing bool // capture and transcription are running
+}
+
+// requestPermission claims the prompt slot. It reports false when a prompt is
+// already showing or a capture is already running.
+func (g *recordGuard) requestPermission() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.pending || g.capturing {
+		return false
+	}
+	g.pending = true
+	return true
+}
+
+// grantPermission turns a pending prompt into a running capture. It reports
+// false when no prompt is pending or a capture is already running.
+func (g *recordGuard) grantPermission() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.pending || g.capturing {
+		return false
+	}
+	g.pending = false
+	g.capturing = true
+	return true
+}
+
+// cancelPermission releases the prompt slot when the user denies access.
+func (g *recordGuard) cancelPermission() {
+	g.mu.Lock()
+	g.pending = false
+	g.mu.Unlock()
+}
+
+// finishCapture releases the capture slot once transcription is done.
+func (g *recordGuard) finishCapture() {
+	g.mu.Lock()
+	g.capturing = false
+	g.pending = false
+	g.mu.Unlock()
+}
+
+// isCapturing reports whether capture and transcription are running.
+func (g *recordGuard) isCapturing() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.capturing
+}
 
 // NewWindow constructs the main Fyne window for the Android UI.
 func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
@@ -69,13 +166,18 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 		buffer.AppendDirect(fmt.Sprintf("[zop] %s\n\n", warning))
 	}
 
-	voiceOutToggle := widget.NewCheck("TTS", func(b bool) {
-		if b {
-			if err := controller.ReloadConfig(); err != nil {
+	voiceOutToggle := widget.NewCheck("TTS", nil)
+	voiceOutToggle.OnChanged = func(enabled bool) {
+		if !enabled {
+			return
+		}
+		// Reloading can download the TTS model, so keep it off the UI thread.
+		reloadConfigAsync(controller, voiceOutToggle, statusLabel, func(err error) {
+			if err != nil {
 				dialog.NewError(err, window).Show()
 			}
-		}
-	})
+		})
+	}
 
 	toolsToggle := widget.NewCheck("Tools", func(b bool) {
 		controller.SetToolsEnabled(b)
@@ -153,38 +255,52 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 	})
 
 	recordButton := widget.NewButtonWithIcon("Record", theme.MediaRecordIcon(), nil)
-	recording := false
+	var record recordGuard
+
+	startCapture := func() {
+		recordButton.SetText("Stop")
+		recordButton.SetIcon(theme.MediaStopIcon())
+		setStatus(statusListening)
+		go func() {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			text, rerr := recordAndTranscribe()
+			fyne.Do(func() {
+				record.finishCapture()
+				recordButton.SetText("Record")
+				recordButton.SetIcon(theme.MediaRecordIcon())
+				setStatus(statusIdle)
+				if rerr != nil {
+					dialog.NewError(rerr, window).Show()
+					return
+				}
+				promptEntry.SetText(strings.TrimSpace(text))
+				window.Canvas().Focus(promptEntry)
+			})
+		}()
+	}
+
 	recordButton.OnTapped = func() {
-		if recording {
+		if record.isCapturing() {
 			dialog.NewInformation("Recording", "Recording cannot be stopped while transcription is in progress. It will complete automatically once transcription finishes.", window).Show()
 			return
 		}
-		dialog.NewConfirm("Microphone Access", "zop needs access to your microphone to transcribe audio.", func(ok bool) {
+		// Claim the prompt slot before showing the prompt so a second tap here
+		// cannot open a second prompt or start a second capture.
+		if !record.requestPermission() {
+			return
+		}
+		promptMicrophonePermission(window, func(ok bool) {
 			if !ok {
+				record.cancelPermission()
 				return
 			}
-			recording = true
-			recordButton.SetText("Stop")
-			recordButton.SetIcon(theme.MediaStopIcon())
-			setStatus(statusListening)
-			go func() {
-				runtime.LockOSThread()
-				defer runtime.UnlockOSThread()
-				text, rerr := whisper.RecordAndTranscribe()
-				fyne.Do(func() {
-					recording = false
-					recordButton.SetText("Record")
-					recordButton.SetIcon(theme.MediaRecordIcon())
-					setStatus(statusIdle)
-					if rerr != nil {
-						dialog.NewError(rerr, window).Show()
-						return
-					}
-					promptEntry.SetText(strings.TrimSpace(text))
-					window.Canvas().Focus(promptEntry)
-				})
-			}()
-		}, window).Show()
+			if !record.grantPermission() {
+				// A stale or repeated confirmation; a capture is already running.
+				return
+			}
+			startCapture()
+		})
 	}
 
 	topBar := container.NewHBox(statusLabel, layout.NewSpacer(), toolsToggle, voiceOutToggle, configButton)
@@ -296,7 +412,10 @@ func showConfigWindow(app fyne.App, parent fyne.Window, controller *zopapp.Contr
 	}
 	loadConfig()
 
-	saveButton := widget.NewButtonWithIcon("Save", theme.DocumentSaveIcon(), func() {
+	saveStatus := widget.NewLabel("")
+
+	saveButton := widget.NewButtonWithIcon("Save", theme.DocumentSaveIcon(), nil)
+	saveButton.OnTapped = func() {
 		if err := validateConfigText(configEntry.Text); err != nil {
 			dialog.NewError(fmt.Errorf("invalid config: %w", err), parent).Show()
 			return
@@ -305,17 +424,20 @@ func showConfigWindow(app fyne.App, parent fyne.Window, controller *zopapp.Contr
 			dialog.NewError(err, parent).Show()
 			return
 		}
-		if err := controller.ReloadConfig(); err != nil {
-			dialog.NewError(err, parent).Show()
-			return
-		}
-		updateTitle()
-		buffer.SetText(formatMessages(controller.Messages()))
-		dialog.NewInformation("Saved", "Configuration saved and reloaded successfully.", cfgWindow).Show()
-	})
+		// Reloading can download the TTS model; keep it off the UI thread.
+		reloadConfigAsync(controller, saveButton, saveStatus, func(err error) {
+			if err != nil {
+				dialog.NewError(err, parent).Show()
+				return
+			}
+			updateTitle()
+			buffer.SetText(formatMessages(controller.Messages()))
+			dialog.NewInformation("Saved", "Configuration saved and reloaded successfully.", cfgWindow).Show()
+		})
+	}
 	reloadButton := widget.NewButtonWithIcon("Reload", theme.ViewRefreshIcon(), loadConfig)
 
-	buttons := container.NewHBox(layout.NewSpacer(), reloadButton, saveButton)
+	buttons := container.NewHBox(saveStatus, layout.NewSpacer(), reloadButton, saveButton)
 	content := container.NewBorder(pathLabel, buttons, nil, nil, container.NewVScroll(configEntry))
 	cfgWindow.SetContent(content)
 	cfgWindow.Resize(fyne.NewSize(720, 520))
@@ -381,6 +503,10 @@ func showSessionsDialog(parent fyne.Window, controller *zopapp.Controller, buffe
 	)
 	sessionList.Resize(fyne.NewSize(400, 300))
 
+	// The dialog owns its own window: closing the dialog must never close the
+	// main application window.
+	win := fyne.CurrentApp().NewWindow("Sessions")
+
 	var selectedSession string
 	sessionList.OnSelected = func(id widget.ListItemID) {
 		selectedSession = sessions[id]
@@ -429,7 +555,7 @@ func showSessionsDialog(parent fyne.Window, controller *zopapp.Controller, buffe
 			}, parent).Show()
 		}),
 		widget.NewButton("Close", func() {
-			parent.Close()
+			win.Close()
 		}),
 	)
 
@@ -440,7 +566,6 @@ func showSessionsDialog(parent fyne.Window, controller *zopapp.Controller, buffe
 		sessionList,
 	)
 
-	win := fyne.CurrentApp().NewWindow("Sessions")
 	win.SetContent(content)
 	win.Resize(fyne.NewSize(440, 380))
 	win.Show()
