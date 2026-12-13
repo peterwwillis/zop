@@ -37,6 +37,13 @@ type controllerBuild struct {
 // map it to 401 (not 500) via writeUserErr.
 var errNotAuthenticated = errors.New("not authenticated")
 
+// errBuildAbandoned is what a follower of an in-flight controller build sees
+// when the leader gave up without building one: its client disconnected during
+// the retry backoff, or the build panicked. Followers must never inherit a
+// dead build — a stale pendingCtrls entry makes every later request for that
+// session token wait on a build nobody will finish.
+var errBuildAbandoned = errors.New("controller build abandoned")
+
 func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	cookie, err := r.Cookie(cookieName)
 	if err != nil {
@@ -86,29 +93,82 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	// Leader: build the controller OUTSIDE ctrlMu; NewController performs
 	// network I/O (provider ListModels, MCP connects) which would otherwise
 	// stall every other HTTP request waiting on the lock.
+	return s.buildControllerAsLeader(r, cookie.Value, username, build)
+}
+
+// buildControllerAsLeader builds the controller for token, acting as the
+// single-flight leader registered by getUserController.
+//
+// Every exit from this function — success, build failure, client disconnect
+// during the retry backoff, or a panic — runs the same deferred cleanup. It
+// clears pendingCtrls[token], records the outcome in build.err so followers do
+// not hang, and closes build.done. The defer is the ONLY closer of
+// build.done, so it runs exactly once on every path.
+func (s *Server) buildControllerAsLeader(r *http.Request, token, username string, build *controllerBuild) (uc *userController, err error) {
+	// The controller this call constructs. It is released by the deferred
+	// cleanup unless it was published to s.controllers (ownership transfer).
+	var ctrl *zopapp.Controller
+
+	defer func() {
+		var surplus *zopapp.Controller
+		s.ctrlMu.Lock()
+		delete(s.pendingCtrls, token)
+		if ctrl != nil && (uc == nil || uc.ctrl != ctrl) {
+			// Built but never published here (a failure below the build, or
+			// another leader published first): close it rather than leak its
+			// TTS engine and MCP clients.
+			surplus = ctrl
+		}
+		if _, published := s.controllers[token]; !published {
+			// Nothing will serve this token, so followers must not wait on it.
+			// Give them the real failure when there is one, otherwise report
+			// that the build was abandoned (leader client left, or panic).
+			if err != nil {
+				build.err = err
+			} else {
+				build.err = errBuildAbandoned
+			}
+		}
+		s.ctrlMu.Unlock()
+
+		if surplus != nil {
+			// Closed outside ctrlMu: Close() tears down MCP child processes.
+			_ = surplus.Close()
+		}
+		// Closing done is the happens-before edge that publishes build.err to
+		// the followers waiting on it, and this defer is the only closer.
+		close(build.done)
+	}()
+
 	// Namespace chat sessions per user so no user can list, read, rename,
 	// or delete another user's transcripts. Usernames are validated to be
 	// path-safe (see CreateUser).
 	sessionDir := filepath.Join(filepath.Dir(s.configPath), "sessions", username)
-	var ctrl *zopapp.Controller
 	var buildErr error
 	for attempt := 1; attempt <= 2; attempt++ {
 		ctrl, buildErr = zopapp.NewController(s.configPath, username, "", zopapp.WithTTS(true), zopapp.WithSessionDir(sessionDir))
 		if buildErr == nil {
 			break
 		}
+		if ctrl != nil {
+			// Defensive: a half-built controller must not leak between attempts.
+			_ = ctrl.Close()
+			ctrl = nil
+		}
 		log.Printf("[webui] controller build failed for %q (attempt %d): %v", username, attempt, buildErr)
 		if attempt == 1 {
 			select {
 			case <-time.After(300 * time.Millisecond):
 			case <-r.Context().Done():
-				return nil, fmt.Errorf("client disconnected while building controller")
+				return nil, fmt.Errorf("client disconnected while building controller: %w", errBuildAbandoned)
 			}
 		}
 	}
 	if buildErr != nil {
-		err = fmt.Errorf("creating controller: %w", buildErr)
-	} else if last := s.lastSessionStore.Get(username); last != "" {
+		return nil, fmt.Errorf("creating controller: %w", buildErr)
+	}
+
+	if last := s.lastSessionStore.Get(username); last != "" {
 		// Restore the last active session for this user, if any.
 		if serr := ctrl.SwitchSession(last); serr != nil {
 			log.Printf("[webui] failed to restore session %q: %v", last, serr)
@@ -116,25 +176,18 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	}
 
 	s.ctrlMu.Lock()
-	delete(s.pendingCtrls, cookie.Value)
-	if err == nil {
-		if uc, ok := s.controllers[cookie.Value]; ok && uc.ctrl != nil {
-			// Defensive: someone published for this token meanwhile.
-			_ = ctrl.Close()
-			s.ctrlMu.Unlock()
-			close(build.done)
-			return uc, nil
-		}
-		s.controllers[cookie.Value] = &userController{ctrl: ctrl}
-	} else {
-		build.err = err
+	if existing, ok := s.controllers[token]; ok && existing.ctrl != nil {
+		// Defensive: someone published for this token meanwhile. Keep theirs;
+		// the deferred cleanup closes ours.
+		s.ctrlMu.Unlock()
+		return existing, nil
 	}
+	// Publish and return the same *userController: re-reading the map after
+	// unlocking would race with logout/ config-save closing the entry and could
+	// return (nil, nil).
+	uc = &userController{ctrl: ctrl}
+	s.controllers[token] = uc
 	s.ctrlMu.Unlock()
-	close(build.done)
-	if err != nil {
-		return nil, err
-	}
-	uc, _ := s.controllers[cookie.Value]
 	return uc, nil
 }
 

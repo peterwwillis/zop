@@ -970,6 +970,131 @@ func TestShutdownClosesControllers(t *testing.T) {
 	require.Empty(t, srv.controllers)
 }
 
+// ── Abandoned / failed controller builds (ding-790fba9a) ─
+
+// breakServerConfig points the server at an unparseable config file so the
+// next controller build fails fast, then returns a function that restores the
+// good config. Only call it while no controller build is in flight: the field
+// is read by the build leader.
+func breakServerConfig(t *testing.T, srv *Server) (restore func()) {
+	t.Helper()
+	good := srv.configPath
+	broken := filepath.Join(t.TempDir(), "broken.toml")
+	require.NoError(t, os.WriteFile(broken, []byte("this is not [[[ valid toml"), 0600))
+	srv.configPath = broken
+	return func() { srv.configPath = good }
+}
+
+// A leader whose client disconnects mid-build must release the pending build:
+// otherwise the stale pendingCtrls entry turns every later request for the
+// still-valid token into a follower that waits on a build nobody will finish,
+// bricking that session until restart.
+func TestAbandonedControllerBuildDoesNotBrickSession(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Fail the build fast so the leader parks in its retry backoff — the window
+	// where it notices a disconnected client and returns early.
+	restoreConfig := breakServerConfig(t, srv)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	leaderReq := httptest.NewRequest(http.MethodGet, "/api/config", nil).WithContext(ctx)
+	leaderReq.AddCookie(cookie)
+
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := srv.getUserController(leaderReq)
+		leaderDone <- err
+	}()
+
+	// Wait for the leader to register its build, remember it, then abandon it.
+	var abandoned *controllerBuild
+	require.Eventually(t, func() bool {
+		srv.ctrlMu.Lock()
+		defer srv.ctrlMu.Unlock()
+		for _, b := range srv.pendingCtrls {
+			abandoned = b
+		}
+		return abandoned != nil
+	}, 10*time.Second, time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-leaderDone:
+		require.Error(t, err, "an abandoned leader should report the disconnect")
+	case <-time.After(10 * time.Second):
+		t.Fatal("leader did not return after its client disconnected")
+	}
+
+	// The abandoned build must be finished for anyone waiting on it: done is
+	// closed exactly once and carries an error, never a bare abandoned entry.
+	select {
+	case <-abandoned.done:
+	default:
+		t.Fatal("abandoned build left build.done unclosed (followers would block forever)")
+	}
+	require.Error(t, abandoned.err, "followers of an abandoned build must get an error, not a hang")
+
+	srv.ctrlMu.Lock()
+	pending := len(srv.pendingCtrls)
+	srv.ctrlMu.Unlock()
+	require.Zero(t, pending, "abandoned build must be cleared from pendingCtrls")
+
+	restoreConfig()
+
+	// The token is still valid, so the next request must build a controller.
+	// A bounded context makes a regression fail fast instead of hanging.
+	useCtx, useCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer useCancel()
+	req := httptest.NewRequest(http.MethodGet, "/api/config", nil).WithContext(useCtx)
+	req.AddCookie(cookie)
+	uc, err := srv.getUserController(req)
+	require.NoError(t, err, "session token bricked by the abandoned build")
+	require.NotNil(t, uc)
+	require.NotNil(t, uc.ctrl)
+}
+
+// A build that fails outright must publish its error to the followers waiting
+// on it, and must not leave a pending entry or a published controller behind.
+func TestControllerBuildFailureReachesFollowers(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	restoreConfig := breakServerConfig(t, srv)
+	defer restoreConfig()
+
+	const n = 3
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			req := httptest.NewRequest(http.MethodGet, "/api/config", nil).WithContext(ctx)
+			req.AddCookie(cookie)
+			_, err := srv.getUserController(req)
+			errs <- err
+		}()
+	}
+
+	for i := 0; i < n; i++ {
+		select {
+		case err := <-errs:
+			require.Error(t, err, "a failed build must surface an error, not a nil controller")
+			require.ErrorContains(t, err, "creating controller",
+				"followers should see the leader's build error")
+		case <-time.After(20 * time.Second):
+			t.Fatal("a follower hung on a failed build")
+		}
+	}
+
+	srv.ctrlMu.Lock()
+	pending := len(srv.pendingCtrls)
+	controllers := len(srv.controllers)
+	srv.ctrlMu.Unlock()
+	require.Zero(t, pending, "no build may stay pending after a failure")
+	require.Zero(t, controllers, "a failed build must not publish a controller")
+}
+
 // ── Per-user session isolation (H4) ───────────────────────────────────
 
 // createUserAndLogin registers a new user and returns a session cookie.
