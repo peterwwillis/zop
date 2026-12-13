@@ -923,6 +923,66 @@ func TestGetUserControllerSingleFlight(t *testing.T) {
 	require.Empty(t, srv.pendingCtrls, "no builds should remain pending")
 }
 
+// A Server built as a struct literal — which is how several tests construct a
+// cheap, controller-less server (see auth_test.go, auth_middleware_test.go) —
+// has nil controller maps. A request that reached getUserController used to die
+// on the pendingCtrls write with "assignment to entry in nil map", recovered by
+// recoverMiddleware as a bare 500 with a panic in the log (ding-9adcd13a).
+//
+// The handler must initialise the maps itself, exactly as it already does for
+// modelCache, so a partially built Server degrades into a normal error instead
+// of a recovered panic.
+func TestGetUserControllerOnServerLiteralDoesNotPanicOnNilMaps(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	store, err := NewUserStore(filepath.Join(t.TempDir(), "users.json"))
+	require.NoError(t, err)
+	password, _ := store.GeneratedDefaultPassword()
+
+	// Unparseable config: the build must fail fast instead of loading a real
+	// TTS engine. This test is about map initialisation, not the build.
+	configPath := filepath.Join(t.TempDir(), "broken.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("this is not [[[ valid toml"), 0600))
+
+	srv := &Server{addr: "127.0.0.1:0", userStore: store, configPath: configPath}
+	srv.setupRoutes()
+
+	body, err := json.Marshal(map[string]string{"username": "admin", "password": password})
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, rec.Code, "login failed: %s", rec.Body.String())
+	cookie := rec.Result().Cookies()[0]
+
+	// Drop the forced first-login password change so /api/chat/send is reachable.
+	store.mu.Lock()
+	store.users["admin"].MustChangePassword = false
+	store.mu.Unlock()
+
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/send", strings.NewReader(`{"prompt":"hi"}`))
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+
+	require.NotContains(t, buf.String(), "assignment to entry in nil map",
+		"getUserController must initialise nil controller maps: %s", buf.String())
+	require.NotContains(t, buf.String(), "panic serving",
+		"no handler panic is acceptable on a struct-literal Server: %s", buf.String())
+	// The build error surfaces as a normal 500 with its cause, not a bare
+	// recovered-panic "internal server error".
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.Contains(t, rec.Body.String(), "creating controller",
+		"the real build error must reach the client: %s", rec.Body.String())
+
+	srv.ctrlMu.Lock()
+	defer srv.ctrlMu.Unlock()
+	require.NotNil(t, srv.controllers, "controllers map must be initialised by the handler")
+	require.NotNil(t, srv.pendingCtrls, "pendingCtrls map must be initialised by the handler")
+	require.Empty(t, srv.pendingCtrls, "a failed build must not stay pending")
+}
+
 func TestExpiredSessionEvictsController(t *testing.T) {
 	srv := newTestServer(t)
 

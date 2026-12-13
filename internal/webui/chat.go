@@ -56,6 +56,17 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	username := sess.Username
 
 	s.ctrlMu.Lock()
+	// A Server built as a struct literal (tests, embedders that do not call
+	// NewServer) has nil maps. Writing pendingCtrls/controllers then panics
+	// with "assignment to entry in nil map", which recoverMiddleware turns
+	// into a bare 500 with only a log line to show for it (ding-9adcd13a).
+	// Initialise them here, the way modelCache already is.
+	if s.controllers == nil {
+		s.controllers = make(map[string]*userController)
+	}
+	if s.pendingCtrls == nil {
+		s.pendingCtrls = make(map[string]*controllerBuild)
+	}
 	s.reapControllersLocked()
 	if uc, ok := s.controllers[cookie.Value]; ok && uc.ctrl != nil {
 		s.ctrlMu.Unlock()
