@@ -253,3 +253,99 @@ func TestWithoutSystemMessagesDirect(t *testing.T) {
 	assert.Equal(t, []provider.Message{{Role: "user", Content: "u"}}, got)
 	assert.Empty(t, engine.WithoutSystemMessages(nil))
 }
+
+// A stream that fails after producing text must keep that text as an
+// assistant message: the user's turn is not left dangling and OnTurnAborted
+// fires instead of OnTurnEnd.
+func TestRunAbortedTurnKeepsPartialReply(t *testing.T) {
+	base := []provider.Message{
+		{Role: "user", Content: "earlier"},
+		{Role: "assistant", Content: "old reply"},
+	}
+	fp := &fakeProvider{err: &provider.PartialError{
+		Content: "half an ans",
+		Err:     context.Canceled,
+	}}
+
+	var (
+		abortedMsgs  []provider.Message
+		abortedErr   error
+		abortedCalls int
+		endCalls     int
+	)
+
+	content, msgs, err := engine.Run(context.Background(), fp, nil, base, "hello", engine.Options{
+		Model: config.ModelConfig{ModelID: "m"},
+		OnTurnEnd: func(msgs []provider.Message) error {
+			endCalls++
+			return nil
+		},
+		OnTurnAborted: func(msgs []provider.Message, runErr error) error {
+			abortedCalls++
+			abortedMsgs = msgs
+			abortedErr = runErr
+			return nil
+		},
+	})
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, "half an ans", content)
+
+	// Transcript: history + user message + partial assistant reply.
+	require.Len(t, msgs, 4)
+	assert.Equal(t, "user", msgs[2].Role)
+	assert.Equal(t, "hello", msgs[2].Content)
+	assert.Equal(t, "assistant", msgs[3].Role)
+	assert.Equal(t, "half an ans", msgs[3].Content)
+
+	// Abort hook fired with that transcript; the success hook did not.
+	assert.Equal(t, 1, abortedCalls)
+	assert.Equal(t, 0, endCalls)
+	assert.Equal(t, msgs, abortedMsgs)
+	assert.ErrorIs(t, abortedErr, context.Canceled)
+
+	// Base slice untouched.
+	require.Len(t, base, 2)
+}
+
+// A failure with no partial content keeps the old behaviour: plain error, no
+// assistant message, no abort hook.
+func TestRunAbortedTurnWithoutPartialContent(t *testing.T) {
+	fp := &fakeProvider{err: errors.New("connection refused")}
+	abortedCalls := 0
+
+	content, msgs, err := engine.Run(context.Background(), fp, nil, nil, "hello", engine.Options{
+		OnTurnAborted: func(msgs []provider.Message, runErr error) error {
+			abortedCalls++
+			return nil
+		},
+	})
+
+	require.Error(t, err)
+	assert.Empty(t, content)
+	require.Len(t, msgs, 1) // user message only
+	assert.Equal(t, "user", msgs[0].Role)
+	assert.Equal(t, 0, abortedCalls)
+}
+
+// The original failure must survive a failing abort hook.
+func TestRunAbortedHookErrorKeepsOriginalError(t *testing.T) {
+	fp := &fakeProvider{err: &provider.PartialError{
+		Content: "part",
+		Err:     context.Canceled,
+	}}
+
+	content, msgs, err := engine.Run(context.Background(), fp, nil, nil, "hello", engine.Options{
+		OnTurnAborted: func(msgs []provider.Message, runErr error) error {
+			return errors.New("disk full")
+		},
+	})
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.ErrorContains(t, err, "disk full")
+	assert.Equal(t, "part", content)
+	require.Len(t, msgs, 2)
+	assert.Equal(t, "part", msgs[1].Content)
+}

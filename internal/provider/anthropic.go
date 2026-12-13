@@ -364,6 +364,11 @@ func (p *anthropicProvider) streamCompletion(ctx context.Context, body anthropic
 		return nil
 	})
 	if err != nil {
+		// Reassemble whatever text arrived before the failure so the caller
+		// can persist the partial reply the user already watched stream.
+		if partial := anthropicBlocksText(blocks, order); partial != "" {
+			return CompletionResponse{Content: partial}, &PartialError{Content: partial, Err: err}
+		}
 		return CompletionResponse{}, err
 	}
 
@@ -390,4 +395,19 @@ func (p *anthropicProvider) streamCompletion(ctx context.Context, body anthropic
 		return CompletionResponse{}, fmt.Errorf("anthropic returned no content")
 	}
 	return result, nil
+}
+
+// anthropicBlocksText concatenates the text of all text blocks recorded so
+// far, in stream order. Used to salvage a partial reply after a mid-stream
+// failure.
+func anthropicBlocksText(blocks map[int]*anthropicBlock, order []int) string {
+	var sb strings.Builder
+	for _, idx := range order {
+		b, ok := blocks[idx]
+		if !ok || b.Type != "text" {
+			continue
+		}
+		sb.WriteString(b.Text)
+	}
+	return sb.String()
 }

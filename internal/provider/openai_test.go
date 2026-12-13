@@ -2,6 +2,11 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -146,4 +151,64 @@ func TestOpenAIProvider_Complete_ContextCancellation(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.True(t, strings.Contains(err.Error(), "context") || strings.Contains(err.Error(), "canceled"))
+}
+
+// A stream that dies after delivering text must hand back what the user
+// already saw, wrapped in a PartialError, so a stopped turn keeps its partial
+// reply instead of discarding it.
+func TestOpenAIProvider_Complete_StreamingPartialOnFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			return
+		}
+		for _, chunk := range []string{"Half", " an"} {
+			payload := map[string]interface{}{
+				"id":     "chunk-1",
+				"object": "chat.completion.chunk",
+				"choices": []map[string]interface{}{{
+					"index": 0,
+					"delta": map[string]string{"content": chunk},
+				}},
+			}
+			data, err := json.Marshal(payload)
+			if err != nil {
+				return
+			}
+			fmt.Fprintf(w, "data: %s\n\n", data)
+			flusher.Flush()
+		}
+		// Hold the stream open (no [DONE]) until the client aborts.
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	prov, err := newOpenAICompatible("openai", newMockProviderConfig("openai", srv.URL))
+	require.NoError(t, err)
+
+	var chunks []string
+	resp, err := prov.Complete(ctx, CompletionRequest{
+		Messages: []Message{{Role: "user", Content: "Hello"}},
+		Model:    config.ModelConfig{ModelID: "gpt-4o"},
+		Stream:   true,
+		StreamFunc: func(chunk string) {
+			chunks = append(chunks, chunk)
+			if len(chunks) == 2 {
+				cancel()
+			}
+		},
+	})
+
+	require.Error(t, err)
+	var partial *PartialError
+	require.True(t, errors.As(err, &partial), "want PartialError, got %v", err)
+	assert.Equal(t, "Half an", partial.Content)
+	assert.Equal(t, []string{"Half", " an"}, chunks)
+	assert.Equal(t, "Half an", resp.Content)
+	assert.ErrorIs(t, err, context.Canceled)
 }

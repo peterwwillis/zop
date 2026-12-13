@@ -383,6 +383,11 @@ func (p *googleProvider) streamCompletion(ctx context.Context, gReq googleReques
 		return nil
 	})
 	if err != nil {
+		// Keep the text that already streamed to the caller so a stopped turn
+		// persists the partial reply instead of losing it.
+		if result.Content != "" {
+			return CompletionResponse{Content: result.Content}, &PartialError{Content: result.Content, Err: err}
+		}
 		return CompletionResponse{}, err
 	}
 	if result.Content == "" && len(result.ToolCalls) == 0 {

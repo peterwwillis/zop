@@ -67,6 +67,11 @@ type Options struct {
 	// OnTurnEnd, when non-nil, is called with the final transcript after a
 	// successful turn. Returning an error fails the run.
 	OnTurnEnd func(messages []provider.Message) error
+	// OnTurnAborted, when non-nil, is called with the transcript after a
+	// turn failed mid-stream, once the partial assistant reply has been
+	// appended to it. Returning an error is reported to the caller together
+	// with the original failure. OnTurnEnd is NOT called in that case.
+	OnTurnAborted func(messages []provider.Message, err error) error
 
 	Hooks
 }
@@ -119,6 +124,10 @@ func WithoutSystemMessages(history []provider.Message) []provider.Message {
 // completion/tool-call loop under the round cap, and returns the final
 // assistant content together with the full updated transcript. The base slice
 // is never mutated. maxRounds semantics follow Options.MaxToolRounds.
+//
+// When a streaming completion fails after producing text, the returned
+// transcript includes that partial text as an assistant message (the run still
+// returns an error) so the caller can persist a stopped turn.
 func Run(ctx context.Context, prov provider.Provider, reg Registry, base []provider.Message, prompt string, opts Options) (string, []provider.Message, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
@@ -156,6 +165,23 @@ func Run(ctx context.Context, prov provider.Provider, reg Registry, base []provi
 			Tools:      tools,
 		})
 		if err != nil {
+			// A stream that failed after producing text reports a
+			// PartialError. Keep that text as an assistant message so the
+			// user's turn is not left dangling and the reply they already
+			// watched survives a reload.
+			var partial *provider.PartialError
+			if errors.As(err, &partial) && strings.TrimSpace(partial.Content) != "" {
+				messages = append(messages, provider.Message{
+					Role:    "assistant",
+					Content: partial.Content,
+				})
+				lastContent = partial.Content
+				if opts.OnTurnAborted != nil {
+					if hookErr := opts.OnTurnAborted(messages, err); hookErr != nil {
+						return lastContent, messages, fmt.Errorf("%w (persisting partial turn: %v)", err, hookErr)
+					}
+				}
+			}
 			return lastContent, messages, err
 		}
 

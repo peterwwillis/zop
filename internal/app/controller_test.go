@@ -767,3 +767,69 @@ func TestControllerSwitchToCorruptSessionFile(t *testing.T) {
 	_, err = os.Stat(filepath.Join(sessionDir, stored+".json.corrupt"))
 	require.NoError(t, err, "damaged file should be quarantined after the switch")
 }
+
+// A turn stopped mid-stream must persist what the user already watched: the
+// session file ends with the user message plus the partial assistant reply,
+// so a reload does not show a dangling unanswered user turn
+// (ding-04926f62).
+func TestSendPromptAbortedTurnPersistsPartialReply(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	sessionDir := filepath.Join(t.TempDir(), "sessions")
+	controller, err := NewController(configPath, "stop-test", "", WithSessionDir(sessionDir))
+	require.NoError(t, err)
+	defer func() { _ = controller.Close() }()
+
+	mockProv := &MockProvider{
+		CompleteFunc: func(ctx context.Context, req provider.CompletionRequest) (provider.CompletionResponse, error) {
+			// Simulate the client aborting a stream after some text arrived.
+			if req.StreamFunc != nil {
+				req.StreamFunc("partial ")
+				req.StreamFunc("answer")
+			}
+			return provider.CompletionResponse{Content: "partial answer"},
+				&provider.PartialError{Content: "partial answer", Err: context.Canceled}
+		},
+	}
+	controller.SetProvider(mockProv)
+
+	resp, err := controller.SendPrompt(context.Background(), "hello", func(string) {})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, "partial answer", resp)
+
+	// In-memory transcript ends with user + partial assistant.
+	msgs := controller.Messages()
+	require.GreaterOrEqual(t, len(msgs), 2)
+	last := msgs[len(msgs)-1]
+	assert.Equal(t, "assistant", last.Role)
+	assert.Equal(t, "partial answer", last.Content)
+	assert.Equal(t, "user", msgs[len(msgs)-2].Role)
+	assert.Equal(t, "hello", msgs[len(msgs)-2].Content)
+
+	// The same must be on disk.
+	path := filepath.Join(sessionDir, controller.CurrentSession()+".json")
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err, "session file should exist after an aborted turn")
+
+	var onDisk []provider.Message
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var m provider.Message
+		require.NoError(t, json.Unmarshal([]byte(line), &m))
+		onDisk = append(onDisk, m)
+	}
+	require.GreaterOrEqual(t, len(onDisk), 2)
+	assert.Equal(t, "user", onDisk[len(onDisk)-2].Role)
+	assert.Equal(t, "hello", onDisk[len(onDisk)-2].Content)
+	assert.Equal(t, "assistant", onDisk[len(onDisk)-1].Role)
+	assert.Equal(t, "partial answer", onDisk[len(onDisk)-1].Content)
+}

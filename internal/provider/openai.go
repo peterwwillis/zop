@@ -249,7 +249,14 @@ func (p *openAICompatibleProvider) streamCompletion(ctx context.Context, req ope
 			if err == io.EOF {
 				break
 			}
-			return CompletionResponse{}, fmt.Errorf("openai stream recv: %w", err)
+			err = fmt.Errorf("openai stream recv: %w", err)
+			// Keep what the user already saw: report the accumulated text
+			// alongside the failure so the caller can persist a partial
+			// reply instead of dropping the whole turn.
+			if full != "" {
+				return CompletionResponse{Content: full}, &PartialError{Content: full, Err: err}
+			}
+			return CompletionResponse{}, err
 		}
 		if len(chunk.Choices) == 0 {
 			continue

@@ -759,6 +759,13 @@ func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc f
 			return nil
 		},
 		OnTurnEnd: commit,
+		// A turn stopped mid-stream still commits: the engine appends the
+		// partial assistant reply to the transcript before calling this, so
+		// the user message is never left dangling and the text the user
+		// watched survives a reload.
+		OnTurnAborted: func(messages []provider.Message, _ error) error {
+			return commit(messages)
+		},
 		Hooks: zopengine.Hooks{
 			OnToolRound: func() {
 				if streamFunc != nil {
@@ -768,7 +775,9 @@ func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc f
 		},
 	})
 	if err != nil {
-		return "", err
+		// content carries the partial reply of an aborted turn (empty for
+		// failures that produced no text); the caller still gets the error.
+		return content, err
 	}
 	return content, nil
 }
