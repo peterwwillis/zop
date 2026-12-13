@@ -89,12 +89,133 @@ func TestFolderStorePerUserIsolation(t *testing.T) {
 	require.Equal(t, "projects", fs.GetFolder("bob", "work"))
 }
 
-func TestFolderStoreLoadErrors(t *testing.T) {
-	tmp := t.TempDir()
-	path := filepath.Join(tmp, "bad.json")
+// Regression (ding-03a6308f): a store file holding the literal "null" loaded
+// with a nil assignments map, so the next SetFolder - reachable from
+// POST /api/sessions/{name}/move - panicked with "assignment to entry in nil
+// map". The store must come up empty and usable instead.
+func TestFolderStoreNullFileDoesNotPanic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "folders.json")
+	require.NoError(t, os.WriteFile(path, []byte("null"), 0600))
+
+	fs, err := newFolderStore(path)
+	require.NoError(t, err)
+	assert.Empty(t, fs.ListFolders("alice"))
+
+	require.NotPanics(t, func() {
+		assert.NoError(t, fs.SetFolder("alice", "work", "projects"))
+	})
+	assert.Equal(t, "projects", fs.GetFolder("alice", "work"))
+
+	// The result must be persisted in a shape that reloads, not "null" maps.
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `"assignments": null`)
+
+	fs2, err := newFolderStore(path)
+	require.NoError(t, err)
+	assert.Equal(t, "projects", fs2.GetFolder("alice", "work"))
+	assert.Equal(t, []string{"projects"}, fs2.ListFolders("alice"))
+}
+
+// A structured store may also carry a null map (written by an older save that
+// serialised a nil map), keeping its folders. Both maps must be usable.
+func TestFolderStoreNullAssignmentsWithFolders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "folders.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"assignments": null, "folders": {"alice": ["media"]}}`), 0600))
+
+	fs, err := newFolderStore(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"media"}, fs.ListFolders("alice"))
+
+	require.NotPanics(t, func() {
+		assert.NoError(t, fs.SetFolder("alice", "work", "media"))
+	})
+	assert.Equal(t, "media", fs.GetFolder("alice", "work"))
+}
+
+// An empty (or whitespace-only) store file is not corrupt: it holds no data,
+// so the store starts empty and the next save rewrites it.
+func TestFolderStoreEmptyFileStartsEmpty(t *testing.T) {
+	for _, content := range []string{"", "\n  \n"} {
+		path := filepath.Join(t.TempDir(), "folders.json")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+
+		fs, err := newFolderStore(path)
+		require.NoError(t, err)
+		assert.Empty(t, fs.ListFolders("alice"))
+
+		require.NotPanics(t, func() {
+			assert.NoError(t, fs.SetFolder("alice", "work", "projects"))
+		})
+		assert.Equal(t, "projects", fs.GetFolder("alice", "work"))
+	}
+}
+
+// quarantinedStoreSuffix is the on-disk marker of a quarantined store file. It
+// is spelled out here (rather than referring to the production constant) so the
+// test states the contract a user sees on disk.
+const quarantinedStoreSuffix = ".corrupt"
+
+// A store file that is neither format is quarantined instead of failing the
+// load: the damaged bytes are kept for inspection and the store starts empty.
+func TestFolderStoreCorruptFileQuarantined(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "folders.json")
+	const broken = `{"alice/work": `
+	require.NoError(t, os.WriteFile(path, []byte(broken), 0600))
+
+	fs, err := newFolderStore(path)
+	require.NoError(t, err, "a corrupt folder store must not fail the caller's boot")
+	assert.Empty(t, fs.ListFolders("alice"))
+
+	kept, err := os.ReadFile(path + quarantinedStoreSuffix)
+	require.NoError(t, err, "corrupt store bytes must be preserved")
+	assert.Equal(t, broken, string(kept))
+	_, err = os.Stat(path)
+	assert.True(t, os.IsNotExist(err), "the corrupt store must be moved out of the way")
+
+	// The store keeps working and rewrites a valid file.
+	require.NotPanics(t, func() {
+		assert.NoError(t, fs.SetFolder("alice", "work", "projects"))
+	})
+	fs2, err := newFolderStore(path)
+	require.NoError(t, err)
+	assert.Equal(t, "projects", fs2.GetFolder("alice", "work"))
+
+	// A second damaged file must not overwrite the first quarantine.
 	require.NoError(t, os.WriteFile(path, []byte("not json"), 0600))
-	_, err := newFolderStore(path)
-	require.Error(t, err)
+	_, err = newFolderStore(path)
+	require.NoError(t, err)
+	quarantined, err := filepath.Glob(path + quarantinedStoreSuffix + "*")
+	require.NoError(t, err)
+	assert.Len(t, quarantined, 2, "every damaged store file must be preserved: %v", quarantined)
+}
+
+// The panic was reachable from POST /api/sessions/{name}/move, so guard the
+// handler path end to end: with a "null" store on disk the move must succeed.
+func TestSessionMoveWithNullFolderStore(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+
+	// Reproduce the on-disk state that used to panic.
+	require.NoError(t, os.WriteFile(srv.folderStore.path, []byte("null"), 0600))
+	fs, err := newFolderStore(srv.folderStore.path)
+	require.NoError(t, err)
+	srv.folderStore = fs
+
+	post := func(path string, body map[string]string) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(body)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
+		req.AddCookie(cookie)
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	require.Equal(t, http.StatusOK, post("/api/sessions", map[string]string{"name": "movable"}).Code)
+	rec := post("/api/sessions/movable/move", map[string]string{"folder": "projects"})
+	require.Equal(t, http.StatusOK, rec.Code, "move must not panic: %s", rec.Body.String())
+
+	assert.Contains(t, srv.folderStore.ListFolders("admin"), "projects")
 }
 
 // M20: POST /api/folders must persist the folder, not just echo it back.

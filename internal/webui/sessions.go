@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	zopapp "github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/chat"
@@ -53,28 +55,88 @@ func newFolderStore(path string) (*FolderStore, error) {
 		return nil, err
 	}
 
-	var file folderStoreFile
-	if err := json.Unmarshal(data, &file); err == nil && (file.Assignments != nil || file.Folders != nil) {
-		if file.Assignments != nil {
-			store.assignments = file.Assignments
-		}
-		for user, list := range file.Folders {
-			set := make(map[string]bool)
-			for _, f := range list {
-				set[f] = true
-			}
-			store.folders[user] = set
-		}
+	// An empty or whitespace-only file holds no data (e.g. an interrupted
+	// write), so start with an empty store instead of calling it corrupt.
+	if len(bytes.TrimSpace(data)) == 0 {
 		return store, nil
 	}
 
-	// Legacy format: flat "<user>/<session>" -> folder map.
+	if err := store.decode(data); err != nil {
+		// The file matches neither store format. Do not fail the caller's
+		// boot: move the damaged bytes aside and start with an empty store,
+		// the same recovery used for corrupt session files.
+		quarantineFolderStoreFile(path, err)
+		return store, nil
+	}
+	// Files written by older versions (or by a save that serialised a nil map
+	// as "null") decode with nil maps. Re-initialise them, because SetFolder
+	// would otherwise panic with "assignment to entry in nil map".
+	store.ensureMaps()
+	return store, nil
+}
+
+// decode fills the store with the contents of data. The structured format is
+// tried first; anything else is read as the legacy flat "<user>/<session>" ->
+// folder map. It returns an error only when data matches neither shape.
+func (f *FolderStore) decode(data []byte) error {
+	var file folderStoreFile
+	if err := json.Unmarshal(data, &file); err == nil && (file.Assignments != nil || file.Folders != nil) {
+		if file.Assignments != nil {
+			f.assignments = file.Assignments
+		}
+		for user, list := range file.Folders {
+			set := make(map[string]bool, len(list))
+			for _, folder := range list {
+				set[folder] = true
+			}
+			f.folders[user] = set
+		}
+		return nil
+	}
+
+	// Legacy format: flat "<user>/<session>" -> folder map. A literal "null"
+	// decodes into a nil map here, which is re-initialised by ensureMaps.
 	var legacy map[string]string
 	if err := json.Unmarshal(data, &legacy); err != nil {
-		return nil, fmt.Errorf("parsing folder store: %w", err)
+		return fmt.Errorf("parsing folder store: %w", err)
 	}
-	store.assignments = legacy
-	return store, nil
+	if legacy != nil {
+		f.assignments = legacy
+	}
+	return nil
+}
+
+// ensureMaps replaces nil maps with empty ones so no operation can panic on
+// them and so a save never persists "null" maps again.
+func (f *FolderStore) ensureMaps() {
+	if f.assignments == nil {
+		f.assignments = make(map[string]string)
+	}
+	if f.folders == nil {
+		f.folders = make(map[string]map[string]bool)
+	}
+}
+
+// folderStoreCorruptSuffix is appended to a folder store file that could not
+// be decoded, so the damaged bytes are kept for inspection.
+const folderStoreCorruptSuffix = ".corrupt"
+
+// quarantineFolderStoreFile moves an undecodable store file to
+// <path>.corrupt, or <path>.corrupt-<unix-nano> when a previous quarantine is
+// already there, so every damaged file is preserved. A failed rename is logged
+// and ignored: the file was unusable either way, and returning an error here
+// would reintroduce the boot failure this recovery exists to prevent.
+func quarantineFolderStoreFile(path string, cause error) string {
+	dst := path + folderStoreCorruptSuffix
+	if _, err := os.Stat(dst); err == nil {
+		dst = fmt.Sprintf("%s%s-%d", path, folderStoreCorruptSuffix, time.Now().UnixNano())
+	}
+	if err := os.Rename(path, dst); err != nil {
+		log.Printf("[webui] corrupt folder store %q could not be quarantined: %v", path, err)
+		return ""
+	}
+	log.Printf("[webui] quarantined corrupt folder store %q as %q: %v", path, dst, cause)
+	return dst
 }
 
 func (f *FolderStore) save() error {
@@ -119,6 +181,9 @@ func (f *FolderStore) CreateFolder(user, folder string) error {
 	if folder == "" {
 		return fmt.Errorf("folder name required")
 	}
+	if f.folders == nil {
+		f.folders = make(map[string]map[string]bool)
+	}
 	if f.folders[user] == nil {
 		f.folders[user] = make(map[string]bool)
 	}
@@ -129,6 +194,7 @@ func (f *FolderStore) CreateFolder(user, folder string) error {
 func (f *FolderStore) SetFolder(user, session, folder string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.ensureMaps()
 	key := folderKey(user, session)
 	if folder == "" {
 		delete(f.assignments, key)
