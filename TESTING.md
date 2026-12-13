@@ -1,165 +1,227 @@
-# Zop Testing Plan
+# Testing zop
 
-This document defines how all features of `zop` are tested. Every feature listed in [DESIGN.md](DESIGN.md) must have corresponding tests.
+How the test suites are built, where they run, and what each one needs. The
+commands below are the ones that actually exist in the [Makefile](Makefile),
+[scripts/](scripts/) and [.github/workflows/test.yml](.github/workflows/test.yml).
 
-## Philosophy
-
-1. **All features must have tests.** No exceptions.
-2. **All tests run in Docker.** The test scripts build a Docker image and execute tests inside containers.
-3. **Fast unit tests first, then integration, then E2E.** Simpler bugs are caught quicker.
-4. **Mock backends for speed, real LLM backends for validation.**
-5. **Deterministic tests.** No flakiness.
-6. **Audio hardware is optional.** Voice tests detect missing hardware and skip gracefully.
-
----
-
-## Test Architecture
-
-### Docker-Based Test Execution
-
-The project uses a **multi-stage `Dockerfile`** that compiles C++ libraries (`whisper.cpp`, `sherpa-onnx`). Test scripts build the image and run containers with the project source code mounted as a volume.
-
-```
-┌─────────────────────────────────────────┐
-│  Docker Host                            │
-│  - test scripts (bash)                  │
-│  - source code mounted into containers  │
-└─────────────────────────────────────────┘
-            │ docker run -v $(pwd):/test
-            ▼
-┌─────────────────────────────────────────┐
-│  zop Test Container                     │
-│  - whisper.cpp + sherpa-onnx libs       │
-│  - Go toolchain                         │
-│  - Node.js + @playwright/test           │
-│  - source code mounted at /test         │
-│  - runs go test / npx playwright test   │
-└─────────────────────────────────────────┘
-```
-
-This means:
-- Libraries are compiled **once** per image build, not per test run
-- Tests execute against the **mounted source code** inside the container
-- CI/CD can cache the library-compilation layers
-- The host filesystem is never modified by tests (temp dirs are inside the container)
-
-### Configuration
-
-All test configuration lives in `.env` (committed defaults) and `.env.local` (your overrides, gitignored):
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `ZOP_DOCKER_CONTEXT` | Docker context for all commands | `default` |
-| `ZOP_DOCKER_NETWORK` | Docker network for test services | `ai-agent-lab` |
-| `ZOP_WEB_PORT` | Host port for zop web UI during E2E | `18580` |
-| `ZOP_TEST_LLM_URL` | LLM endpoint for integration tests | `http://localhost:11400/v1` |
-| `ZOP_TEST_MODEL` | Default model for integration tests | `unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL` |
-| `PLAYWRIGHT_WS_URI` | Playwright browser server WebSocket | `http://localhost:3000/ws` |
-| `ZOP_E2E_DOCKER_CONTEXT` | Docker context for E2E network | `colima-ai-agent-1` |
-| `ZOP_E2E_NETWORK` | Docker network name for E2E services | `ai-agent-lab` |
-| `ZOP_E2E_PLAYWRIGHT_WS` | Playwright WS from inside Docker | `http://172.20.0.21:3000/ws` |
-| `ZOP_E2E_WEB_PORT` | Host port for zop web UI in E2E | `18580` |
-| `ZOP_E2E_LLM_URL` | LLM endpoint from inside Docker | `http://host.docker.internal:11400/v1` |
-| `ZOP_E2E_MODEL` | Model for E2E tests | `unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL` |
-
-Copy `.env` to `.env.local` and customize:
+## Quick start
 
 ```bash
-cp .env .env.local
-# edit .env.local
+make whisper-fetch tts-fetch   # once per clone: see "Vendored trees" below
+make test-unit                 # the one command for the unit suite
 ```
 
-Scripts automatically source `.env` and `.env.local` if present.
+`make test-unit` is the single local entry point for the Go unit tests. It
+builds the `test` stage of the [Dockerfile](Dockerfile) and runs
 
-### Docker vs Host Networking
-
-Services (llama-swap, Playwright browser) are **on the host**, not in the `ai-agent-lab` network. This means the URL to reach them changes depending on where the client is:
-
-| Service | From host | From inside Docker container |
-|---------|-----------|------------------------------|
-| Playwright browser WS | `ws://localhost:3000/ws` | `ws://host.docker.internal:3000/ws` |
-| llama-swap LLM | `http://localhost:11400/v1` | `http://host.docker.internal:11400/v1` |
-| zop web UI | `http://localhost:18580` | `http://localhost:18580` (port-forwarded) or `http://zop-e2e-server:8080` |
-
-In CI, export the Docker-side URLs so scripts pass them into containers. On your local machine, the host-side URLs in `.env` work for everything running directly. The `playwright-tests/test-config.toml` is a dedicated config for E2E tests with `base_url` set to the Docker-side URL so the zop container can reach llama-swap.
-
-### Audio Hardware in Docker
-
-For voice I/O tests, the test container can be started with:
-
-```bash
-docker run --device /dev/snd --group-add audio ...
+```
+go test -tags "whisper tts" -count=1 ./...
 ```
 
-Tests detect missing hardware via:
-- Checking `/dev/snd/controlC0` existence
-- Catching `malgo` initialization errors
-- Calling `t.Skip()` with a descriptive message
+inside the container, with the checkout bind-mounted at `/test`.
 
-In CI environments without audio hardware, voice tests are skipped automatically.
+**Docker is required.** `make test-unit` talks to a Docker daemon (the context
+named by `ZOP_DOCKER_CONTEXT` in `.env`) and nothing falls back to the host
+when it is missing.
 
----
+**Never run `go test` on the host machine.** This is a hard project rule (see
+[AGENTS.md](AGENTS.md)): the CGO voice libraries, the audio stack and the
+temp-dir layout only match inside the test image, so a host run proves nothing
+and leaves stray binaries behind. Use `make test-unit`.
 
-## Test Execution Order
+The one exception is `make test-host`, which runs the same `go test` on the
+host and expects `whisper.cpp` and `sherpa-onnx` to be already built locally
+(it will fetch and compile them if they are not). Use it only for that case,
+not as a substitute for the Docker run.
 
-Tests are organized into **three passes**, run sequentially:
-
-| Pass | Name | Duration | What Runs |
-|------|------|----------|-----------|
-| 1 | **Unit Tests** | ~30–60 sec | All Go `*_test.go` with mock providers. No network. No Docker services. |
-| 2 | **Integration Tests** | ~2–5 min | Tests against real LLM backend (if `ZOP_TEST_LLM_URL` is reachable). |
-| 3 | **E2E Tests** | ~1–2 min | Playwright browser tests against running Web UI. |
-
-Run all three passes with:
+Other useful targets:
 
 ```bash
-make test
+make vet                                    # go vet with the default tags
+BUILD_TAGS="" CGO_ENABLED=0 make vet        # go vet without the voice tags
+make test TEST_ARGS="-race -coverprofile=cov.out"   # unit pass with race+coverage
+make test BUILD_TAGS="" CGO_ENABLED=0               # unit pass without voice
 ```
 
-Run individual passes with:
+## How the Docker test path works
+
+The `test` stage of the Dockerfile is a Debian image with:
+
+- `build-essential`, `libasound2-dev`, `ffmpeg`, `pkg-config`, `nodejs`, `npm`,
+  `golang-go`
+- the statically linked `whisper.cpp` and `sherpa-onnx` libraries baked in by
+  earlier build stages, with `CGO_CFLAGS`/`CGO_LDFLAGS` pointing at them
+- `CGO_ENABLED=1` and `BUILD_TAGS` from the build arg (default `whisper tts`)
+- `@playwright/test` installed under `/playwright-tests`, plus
+  `/playwright/run.sh`
+
+Every test script builds that stage itself (`docker build --target test`) and
+then runs it with the checkout mounted at `/test`, so editing a `_test.go` file
+is picked up without rebuilding the libraries. `docker --cap-drop ALL
+--security-opt no-new-privileges:true` is used by `scripts/test-unit.sh` and
+`scripts/test-all.sh`.
+
+Scripts source `.env` (committed defaults) and then `.env.local` (yours,
+gitignored), so a variable can be overridden without editing the scripts.
+Variables the scripts read:
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `ZOP_DOCKER_CONTEXT` | every script | Docker context (`default` if unset) |
+| `ZOP_TEST_IMAGE` | every script | Test image tag to build/reuse |
+| `ZOP_DOCKER_NETWORK` | `test-all.sh`, `test-integration.sh`, `test-e2e.sh` | Network that joins the containers |
+| `ZOP_WEB_PORT` | `test-all.sh`, `test-e2e.sh` | Host port for the `zop web` under test |
+| `ZOP_TEST_LLM_URL`, `ZOP_TEST_MODEL` | `test-all.sh`, `test-integration.sh` | LLM endpoint/model for the integration pass |
+| `PLAYWRIGHT_WS_URI` | `test-all.sh`, `test-e2e.sh`, `playwright.config.ts` | Playwright browser server (`ws://host:port/path`) |
+| `PLAYWRIGHT_CONTAINER_NAME` | `test-all.sh`, `test-e2e.sh` | Container name to check for (`playwright`) |
+| `ZOP_E2E_DOCKER_CONTEXT`, `ZOP_E2E_NETWORK`, `ZOP_E2E_PLAYWRIGHT_WS`, `ZOP_E2E_WEB_PORT`, `ZOP_E2E_LLM_URL`, `ZOP_E2E_MODEL` | `test-playwright.sh` | Its own docker-compose style setup |
+
+`BUILD_TAGS` (default `whisper tts`) and `TEST_ARGS` are forwarded to the
+in-container `go test` by `scripts/test-all.sh`; `TEST_ARGS` is how you add
+`-race`, `-coverprofile` or `-run`.
+
+## Vendored trees
+
+`internal/whisper/whisper.cpp` and `internal/tts/_lib` are **gitignored**, but
+the Dockerfile `COPY`s both unconditionally in every stage that needs the
+checkout. A fresh clone therefore dies in `docker build` with an opaque
+`COPY failed: ... no such file or directory`.
+
+Fetch and compile them once:
 
 ```bash
-bash scripts/test-unit.sh        # Pass 1 only
-bash scripts/test-integration.sh # Pass 2 only
-bash scripts/test-e2e.sh         # Pass 3 only
+make whisper-fetch
+make tts-fetch
 ```
 
----
+Every test script runs [scripts/lib/check-vendored-trees.sh](scripts/lib/check-vendored-trees.sh)
+before `docker build` and exits with the exact instruction above if either tree
+is missing. The check never downloads anything — fetching stays with the make
+targets.
 
-## Pass 1: Unit Tests (Fast)
+## The local passes: `make test`
 
-Every internal package must have comprehensive unit tests. Unit tests use **mock HTTP servers** to simulate AI provider APIs. No real network calls are made.
+`make test` runs [scripts/test-all.sh](scripts/test-all.sh), which prints a
+banner saying it is the **local full-stack path only**: it wants a colima
+Docker context, a pre-started Playwright browser server and usually a live LLM.
 
-### Test Coverage Requirements
+| Pass | Runs | Skips when |
+|---|---|---|
+| 1. Unit | `go test -tags "$BUILD_TAGS" -count=1 $TEST_ARGS ./...` in the test image | never |
+| 2. Integration | `go test ... -run 'Integration\|LLM\|Provider' -v ./...` with `ZOP_TEST_LLM_URL`/`ZOP_TEST_MODEL` in the environment | `ZOP_TEST_LLM_URL` is empty or not reachable (a skip, not a failure) |
+| 3. E2E | `scripts/test-e2e.sh` (Playwright) | `PLAYWRIGHT_WS_URI` is unset or the Playwright container is not running |
 
-| Package | Target Coverage | Test Strategy |
-|---------|-----------------|---------------|
-| `internal/provider` | 100% | Mock HTTP server for OpenAI, Anthropic, Google providers. Test streaming, tool calls, model listing, error handling. |
-| `internal/cli` | 80%+ | Build binary, run every flag/subcommand combination. Capture stdout/stderr. Test config CRUD. Test chat session commands. |
-| `internal/config` | 90%+ | Test TOML parsing, default config generation, template resolution, agent/provider/model lookups. |
-| `internal/chat` | 90%+ | Test session save/load, metadata, auto-session naming, deletion, history preservation. |
-| `internal/app` | 80%+ | Test controller initialization, agent switching, provider switching, tool execution flow, message combining. |
-| `internal/tool` | 90%+ | Test registry, `run_command` execution, policy checker (allow/deny lists, tags, regex). |
-| `internal/mcp` | 80%+ | Test MCP client creation (stdio + SSE). Test with a mock stdio MCP server. |
-| `internal/webui` | 90%+ | Test all API endpoints with `httptest`. Test auth, chat, sessions, folders, settings, config save. |
-| `internal/whisper` | 70% | Test audio helpers. Add integration test with synthesized WAV data. Skip if no audio hardware. |
-| `internal/tts` | 70% | Test text sanitization, chunking. Add integration test with synthesized audio. Skip if no audio hardware. |
-| `internal/mobileui` | 60% | Test Fyne UI widgets (debounce entry). Screenshot test with `fyne` build tag. |
-
-### Mock Provider Server
-
-A reusable mock HTTP server simulates:
-- **OpenAI** `/v1/chat/completions` (streaming and non-streaming)
-- **Anthropic** `/v1/messages`
-- **Google** `/v1beta/models/...:generateContent`
-- **Ollama** `/api/chat`, `/api/tags`
-
-The mock server is defined in `internal/provider/mock_test.go` and used by provider tests and controller tests.
-
-### Running Unit Tests
+Each pass can be run alone:
 
 ```bash
-bash scripts/test-unit.sh
+make test-unit          # scripts/test-unit.sh  — pass 1 only
+make test-integration   # scripts/test-integration.sh — pass 2 only
+make test-e2e           # scripts/test-e2e.sh — pass 3 only
+make test-playwright    # scripts/test-playwright.sh — Playwright via its own images/volumes
+make test-cli           # scripts/test-cli.sh — CLI functional tests
+make test-image-build   # scripts/build-test-image.sh — build the image only
+```
+
+`scripts/test-unit.sh` is the simplest of them and the one to copy from when
+adding a new case: build the image, then one `docker run` with the checkout
+mounted.
+
+## CI pipeline
+
+[.github/workflows/test.yml](.github/workflows/test.yml) runs on `main` pushes
+and on every pull request. It never uses Docker for the Go suite, because none
+of the local scripts can pass on a hosted runner.
+
+### Job `test` — Go suite
+
+1. `make deps`
+2. ensures `ffmpeg` is present (`internal/webui` decodes generated audio with
+   it in the `tts` tagged run)
+3. **untagged pass:** `go vet ./...`, `CGO_ENABLED=0 go build ./...`,
+   `go test -race -coverprofile=coverage.out ./...`, `go tool cover
+   -func=coverage.out`, upload `coverage.out`
+4. fetches the vendored trees: `make whisper-fetch`, `make tts-fetch`
+5. **voice pass:** `CGO_ENABLED=1 go vet -tags "whisper tts" ./...`,
+   `CGO_ENABLED=1 go build -tags "whisper tts" ./...`, then
+   `go test -race -tags "whisper tts" -coverprofile=coverage-voice.out
+   ./internal/whisper/ ./internal/tts/ ./internal/webui/ ./internal/app/` and
+   uploads `coverage-voice.out`
+6. **Fyne pass:** `go test -tags fyne ./internal/mobileui/` and a headless
+   `go build -tags 'fyne ci' ./cmd/zop-mobile/`
+
+Only those four packages run with the voice tags: they hold the tag-gated test
+files (`whisper` in `internal/whisper`, `tts` in `internal/tts` and
+`internal/webui`, and `internal/app` where `controller_tts_stub_test.go` is
+`!tts` and so must also build with voice on). Everything else is covered by the
+untagged pass.
+
+### Job `webui-e2e` — Playwright, no LLM
+
+1. `CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/zop-e2e" ./cmd/zop`
+   (untagged: the voice packages compile to their stubs, no C++ trees needed)
+2. starts `zop web` on `127.0.0.1:8080` with
+   `playwright-tests/test-config.toml`, `ZOP_TEST_API_KEY=na`, and `HOME`/
+   `XDG_CONFIG_HOME` pointed at a scratch directory, then polls
+   `/api/health`
+3. provisions the credentials the specs use: reads the generated admin password
+   from the captured log, logs in with it, rotates it to the fixed e2e password
+   through `/api/password`
+4. starts a pinned `mcr.microsoft.com/playwright` browser server
+   (`playwright launch-server --browser chromium`, ws path `/ws`)
+5. runs only the specs that need no model, from `playwright-tests/`:
+
+   ```
+   npx playwright test \
+     tests/login.spec.ts \
+     tests/logout.spec.ts \
+     tests/theme.spec.ts \
+     tests/web-fixes.spec.ts \
+     --grep-invert "chat title with spaces"
+   ```
+
+6. uploads `playwright-tests/screenshots/` and stops both services
+
+Everything else in `playwright-tests/tests/` needs a live LLM and stays in the
+local passes.
+
+### Job `release-dry-run-*`
+
+On pull requests, the same workflow cross-builds the release binaries
+(`make build-bin` per GOOS/GOARCH, both with and without voice) and the Android
+APK (`make android-apk`) after the `test` job succeeds.
+
+### Release workflow
+
+[.github/workflows/release.yml](.github/workflows/release.yml) gates a release
+on `make vet BUILD_TAGS="whisper tts"` and `make test BUILD_TAGS="whisper tts"`.
+That is the same `scripts/test-all.sh`; on the runner the integration pass skips
+(no LLM) and the E2E pass skips (no browser server), so the gate is the unit
+pass.
+
+## Playwright E2E
+
+The config is [playwright-tests/playwright.config.ts](playwright-tests/playwright.config.ts):
+
+- `PLAYWRIGHT_WS_URI` is **required** — the config exits with an error when it
+  is unset, it does not launch a local browser
+- `ZOP_WEB_URL` is the base URL (default `http://localhost:8080`)
+- a `setup` project logs in once (`tests/auth.setup.ts`) and stores the session
+  cookie in `.auth/user.json`; the other specs reuse it, so the server keeps one
+  per-user controller instead of one per test
+- screenshots are written to `playwright-tests/screenshots/`
+
+The specs log in with the fixed credentials in
+[playwright-tests/fixtures.ts](playwright-tests/fixtures.ts)
+(`admin` / `e2e-test-password!2025`). The instance under test must accept them:
+on a fresh server the admin password is generated and printed once, so rotate it
+to that value (the web UI does this on first login, or CI does it through
+`/api/password`).
+
+### Running the full suite locally
+
+```bash
+bash scripts/start-playwright.sh      # starts the browser server from PLAYWRIGHT_DIR
+make test-e2e                         # or: make test-playwright, which manages its own volumes
 ```
 
 ### Web UI JavaScript Unit Tests (node --test)
@@ -218,102 +280,46 @@ part of the Docker test image passes, because they need no C++ libraries.
 
 ---
 
-## Pass 2: Integration Tests (Real LLM Backend)
+`scripts/start-playwright.sh` does `cd "${PLAYWRIGHT_DIR}"` and then runs
+`make up` (or `docker compose up -d`), so `PLAYWRIGHT_DIR` must name a directory
+that starts the Playwright browser server.
 
-Integration tests validate that `zop` works with **real** AI providers. They require a running LLM endpoint.
+`scripts/test-e2e.sh` starts `zop web` in a container on `ZOP_DOCKER_NETWORK`,
+waits for `/api/health`, and runs `/playwright/run.sh` with the WebSocket URI
+rewritten for container-to-host access. The full suite needs a live LLM, which
+is why CI runs only the no-LLM subset.
 
-### Test LLM Endpoint
+### Running the no-LLM subset locally
 
-The test suite checks for the `ZOP_TEST_LLM_URL` environment variable. If the endpoint is **not reachable**, Pass 2 prints a skip message and exits cleanly.
+Start `zop web` yourself, then run the same four specs CI runs.
 
-### Integration Test Scenarios
-
-1. **Provider connection** — Each provider (OpenAI-compatible, Anthropic, Google) sends a real prompt and verifies response structure.
-2. **Tool calling** — Test `run_command` tool with a real model that supports function calling.
-3. **Streaming** — Verify SSE-style streaming works end-to-end.
-4. **Model listing** — Test `/api/models` and provider model discovery.
-5. **Session persistence** — Create a session, send messages, resume it.
-6. **Config roundtrip** — Save config via web API, reload, verify values.
-
-### Running Integration Tests
-
-```bash
-# Ensure ZOP_TEST_LLM_URL is set in .env.local or exported
-export ZOP_TEST_LLM_URL="http://localhost:11400/v1"
-export ZOP_TEST_MODEL="unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL"
-
-bash scripts/test-integration.sh
-```
-
----
-
-## Pass 3: E2E Web UI Tests (Playwright)
-
-End-to-end tests verify the **web UI** through a real browser using Playwright.
-
-### Architecture
-
-```
-┌──────────────────────────── Host ──────────────────────────────┐
-│  llama-swap (port 11400)     Playwright Browser Server (3000)  │
-│                         ▲                         ▲            │
-│     host.docker.internal:11400      host.docker.internal:3000  │
-│                         │                         │            │
-└─────────────────────────┼─────────────────────────┼────────────┘
-                          │                         │
-            ┌─────────────┼─────────────────────────┼────────────┐
-            │             │     Docker (ai-agent-lab network)     │
-            │             ▼                         │            │
-            │  ┌─────────────────────┐              │            │
-            │  │  zop-e2e-server     │              │            │
-            │  │  (zop web --addr    │              ▼            │
-            │  │   :8080)            │  ┌──────────────────────┐ │
-            │  │  config mounted     │  │  zop Test Container  │ │
-            │  │  from test-config   │  │  - @playwright/test  │ │
-            │  │  .toml              │  │  - connects via WS   │ │
-            │  └────────┬────────────┘  └──────────┬───────────┘ │
-            │           │ HTTP:8080                 │            │
-            │           └──────────────────────────┘            │
-            └───────────────────────────────────────────────────┘
-```
-
-The Playwright browser server and llama-swap run **on the host**, not in Docker. The `zop-e2e-server` container reaches them via `host.docker.internal`. The test container is volume-mounted with the project source, so changes to test files are immediately visible. The `playwright-tests/test-config.toml` is mounted read-only into zop-e2e-server so it uses the correct LLM endpoint.
-
-### Playwright Test Scenarios
-
-| Test | Description |
-|------|-------------|
-| `login.spec.ts` | Login with default credentials (`admin`/`admin`). Verify redirect to chat. Test wrong password and session persistence. |
-| `chat.spec.ts` | Send a message, verify SSE streaming response appears in the chat area. Test stop button and clear chat. |
-| `sessions.spec.ts` | Create, rename, and delete sessions via the sidebar and chat title inline edit. |
-| `folders.spec.ts` | Create folders via prompt dialog. Move sessions between folders. |
-| `settings.spec.ts` | Open settings modal, verify all 8 tabs, toggle tools, save config. |
-| `agent-switch.spec.ts` | Verify agent select and provider select dropdowns are visible. |
-| `theme.spec.ts` | Toggle dark/light/auto theme cycle, verify `data-theme` attribute. |
-| `responsive.spec.ts` | Resize viewport to mobile, verify sidebar collapses/opens via toggle. |
-| `log-viewer.spec.ts` | Open log modal via status bar click, verify log output and monospace font. |
-| `tts.spec.ts` | Verify TTS button, auto-read toggle, settings TTS tab, Test Voice button, stream endpoints. |
-| `tts-debug.spec.ts` | TTS diagnostic: stream response headers, multi-text PCM validation, no client-side abort on Read Aloud. |
-| `session-persistence.spec.ts` | Session persistence across page reload, new chat saves current, switching preserves history. |
-| `mode-toggle.spec.ts` | Toggle between Agent/Manual mode, verify control visibility changes. |
-| `tools.spec.ts` | Open/close tools dropdown, verify toggle checkbox exists. |
-| `logout.spec.ts` | Login, verify app visible, logout, verify redirected to login screen. |
-| `config-roundtrip.spec.ts` | Open settings, verify all 8 tab panels, save config, verify success status. |
-| `stt.spec.ts` | Verify speech-to-text button visible with correct title.
-
-### Running E2E Tests
+**Caution: set `XDG_CONFIG_HOME` first.** `zop web` keeps the user store in
+`os.UserConfigDir()/zop/web_users.json`, i.e. under `$XDG_CONFIG_HOME` (or
+`~/.config`), and session files next to the config. Starting it from a checkout
+without overriding `XDG_CONFIG_HOME` writes a real user store into your desktop
+config, and if that store already exists the generated password is *not* printed
+again, so the login screen has no discoverable password:
 
 ```bash
-# When running from the HOST:
-export PLAYWRIGHT_WS_URI="ws://localhost:3000/ws"
-export ZOP_TEST_LLM_URL="http://localhost:11400/v1"
+# Scratch home/config for the server under test.
+export HOME="$(mktemp -d)"
+export XDG_CONFIG_HOME="${HOME}/.config"
+mkdir -p "${XDG_CONFIG_HOME}"
 
-# When running inside Docker (CI, test-e2e.sh):
-# The script passes host.docker.internal URLs automatically.
-# Set these in .env for the host-side defaults; the Docker
-# containers use host.docker.internal for host-native services.
+CGO_ENABLED=0 go build -o "${HOME}/zop-e2e" ./cmd/zop
+ZOP_TEST_API_KEY=na "${HOME}/zop-e2e" \
+  --config "$PWD/playwright-tests/test-config.toml" \
+  web --addr 127.0.0.1:8080 &
+```
 
-bash scripts/test-e2e.sh
+Rotate the printed admin password to the e2e password (log in through the UI,
+or `POST /api/password`), start a browser server:
+
+```bash
+docker run -d --name zop-playwright --network host \
+  -e PW_VERSION=1.58.2 -e PW_PORT=3000 \
+  mcr.microsoft.com/playwright:v1.58.2-noble \
+  bash -c 'printf "{\"port\":%s,\"wsPath\":\"/ws\"}" "${PW_PORT}" > /tmp/launch.json && exec npx -y "playwright@${PW_VERSION}" launch-server --browser chromium --config /tmp/launch.json'
 ```
 
 If the Playwright browser server is not reachable, the test script exits with an error.
@@ -453,25 +459,84 @@ When adding a new feature:
 
 ### Viewing Test Logs
 
+and run the specs:
+
 ```bash
-# Run tests with verbose output
-bash scripts/test-unit.sh  # add -v flag in script if needed
-
-# Run a specific test
-bash scripts/test-unit.sh  # add -run TestProviderOpenAI in script if needed
-
-# Enter the test container for debugging
-docker run -it --rm -v $(pwd):/test -w /test zop-test bash
+cd playwright-tests
+npm install --no-audit --no-fund --no-save "@playwright/test@1.58.2"
+PLAYWRIGHT_WS_URI=ws://127.0.0.1:3000/ws ZOP_WEB_URL=http://127.0.0.1:8080 \
+  npx playwright test \
+    tests/login.spec.ts \
+    tests/logout.spec.ts \
+    tests/theme.spec.ts \
+    tests/web-fixes.spec.ts \
+    --grep-invert "chat title with spaces"
 ```
 
-### Common Failures
+Specs that need a model (`chat`, `sessions`, `folders`, `settings`,
+`config-roundtrip`, `tts`, `tts-debug`, `stt`, `tools`, `agent-switch`,
+`mode-toggle`, `responsive`, `log-viewer`, `session-persistence`) only run in
+the local full-stack passes, against the LLM in `playwright-tests/test-config.toml`.
 
-| Failure | Cause | Fix |
-|---------|-------|-----|
-| `whisper.cpp not found` | Missing C++ library compilation | Ensure `BUILD_TAGS` includes `whisper` and `make whisper-fetch` ran |
-| `audio device not found` | No `/dev/snd` in container | Expected — tests skip automatically |
-| `Playwright WS connection refused` | Playwright browser server not running | Verify `PLAYWRIGHT_WS_URI` is correct |
-| `LLM connection refused` | Test LLM not running | Start LLM or set `ZOP_TEST_LLM_URL` correctly |
+## CLI functional tests
+
+`make test-cli` runs [scripts/test-cli.sh](scripts/test-cli.sh). It is a shell
+script, not a Go test: it builds `./cmd/zop` on the current machine, points
+`XDG_CONFIG_HOME` and `ZOP_CONFIG` at a fresh `mktemp -d` directory, and checks
+output/exit codes for:
+
+- `zop --help`, `zop version`, `zop config path`
+- `zop config show`, `zop config list`, `zop config get`, `zop config providers`
+- `zop config set` / `unset` / `remove`
+- `zop chat list`
+- `zop web --addr 127.0.0.1:0` starts and stays running
+- the prompt flags (`-V`, `-t`, `--wake-word`, `--stop-word`, `-d`, `-T`, `-a`, `-C`)
+
+It does not use Docker, so it needs a working Go toolchain and no voice
+libraries (the untagged build compiles the voice packages to their stubs).
+
+## Test data and isolation
+
+- Go tests build their inputs at runtime: configs from
+  `config.EnsureConfigFile` plus `config.UpdateRaw`, transcripts written by the
+  controller, WAV payloads generated in the test (see
+  `minimalWAV` in `internal/webui/transcribe_busy_test.go`).
+- Every test gets its own `t.TempDir()`, and the tests that read or write user
+  state set `XDG_CONFIG_HOME`/`XDG_CACHE_HOME` to a temp dir, so nothing in
+  `~/.config/zop` or `~/.cache/zop` is touched.
+- `internal/webui` tests point `ZOP_TTS_MODEL` at a regular file
+  (`disableTTSDownloads`) so no test downloads a voice model.
+- Checked-in fixtures live in `internal/provider/testdata/` (provider response
+  documents). There are no audio fixtures: they are synthesized.
+
+## Debugging a failure
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `COPY failed: ... internal/whisper/whisper.cpp` | Vendored trees missing on a fresh clone | `make whisper-fetch tts-fetch` |
+| `vendored build tree(s) missing` | The same, caught earlier by the guard script | Same |
+| `signal: killed` from the container | OOM under load (whole suite at once) | Re-run, or narrow with `-run` and `TEST_ARGS` |
+| `ffmpeg: executable file not found` | Running the `tts` tagged tests outside the image | Use `make test-unit` |
+| `Playwright WS connection refused` | Browser server not running / wrong `PLAYWRIGHT_WS_URI` | Start it (see above) and check the port |
+| `LLM connection refused` | No LLM behind `ZOP_TEST_LLM_URL` | Start it, or let the integration pass skip |
+
+The Docker path bind-mounts the checkout, so a stale bind mount can serve an old
+`_test.go` to the container. If a change is not taking effect, rebuild the image
+(`make test-image-build`) or copy the tree into the container instead of
+mounting it.
+
+## Adding tests
+
+1. Put unit tests next to the code, in the same package, with `testing` and
+   (where it helps) `testify`.
+2. Assert on behaviour, not on log text or unexported bookkeeping; when a test
+   must look at log output, capture it with the helpers in
+   `internal/webui/logassert_test.go`, which print the whole buffer on failure.
+3. Tag voice-dependent tests with the build tag their code needs (`whisper`,
+   `tts`) or guard them with `tts.IsBuiltIn()`, so both the untagged and tagged
+   CI passes are meaningful.
+4. Run `make test-unit`, and `BUILD_TAGS="" make test` for the no-voice path.
+5. Update this document if the pipeline changes.
 
 ---
 
@@ -486,3 +551,5 @@ Tests never:
 ---
 
 *Last updated: 2026-12-13*
+
+*Last updated: 2026-05-11*
