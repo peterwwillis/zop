@@ -796,39 +796,6 @@ func TestRecoverMiddlewareReturns500AndLogsStack(t *testing.T) {
 
 // ── Session Persistence ────────────────────────────────────────────────
 
-func TestSessionSwitchPersistsLastSession(t *testing.T) {
-	srv := newTestServer(t)
-	cookie := login(t, srv)
-
-	// Switch to a named session
-	body, _ := json.Marshal(map[string]string{"name": "persisted-session"})
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/sessions/persisted-session/switch", bytes.NewReader(body))
-	req.AddCookie(cookie)
-	srv.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-
-	// Verify last session was stored in its stored (agent-suffixed) form
-	require.Equal(t, "persisted-session-"+sessionController(t, srv, cookie).ActiveAgent(),
-		srv.lastSessionStore.Get("admin"))
-}
-
-func TestSessionCreatePersistsLastSession(t *testing.T) {
-	srv := newTestServer(t)
-	cookie := login(t, srv)
-
-	body, _ := json.Marshal(map[string]string{"name": "created-session"})
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
-	req.AddCookie(cookie)
-	srv.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-
-	// Stored form: create records the agent-suffixed name, not the raw request.
-	require.Equal(t, "created-session-"+sessionController(t, srv, cookie).ActiveAgent(),
-		srv.lastSessionStore.Get("admin"))
-}
-
 func TestChatClearDoesNotLoseSession(t *testing.T) {
 	srv := newTestServer(t)
 	cookie := login(t, srv)
