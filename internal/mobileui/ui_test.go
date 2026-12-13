@@ -3,10 +3,14 @@
 package mobileui
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"image"
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +22,7 @@ import (
 
 	zopapp "github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/config"
+	"github.com/peterwwillis/zop/internal/tts"
 	"github.com/peterwwillis/zop/internal/whisper"
 )
 
@@ -282,6 +287,178 @@ func TestConfigSaveReloadsConfigOffUIThread(t *testing.T) {
 	}
 }
 
+// TestRecordShowsTranscribingStatus guards the record flow showing no progress:
+// while the capture runs, the status label must reflect that recording stopped
+// and transcription started.
+func TestRecordShowsTranscribingStatus(t *testing.T) {
+	app := test.NewApp()
+	controller := newTestController(t)
+	window := NewWindow(app, controller)
+	recordButton := findButton(t, window.Content(), "Record")
+	statusLabel := findLabel(t, window.Content(), statusIdle)
+
+	prompts := stubMicrophonePermission(t)
+	release := make(chan struct{})
+	captures := stubProgressRecordAndTranscribe(t, release)
+
+	test.Tap(recordButton)
+	prompts.answers[0](true)
+
+	waitFor(t, "transcribing status", func() bool {
+		return captures.Load() == 1 && statusLabel.Text == statusTranscribing
+	})
+
+	close(release)
+	waitFor(t, "capture to finish", func() bool {
+		return recordButton.Text == "Record" && statusLabel.Text == statusIdle
+	})
+}
+
+// TestMobileControllerEnablesTTS guards the bug where cmd/zop-mobile built the
+// controller without enabling TTS: ttsEnabled stayed false, no speaker was ever
+// created and the TTS toggle could not speak on Android.
+//
+// TTS enablement is observed through ReloadConfig, which reports a speaker
+// initialization failure as an error only when TTS was enabled at construction.
+// Without a speaker model the failure is swallowed as "TTS is optional".
+func TestMobileControllerEnablesTTS(t *testing.T) {
+	if !tts.IsBuiltIn() {
+		t.Skip("TTS support is not compiled in: the stub speaker swallows all failures, so the enabled flag is not observable")
+	}
+
+	// Make speaker setup fail fast without a network download: a model path
+	// below a regular file cannot be created.
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, nil, 0600); err != nil {
+		t.Fatalf("write blocker file: %v", err)
+	}
+	t.Setenv("ZOP_TTS_MODEL", filepath.Join(blocker, "tts"))
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if _, err := config.EnsureConfigFile(configPath); err != nil {
+		t.Fatalf("ensure config file: %v", err)
+	}
+
+	controller, err := NewController(configPath)
+	if err != nil {
+		t.Fatalf("new controller: %v", err)
+	}
+	defer func() { _ = controller.Close() }()
+
+	err = controller.ReloadConfig()
+	if err == nil || !strings.Contains(err.Error(), "TTS") {
+		t.Fatalf("controller built for the mobile UI must have TTS enabled, so the speaker failure must be reported; got %v", err)
+	}
+}
+
+// TestMobileMainUsesTTSEnabledConstructor checks the wiring that cannot be
+// observed from this package: cmd/zop-mobile/main.go must build its controller
+// through mobileui.NewController. A direct zopapp.NewController call there would
+// leave TTS disabled again and silently break the TTS toggle on Android.
+func TestMobileMainUsesTTSEnabledConstructor(t *testing.T) {
+	mainPath := filepath.Join("..", "..", "cmd", "zop-mobile", "main.go")
+	file, err := parser.ParseFile(token.NewFileSet(), mainPath, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", mainPath, err)
+	}
+
+	var usesMobileConstructor, usesDirectConstructor bool
+	ast.Inspect(file, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		switch {
+		case pkg.Name == "mobileui" && sel.Sel.Name == "NewController":
+			usesMobileConstructor = true
+		case pkg.Name == "zopapp" && sel.Sel.Name == "NewController":
+			usesDirectConstructor = true
+		}
+		return true
+	})
+
+	if usesDirectConstructor {
+		t.Fatal("cmd/zop-mobile/main.go must not build the controller with zopapp.NewController: that leaves TTS disabled")
+	}
+	if !usesMobileConstructor {
+		t.Fatal("cmd/zop-mobile/main.go must build the controller with mobileui.NewController")
+	}
+}
+
+// TestSessionsSwitchDialogAttachesToSessionsWindow guards the dialog z-order
+// bug: while the sessions window is up, its Switch result dialog must attach to
+// the sessions window, not the main window, which is behind it. Fyne shows a
+// dialog as an overlay on its parent window's canvas, which is what is observed
+// here; the stacking order itself is platform behaviour a test driver cannot
+// simulate.
+func TestSessionsSwitchDialogAttachesToSessionsWindow(t *testing.T) {
+	app := test.NewApp()
+	controller := newTestController(t)
+	writeSessionFile(t, controller, "alpha")
+	window := NewWindow(app, controller)
+	// The main window is shown in the app, so it has a canvas a dialog can
+	// wrongly attach itself to.
+	window.Show()
+
+	sessions := showSessionsDialog(window, controller, newTestBuffer(), func() {})
+	if sessions == nil {
+		t.Fatal("sessions dialog was not created")
+	}
+	sessionsWindow := findWindow(t, app, "Sessions")
+	if sessions.win != sessionsWindow {
+		t.Fatal("sessions dialog does not own the sessions window")
+	}
+
+	sessions.selected = "alpha"
+	test.Tap(findButton(t, sessionsWindow.Content(), "Switch"))
+
+	assertDialogOnSessionsWindow(t, window, sessionsWindow)
+}
+
+// TestSessionsDeleteDialogAttachesToSessionsWindow covers the Delete
+// confirmation dialog, which is the other dialog shown while the sessions
+// window is up.
+func TestSessionsDeleteDialogAttachesToSessionsWindow(t *testing.T) {
+	app := test.NewApp()
+	controller := newTestController(t)
+	writeSessionFile(t, controller, "alpha")
+	window := NewWindow(app, controller)
+	// The main window is shown in the app, so it has a canvas a dialog can
+	// wrongly attach itself to.
+	window.Show()
+
+	sessions := showSessionsDialog(window, controller, newTestBuffer(), func() {})
+	if sessions == nil {
+		t.Fatal("sessions dialog was not created")
+	}
+	sessionsWindow := findWindow(t, app, "Sessions")
+
+	sessions.selected = "alpha"
+	test.Tap(findButton(t, sessionsWindow.Content(), "Delete"))
+
+	assertDialogOnSessionsWindow(t, window, sessionsWindow)
+}
+
+// assertDialogOnSessionsWindow checks that a dialog is showing on the sessions
+// window and none is attached to the main window behind it.
+func assertDialogOnSessionsWindow(t *testing.T, main, sessions fyne.Window) {
+	t.Helper()
+	if sessions.Canvas().Overlays().Top() == nil {
+		t.Fatal("expected a dialog on the sessions window")
+	}
+	if main.Canvas().Overlays().Top() != nil {
+		t.Fatal("dialog was attached to the main window, which is behind the sessions window")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
@@ -336,23 +513,40 @@ func stubMicrophonePermission(t *testing.T) *permissionPrompts {
 func stubRecordAndTranscribe(t *testing.T, text string) *atomic.Int32 {
 	t.Helper()
 	captures := &atomic.Int32{}
-	recordAndTranscribe = func() (string, error) {
+	recordAndTranscribe = func(func(string)) (string, error) {
 		captures.Add(1)
 		return text, nil
 	}
-	t.Cleanup(func() { recordAndTranscribe = whisper.RecordAndTranscribe })
+	t.Cleanup(func() { recordAndTranscribe = whisper.RecordAndTranscribeWithProgress })
 	return captures
 }
 
 func stubBlockingRecordAndTranscribe(t *testing.T, release <-chan struct{}) *atomic.Int32 {
 	t.Helper()
 	captures := &atomic.Int32{}
-	recordAndTranscribe = func() (string, error) {
+	recordAndTranscribe = func(func(string)) (string, error) {
 		captures.Add(1)
 		<-release
 		return "blocked capture", nil
 	}
-	t.Cleanup(func() { recordAndTranscribe = whisper.RecordAndTranscribe })
+	t.Cleanup(func() { recordAndTranscribe = whisper.RecordAndTranscribeWithProgress })
+	return captures
+}
+
+// stubProgressRecordAndTranscribe reports capture progress and then blocks until
+// release is closed, so a test can observe the UI during transcription.
+func stubProgressRecordAndTranscribe(t *testing.T, release <-chan struct{}) *atomic.Int32 {
+	t.Helper()
+	captures := &atomic.Int32{}
+	recordAndTranscribe = func(progress func(string)) (string, error) {
+		captures.Add(1)
+		if progress != nil {
+			progress("recording stopped; Whisper transcription started")
+		}
+		<-release
+		return "transcribed text", nil
+	}
+	t.Cleanup(func() { recordAndTranscribe = whisper.RecordAndTranscribeWithProgress })
 	return captures
 }
 

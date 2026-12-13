@@ -28,14 +28,17 @@ import (
 const (
 	statusIdle            = "Idle"
 	statusListening       = "Listening"
+	statusTranscribing    = "Transcribing…"
 	statusProcessing      = "Processing"
 	statusReloadingConfig = "Reloading config…"
 )
 
-// recordAndTranscribe captures microphone audio and returns the transcript.
-// It is a variable so tests can substitute a capture that needs no microphone
-// or speech model.
-var recordAndTranscribe = whisper.RecordAndTranscribe
+// recordAndTranscribe captures microphone audio and returns the transcript. It
+// reports capture progress through its callback: the capture library sends a
+// message when the recording stops and transcription starts, so the UI can show
+// that the device is no longer listening. It is a variable so tests can
+// substitute a capture that needs no microphone or speech model.
+var recordAndTranscribe = whisper.RecordAndTranscribeWithProgress
 
 // promptMicrophonePermission shows the microphone permission prompt and calls
 // answer exactly once with the user's choice. It is a variable so tests can
@@ -126,6 +129,15 @@ func (g *recordGuard) isCapturing() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.capturing
+}
+
+// NewController builds the controller for the mobile app.
+//
+// TTS is enabled at construction, like the web and CLI paths do. Without that
+// option the controller never creates a speaker, so the UI's TTS toggle can
+// never speak.
+func NewController(configPath string) (*zopapp.Controller, error) {
+	return zopapp.NewController(configPath, "", "", zopapp.WithTTS(true))
 }
 
 // NewWindow constructs the main Fyne window for the Android UI.
@@ -264,7 +276,13 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 		go func() {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
-			text, rerr := recordAndTranscribe()
+			// Capture progress arrives on this goroutine, so marshal the status
+			// update to the UI thread. The progress messages themselves are
+			// developer-facing, so the UI shows one fixed status instead.
+			progress := func(string) {
+				fyne.Do(func() { setStatus(statusTranscribing) })
+			}
+			text, rerr := recordAndTranscribe(progress)
 			fyne.Do(func() {
 				record.finishCapture()
 				recordButton.SetText("Record")
@@ -476,97 +494,151 @@ func validateConfigText(text string) error {
 	return err
 }
 
-func showSessionsDialog(parent fyne.Window, controller *zopapp.Controller, buffer *transcriptBuffer, updateTitle func()) {
+// sessionsDialog is the sessions window together with the state its Switch and
+// Delete buttons act on.
+//
+// It exists so the button actions are reachable from tests: a rendered list
+// selection cannot be tapped from a test, but the selected name can be set.
+type sessionsDialog struct {
+	// win is the sessions window. Dialogs shown while this window is up attach
+	// to it: it is on top, so a dialog parented to the main window can appear
+	// behind the sessions window on platforms that stack windows independently.
+	win         fyne.Window
+	controller  *zopapp.Controller
+	buffer      *transcriptBuffer
+	updateTitle func()
+	list        *widget.List
+	currentText *widget.Label
+
+	sessions []string
+	current  string
+	selected string
+}
+
+func showSessionsDialog(parent fyne.Window, controller *zopapp.Controller, buffer *transcriptBuffer, updateTitle func()) *sessionsDialog {
 	sessions, err := controller.ListSessions()
 	if err != nil {
 		dialog.NewError(err, parent).Show()
-		return
+		return nil
 	}
-
-	currentSession := controller.CurrentSession()
 
 	if len(sessions) == 0 {
 		dialog.NewInformation("Sessions", "No saved sessions found.", parent).Show()
-		return
+		return nil
 	}
 
-	sessionList := widget.NewList(
-		func() int { return len(sessions) },
+	// The dialog owns its own window: closing the dialog must never close the
+	// main application window.
+	d := &sessionsDialog{
+		win:         fyne.CurrentApp().NewWindow("Sessions"),
+		controller:  controller,
+		buffer:      buffer,
+		updateTitle: updateTitle,
+		sessions:    sessions,
+		current:     controller.CurrentSession(),
+	}
+
+	d.list = widget.NewList(
+		func() int { return len(d.sessions) },
 		func() fyne.CanvasObject {
 			label := widget.NewLabel("")
 			label.Wrapping = fyne.TextWrapWord
 			return label
 		},
 		func(id widget.ListItemID, obj fyne.CanvasObject) {
-			obj.(*widget.Label).SetText(sessions[id])
+			obj.(*widget.Label).SetText(d.sessions[id])
 		},
 	)
-	sessionList.Resize(fyne.NewSize(400, 300))
-
-	// The dialog owns its own window: closing the dialog must never close the
-	// main application window.
-	win := fyne.CurrentApp().NewWindow("Sessions")
-
-	var selectedSession string
-	sessionList.OnSelected = func(id widget.ListItemID) {
-		selectedSession = sessions[id]
+	d.list.Resize(fyne.NewSize(400, 300))
+	d.list.OnSelected = func(id widget.ListItemID) {
+		d.selected = d.sessions[id]
 	}
 
+	d.currentText = widget.NewLabel(d.currentTextString())
+
 	buttons := container.NewHBox(
-		widget.NewButton("Switch", func() {
-			if selectedSession == "" {
-				return
-			}
-			if selectedSession == currentSession {
-				dialog.NewInformation("Sessions", "Already on this session.", parent).Show()
-				return
-			}
-			if err := controller.SwitchSession(selectedSession); err != nil {
-				dialog.NewError(err, parent).Show()
-				return
-			}
-			updateTitle()
-			buffer.SetText(formatMessages(controller.Messages()))
-			dialog.NewInformation("Sessions", fmt.Sprintf("Switched to session: %s", selectedSession), parent).Show()
-		}),
-		widget.NewButton("Delete", func() {
-			if selectedSession == "" {
-				return
-			}
-			if selectedSession == currentSession {
-				dialog.NewInformation("Sessions", "Cannot delete the current session.", parent).Show()
-				return
-			}
-			dialog.NewConfirm("Delete Session", fmt.Sprintf("Delete session %q?", selectedSession), func(ok bool) {
-				if !ok {
-					return
-				}
-				if err := controller.DeleteSession(selectedSession); err != nil {
-					dialog.NewError(err, parent).Show()
-					return
-				}
-				sessions, _ = controller.ListSessions()
-				if len(sessions) == 0 {
-					dialog.NewInformation("Sessions", "No more saved sessions.", parent).Show()
-					return
-				}
-				sessionList.Length = func() int { return len(sessions) }
-				sessionList.Refresh()
-			}, parent).Show()
-		}),
-		widget.NewButton("Close", func() {
-			win.Close()
-		}),
+		widget.NewButton("Switch", d.switchSelected),
+		widget.NewButton("Delete", d.deleteSelected),
+		widget.NewButton("Close", d.win.Close),
 	)
 
-	content := container.NewBorder(
-		widget.NewLabel(fmt.Sprintf("Current: %s", currentSession)),
-		buttons,
-		nil, nil,
-		sessionList,
-	)
+	content := container.NewBorder(d.currentText, buttons, nil, nil, d.list)
 
-	win.SetContent(content)
-	win.Resize(fyne.NewSize(440, 380))
-	win.Show()
+	d.win.SetContent(content)
+	d.win.Resize(fyne.NewSize(440, 380))
+	d.win.Show()
+	return d
+}
+
+func (d *sessionsDialog) currentTextString() string {
+	return fmt.Sprintf("Current: %s", d.current)
+}
+
+func (d *sessionsDialog) setCurrent(name string) {
+	d.current = name
+	if d.currentText != nil {
+		d.currentText.SetText(d.currentTextString())
+	}
+}
+
+func (d *sessionsDialog) switchSelected() {
+	if d.selected == "" {
+		return
+	}
+	if d.selected == d.current {
+		d.notify("Sessions", "Already on this session.")
+		return
+	}
+	if err := d.controller.SwitchSession(d.selected); err != nil {
+		d.showError(err)
+		return
+	}
+	d.setCurrent(d.selected)
+	d.updateTitle()
+	d.buffer.SetText(formatMessages(d.controller.Messages()))
+	d.notify("Sessions", fmt.Sprintf("Switched to session: %s", d.selected))
+}
+
+func (d *sessionsDialog) deleteSelected() {
+	if d.selected == "" {
+		return
+	}
+	if d.selected == d.current {
+		d.notify("Sessions", "Cannot delete the current session.")
+		return
+	}
+	dialog.NewConfirm("Delete Session", fmt.Sprintf("Delete session %q?", d.selected), func(ok bool) {
+		if !ok {
+			return
+		}
+		if err := d.controller.DeleteSession(d.selected); err != nil {
+			d.showError(err)
+			return
+		}
+		d.reloadSessions()
+	}, d.win).Show()
+}
+
+// reloadSessions refreshes the list after a deletion, on the sessions window.
+func (d *sessionsDialog) reloadSessions() {
+	sessions, err := d.controller.ListSessions()
+	if err != nil {
+		d.showError(err)
+		return
+	}
+	d.sessions = sessions
+	if len(d.sessions) == 0 {
+		d.notify("Sessions", "No more saved sessions.")
+		return
+	}
+	d.list.Length = func() int { return len(d.sessions) }
+	d.list.Refresh()
+}
+
+func (d *sessionsDialog) notify(title, message string) {
+	dialog.NewInformation(title, message, d.win).Show()
+}
+
+func (d *sessionsDialog) showError(err error) {
+	dialog.NewError(err, d.win).Show()
 }
