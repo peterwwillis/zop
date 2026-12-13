@@ -42,6 +42,8 @@ go.work.sum
 
 # Pi
 .pi/
+# scratch
+.tmp*
 # per-ticket agent worktrees
 .wt/
 # dingles issue storage cache
