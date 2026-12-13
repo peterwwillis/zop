@@ -970,11 +970,13 @@ func TestGetUserControllerOnServerLiteralDoesNotPanicOnNilMaps(t *testing.T) {
 		"getUserController must initialise nil controller maps: %s", buf.String())
 	require.NotContains(t, buf.String(), "panic serving",
 		"no handler panic is acceptable on a struct-literal Server: %s", buf.String())
-	// The build error surfaces as a normal 500 with its cause, not a bare
-	// recovered-panic "internal server error".
+	// The build failure surfaces as a normal 500 under the JSON error
+	// contract: a generic body to the client, the cause in the server log.
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
-	require.Contains(t, rec.Body.String(), "creating controller",
-		"the real build error must reach the client: %s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), "internal error",
+		"the 500 body must use the generic error contract: %s", rec.Body.String())
+	require.Contains(t, buf.String(), "creating controller",
+		"the real build error must be logged server-side: %s", buf.String())
 
 	srv.ctrlMu.Lock()
 	defer srv.ctrlMu.Unlock()
