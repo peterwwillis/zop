@@ -528,12 +528,6 @@ func (c *Controller) TTSConfig() config.TTSConfig {
 	return c.cfg.TTS
 }
 
-// TTSAvailable reports whether the controller has a working TTS speaker.
-func (c *Controller) TTSAvailable() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.speaker != nil
-}
 
 // DisableTTS disables text-to-speech by closing and nil-ing the speaker.
 func (c *Controller) DisableTTS() {
