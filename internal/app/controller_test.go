@@ -686,3 +686,84 @@ func TestControllerDeleteNonexistentSessionIgnored(t *testing.T) {
 	assert.NoError(t, controller.ClearSession())
 	assert.NoError(t, controller.DeleteSession("never-persisted"))
 }
+
+// TestControllerBootsWithCorruptCurrentSessionFile covers ding-f632aa62: a
+// corrupt current session file used to fail NewController and 500 every web
+// API request for that user. The controller must construct, start with a fresh
+// transcript, and keep working (list + save) with the damaged file preserved
+// under a quarantine name.
+func TestControllerBootsWithCorruptCurrentSessionFile(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	sessionDir := filepath.Join(t.TempDir(), "sessions")
+
+	// Discover the stored (agent-suffixed) session name, then damage its file.
+	probe, err := NewController(configPath, "work", "", WithSessionDir(sessionDir))
+	require.NoError(t, err)
+	sessionName := probe.CurrentSession()
+	require.NotEmpty(t, sessionName)
+	require.NoError(t, probe.Close())
+
+	corruptBody := []byte("garbage that is not a json message\n")
+	sessionPath := filepath.Join(sessionDir, sessionName+".json")
+	require.NoError(t, os.MkdirAll(sessionDir, 0700))
+	require.NoError(t, os.WriteFile(sessionPath, corruptBody, 0600))
+
+	ctrl, err := NewController(configPath, "work", "", WithSessionDir(sessionDir))
+	require.NoError(t, err, "a corrupt session file must not fail controller construction")
+	defer func() { _ = ctrl.Close() }()
+
+	// Fresh transcript: no restored user/assistant turns.
+	for _, msg := range ctrl.Messages() {
+		assert.NotEqual(t, "user", msg.Role, "corrupt history must not appear in a fresh transcript")
+	}
+
+	// The damaged file is preserved for later inspection.
+	preserved, err := os.ReadFile(sessionPath + ".corrupt")
+	require.NoError(t, err)
+	assert.Equal(t, corruptBody, preserved)
+	_, statErr := os.Stat(sessionPath)
+	assert.True(t, os.IsNotExist(statErr), "corrupt file should be moved out of the live path")
+
+	// The controller is usable: listing and saving a new transcript work.
+	require.NoError(t, ctrl.SaveCurrentSession())
+	sessions, err := ctrl.ListSessions()
+	require.NoError(t, err)
+	assert.Contains(t, sessions, sessionName)
+	assert.NotContains(t, sessions, sessionName+".json.corrupt")
+}
+
+// TestControllerSwitchToCorruptSessionFile verifies the recovery also happens
+// on a session switch, not only at boot.
+func TestControllerSwitchToCorruptSessionFile(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	sessionDir := filepath.Join(t.TempDir(), "sessions")
+	ctrl, err := NewController(configPath, "work", "", WithSessionDir(sessionDir))
+	require.NoError(t, err)
+	defer func() { _ = ctrl.Close() }()
+
+	stored := ctrl.ResolveSessionName("damaged")
+	require.NotEmpty(t, stored)
+	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, stored+".json"), []byte("{oops\n"), 0600))
+
+	require.NoError(t, ctrl.SwitchSession("damaged"), "switching to a corrupt session must not error")
+	for _, msg := range ctrl.Messages() {
+		assert.NotEqual(t, "user", msg.Role)
+	}
+	require.NoError(t, ctrl.SaveCurrentSession())
+	_, err = os.Stat(filepath.Join(sessionDir, stored+".json.corrupt"))
+	require.NoError(t, err, "damaged file should be quarantined after the switch")
+}

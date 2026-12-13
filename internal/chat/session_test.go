@@ -373,3 +373,128 @@ func TestManagerIgnoresStaleTempFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"keep"}, names)
 }
+
+// TestGetQuarantinesCorruptSessionFile covers ding-f632aa62: one unparseable
+// session file must not fail the whole load. Get reports no error and no
+// history, moves the damaged file aside as evidence, hides it from List, and
+// leaves other sessions readable.
+func TestGetQuarantinesCorruptSessionFile(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	good := []provider.Message{{Role: "user", Content: "intact"}}
+	require.NoError(t, m.Save("good", good))
+
+	corruptBody := []byte("this is not json\n")
+	corruptPath := filepath.Join(dir, "bad.json")
+	require.NoError(t, os.WriteFile(corruptPath, corruptBody, 0600))
+
+	got, err := m.Get("bad")
+	require.NoError(t, err, "a corrupt session file must not fail Get")
+	assert.Nil(t, got, "a wholly corrupt file yields no history")
+
+	// The file is gone from its live path and preserved under the quarantine
+	// name with its original bytes.
+	_, statErr := os.Stat(corruptPath)
+	require.True(t, os.IsNotExist(statErr), "corrupt file should be moved aside")
+	quarantined, err := os.ReadFile(corruptPath + ".corrupt")
+	require.NoError(t, err, "quarantined copy should exist")
+	assert.Equal(t, corruptBody, quarantined)
+
+	// A quarantined file is not a session.
+	names, err := m.List()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"good"}, names)
+
+	// The healthy session still loads.
+	got, err = m.Get("good")
+	require.NoError(t, err)
+	assert.Equal(t, good, got)
+}
+
+// TestGetCorruptSessionKeepsReadablePrefix verifies that a session damaged
+// mid-file (e.g. a write interrupted by a crash) keeps the messages written
+// before the damage, while the complete original file is still preserved.
+func TestGetCorruptSessionKeepsReadablePrefix(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	body := "{\"role\":\"user\",\"content\":\"first\"}\n" +
+		"{\"role\":\"assistant\",\"content\":\"second\"}\n" +
+		"{\"role\":\"user\",\"cont"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "torn.json"), []byte(body), 0600))
+
+	got, err := m.Get("torn")
+	require.NoError(t, err)
+	assert.Equal(t, []provider.Message{
+		{Role: "user", Content: "first"},
+		{Role: "assistant", Content: "second"},
+	}, got)
+
+	// Whole file, including the truncated tail, is preserved as evidence.
+	preserved, err := os.ReadFile(filepath.Join(dir, "torn.json.corrupt"))
+	require.NoError(t, err)
+	assert.Equal(t, body, string(preserved))
+
+	// Writing the salvaged history back does not clobber the evidence file.
+	require.NoError(t, m.Save("torn", got))
+	again, err := m.Get("torn")
+	require.NoError(t, err)
+	assert.Equal(t, got, again)
+	preserved, err = os.ReadFile(filepath.Join(dir, "torn.json.corrupt"))
+	require.NoError(t, err)
+	assert.Equal(t, body, string(preserved))
+}
+
+// TestGetQuarantinesRepeatedCorruption verifies that quarantining the same
+// session twice keeps both damaged files instead of overwriting the first.
+func TestGetQuarantinesRepeatedCorruption(t *testing.T) {
+	dir := t.TempDir()
+	m, err := chat.NewManager(dir)
+	require.NoError(t, err)
+
+	first := []byte("first corrupt body\n")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "bad.json"), first, 0600))
+	_, err = m.Get("bad")
+	require.NoError(t, err)
+
+	second := []byte("second corrupt body\n")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "bad.json"), second, 0600))
+	_, err = m.Get("bad")
+	require.NoError(t, err)
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var quarantined []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "bad.json.corrupt") {
+			quarantined = append(quarantined, e.Name())
+		}
+	}
+	require.Len(t, quarantined, 2, "each corrupt version should be kept: %v", quarantined)
+
+	assert.Equal(t, string(first), readFileString(t, filepath.Join(dir, "bad.json.corrupt")))
+	foundSecond := false
+	for _, name := range quarantined {
+		if name == "bad.json.corrupt" {
+			continue
+		}
+		if readFileString(t, filepath.Join(dir, name)) == string(second) {
+			foundSecond = true
+		}
+	}
+	assert.True(t, foundSecond, "timestamped quarantine should hold the second body")
+
+	names, err := m.List()
+	require.NoError(t, err)
+	assert.Empty(t, names, "quarantined files must not be listed as sessions")
+}
+
+func readFileString(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(data)
+}

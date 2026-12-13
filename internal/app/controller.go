@@ -949,6 +949,12 @@ func (c *Controller) reloadProviderLocked() error {
 	return c.loadHistoryLocked()
 }
 
+// loadHistoryLocked restores the transcript of the current session.
+//
+// Damaged session files are recovered (quarantined) inside chat.Manager.Get,
+// which returns no error for them, so a corrupt file cannot fail controller
+// construction: it just yields an empty history and a fresh transcript here.
+// An error from Get therefore means a real filesystem problem.
 func (c *Controller) loadHistoryLocked() error {
 	if c.sessionMgr == nil {
 		return c.resetMessagesLocked()

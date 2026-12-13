@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/peterwwillis/zop/internal/fsutil"
 	"github.com/peterwwillis/zop/internal/provider"
@@ -249,6 +250,10 @@ func (m *Manager) SetLastAutoSession(agent, name string) error {
 }
 
 // Get loads the message history for a session.
+//
+// A missing session yields (nil, nil). A damaged session file is quarantined
+// (see quarantineLocked) and Get returns the messages it could decode plus no
+// error, so a single corrupt file can never fail the caller's whole load.
 func (m *Manager) Get(name string) ([]provider.Message, error) {
 	if err := ValidateName(name); err != nil {
 		return nil, err
@@ -263,18 +268,64 @@ func (m *Manager) Get(name string) ([]provider.Message, error) {
 		return nil, fmt.Errorf("reading session %q: %w", name, err)
 	}
 
+	msgs, parseErr := parseSessionData(name, data)
+	if parseErr == nil {
+		return msgs, nil
+	}
+	// The session file is damaged. Move it aside instead of failing the load:
+	// one bad file must never block a caller (e.g. web login) from starting.
+	// Quarantining keeps the original bytes as evidence and stops a later Save
+	// from silently overwriting them, and the caller continues with whatever
+	// was readable before the damage.
+	m.quarantineLocked(name, parseErr)
+	if len(msgs) == 0 {
+		return nil, nil
+	}
+	return msgs, nil
+}
+
+// parseSessionData decodes the newline-delimited JSON message history of a
+// session. On a malformed line it returns the messages decoded before that
+// line (nil if the very first line is bad) plus the parse error.
+func parseSessionData(name string, data []byte) ([]provider.Message, error) {
 	var msgs []provider.Message
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	for i, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		if line == "" {
 			continue
 		}
 		var msg provider.Message
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
-			return nil, fmt.Errorf("parsing session %q: %w", name, err)
+			return msgs, fmt.Errorf("parsing session %q line %d: %w", name, i+1, err)
 		}
 		msgs = append(msgs, msg)
 	}
 	return msgs, nil
+}
+
+// corruptSuffix is appended to a session file path to quarantine it. The
+// result does not end in ".json", so List never reports a quarantined file as
+// a session.
+const corruptSuffix = ".corrupt"
+
+// quarantineLocked renames a corrupt session file to <name>.json.corrupt, or
+// <name>.json.corrupt-<unix-nano> when a previous quarantine is already there,
+// so every damaged file is preserved for later inspection.
+//
+// A failed rename is logged and ignored: the file is corrupt either way, and
+// returning an error here would reintroduce the boot failure this recovery
+// exists to prevent. Caller must hold m.mu.
+func (m *Manager) quarantineLocked(name string, cause error) string {
+	src := m.sessionPath(name)
+	dst := src + corruptSuffix
+	if _, err := os.Stat(dst); err == nil {
+		dst = fmt.Sprintf("%s%s-%d", src, corruptSuffix, time.Now().UnixNano())
+	}
+	if err := os.Rename(src, dst); err != nil {
+		fmt.Fprintf(os.Stderr, "[zop] corrupt session file %q could not be quarantined: %v\n", src, err)
+		return ""
+	}
+	fmt.Fprintf(os.Stderr, "[zop] quarantined corrupt session file %q as %q: %v\n", src, dst, cause)
+	return dst
 }
 
 // Save writes the full message history for a session (overwrites previous).
