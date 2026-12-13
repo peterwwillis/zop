@@ -42,3 +42,6 @@ go.work.sum
 
 # Pi
 .pi/
+# dingles issue storage cache
+.dingles/issues
+.dingles/state.json
