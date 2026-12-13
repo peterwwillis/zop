@@ -178,11 +178,7 @@ func newAzureEngine(providerName string, provCfg config.ProviderConfig) (Provide
 		clientCfg.APIVersion = provCfg.APIVersion
 	}
 	clientCfg.HTTPClient = &http.Client{}
-	return &azureProvider{openAICompatibleProvider: &openAICompatibleProvider{
-		name:   providerName,
-		client: openai.NewClientWithConfig(clientCfg),
-		cfg:    clientCfg,
-	}}, nil
+	return &azureProvider{openAICompatibleProvider: newAzureCompatible(providerName, provCfg, clientCfg)}, nil
 }
 
 // NewProvider constructs the appropriate Provider for the given provider name + config.

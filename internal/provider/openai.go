@@ -1,11 +1,13 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	openai "github.com/sashabaranov/go-openai"
@@ -13,12 +15,15 @@ import (
 	"github.com/peterwwillis/zop/internal/config"
 )
 
-// openAICompatibleProvider handles OpenAI, OpenRouter, and Ollama backends
-// all of which expose an OpenAI-compatible REST API.
+// openAICompatibleProvider handles OpenAI, OpenRouter, Ollama, and Azure
+// backends, all of which expose an OpenAI-compatible REST API.
 type openAICompatibleProvider struct {
-	name   string
-	client *openai.Client
-	cfg    openai.ClientConfig
+	name       string
+	client     *openai.Client // used for model listing only
+	cfg        openai.ClientConfig
+	apiKey     string
+	azure      bool   // Azure serves models as deployment paths and uses api-key auth
+	apiVersion string // sent as ?api-version=N when set
 }
 
 func newOpenAICompatible(name string, provCfg config.ProviderConfig) (*openAICompatibleProvider, error) {
@@ -31,10 +36,26 @@ func newOpenAICompatible(name string, provCfg config.ProviderConfig) (*openAICom
 	}
 	cfg.HTTPClient = &http.Client{}
 	return &openAICompatibleProvider{
-		name:   name,
-		client: openai.NewClientWithConfig(cfg),
-		cfg:    cfg,
+		name:       name,
+		client:     openai.NewClientWithConfig(cfg),
+		cfg:        cfg,
+		apiKey:     provCfg.APIKey(),
+		apiVersion: cfg.APIVersion,
 	}, nil
+}
+
+// newAzureCompatible builds the shared client state for the Azure engine. It
+// differs from the OpenAI path only in URL shape (deployment paths), auth
+// header (api-key), and the mandatory api-version query.
+func newAzureCompatible(name string, provCfg config.ProviderConfig, clientCfg openai.ClientConfig) *openAICompatibleProvider {
+	return &openAICompatibleProvider{
+		name:       name,
+		client:     openai.NewClientWithConfig(clientCfg),
+		cfg:        clientCfg,
+		apiKey:     provCfg.APIKey(),
+		azure:      true,
+		apiVersion: clientCfg.APIVersion,
+	}
 }
 
 func (p *openAICompatibleProvider) Name() string { return p.name }
@@ -156,18 +177,130 @@ func (p *openAICompatibleProvider) listModelsOllama(ctx context.Context) ([]Mode
 	return result, nil
 }
 
-func (p *openAICompatibleProvider) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
-	msgs := make([]openai.ChatCompletionMessage, len(req.Messages))
+// ── Chat completion wire types ───────────────────────────────────────────
+//
+// These replace go-openai's ChatCompletionRequest / ChatCompletionMessage.
+// That struct tags Temperature and TopP with omitempty, so a configured 0
+// (the deterministic setting) was dropped from the request and the provider
+// applied its own default of 1.0 — the opposite of the configuration. Here
+// both are pointers that Complete always fills in, so an explicit 0 reaches
+// the wire.
+
+// openAIChatRequest is the POST /chat/completions request body. Field order is
+// part of the wire contract captured by testdata/*/request.*.json.
+type openAIChatRequest struct {
+	Model            string              `json:"model"`
+	Messages         []openAIChatMessage `json:"messages"`
+	MaxTokens        int                 `json:"max_tokens,omitempty"`
+	Temperature      *float32            `json:"temperature,omitempty"`
+	TopP             *float32            `json:"top_p,omitempty"`
+	FrequencyPenalty float32             `json:"frequency_penalty,omitempty"`
+	Stream           bool                `json:"stream,omitempty"`
+	Tools            []openAITool        `json:"tools,omitempty"`
+}
+
+type openAIChatMessage struct {
+	Role       string           `json:"role"`
+	Content    string           `json:"content,omitempty"`
+	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string           `json:"tool_call_id,omitempty"`
+}
+
+type openAITool struct {
+	Type     string            `json:"type"`
+	Function openAIFunctionDef `json:"function"`
+}
+
+type openAIFunctionDef struct {
+	Name        string      `json:"name"`
+	Description string      `json:"description,omitempty"`
+	Parameters  interface{} `json:"parameters,omitempty"`
+}
+
+type openAIToolCall struct {
+	ID       string             `json:"id"`
+	Type     string             `json:"type"`
+	Function openAIFunctionCall `json:"function"`
+}
+
+type openAIFunctionCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type openAIErrorBody struct {
+	Message string      `json:"message"`
+	Type    string      `json:"type"`
+	Code    interface{} `json:"code"`
+}
+
+// openAIText accepts either a JSON string or an array of content parts. Some
+// OpenAI-compatible servers reply with the array form; failing the whole turn
+// over it would be a regression, so unknown shapes simply yield no text.
+type openAIText string
+
+func (t *openAIText) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*t = openAIText(text)
+		return nil
+	}
+	var parts []struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(data, &parts); err != nil {
+		*t = ""
+		return nil
+	}
+	var sb strings.Builder
+	for _, p := range parts {
+		sb.WriteString(p.Text)
+	}
+	*t = openAIText(sb.String())
+	return nil
+}
+
+// openAIChatResponse is the non-streamed reply.
+type openAIChatResponse struct {
+	Choices []struct {
+		Message struct {
+			Content   openAIText       `json:"content"`
+			ToolCalls []openAIToolCall `json:"tool_calls"`
+		} `json:"message"`
+	} `json:"choices"`
+	Error *openAIErrorBody `json:"error,omitempty"`
+}
+
+// openAIChatChunk is one streamed delta.
+type openAIChatChunk struct {
+	Choices []struct {
+		Delta struct {
+			Content   string `json:"content"`
+			ToolCalls []struct {
+				Index    *int               `json:"index"`
+				ID       string             `json:"id"`
+				Function openAIFunctionCall `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"delta"`
+	} `json:"choices"`
+	Error *openAIErrorBody `json:"error,omitempty"`
+}
+
+// buildChatRequest converts a CompletionRequest into the wire body. The
+// sampling parameters are always set: an explicit 0 must be sent, never
+// replaced by the provider's default.
+func buildChatRequest(req CompletionRequest) openAIChatRequest {
+	msgs := make([]openAIChatMessage, len(req.Messages))
 	for i, m := range req.Messages {
-		var toolCalls []openai.ToolCall
+		var toolCalls []openAIToolCall
 		for _, tc := range m.ToolCalls {
-			toolCalls = append(toolCalls, openai.ToolCall{
+			toolCalls = append(toolCalls, openAIToolCall{
 				ID:       tc.ID,
-				Type:     openai.ToolTypeFunction,
-				Function: openai.FunctionCall{Name: tc.Name, Arguments: tc.Arguments},
+				Type:     "function",
+				Function: openAIFunctionCall{Name: tc.Name, Arguments: tc.Arguments},
 			})
 		}
-		msgs[i] = openai.ChatCompletionMessage{
+		msgs[i] = openAIChatMessage{
 			Role:       m.Role,
 			Content:    m.Content,
 			ToolCalls:  toolCalls,
@@ -175,11 +308,11 @@ func (p *openAICompatibleProvider) Complete(ctx context.Context, req CompletionR
 		}
 	}
 
-	var tools []openai.Tool
+	var tools []openAITool
 	for _, t := range req.Tools {
-		tools = append(tools, openai.Tool{
-			Type: openai.ToolTypeFunction,
-			Function: &openai.FunctionDefinition{
+		tools = append(tools, openAITool{
+			Type: "function",
+			Function: openAIFunctionDef{
 				Name:        t.Name,
 				Description: t.Description,
 				Parameters:  t.Parameters,
@@ -187,39 +320,119 @@ func (p *openAICompatibleProvider) Complete(ctx context.Context, req CompletionR
 		})
 	}
 
-	oaiReq := openai.ChatCompletionRequest{
+	temperature, topP := req.Model.Temperature, req.Model.TopP
+	body := openAIChatRequest{
 		Model:       req.Model.ModelID,
 		Messages:    msgs,
 		MaxTokens:   req.Model.MaxTokens,
-		Temperature: req.Model.Temperature,
-		TopP:        req.Model.TopP,
+		Temperature: &temperature,
+		TopP:        &topP,
 		Tools:       tools,
 	}
-
 	if req.Model.RepeatPenalty != 0 {
-		oaiReq.FrequencyPenalty = req.Model.RepeatPenalty
+		body.FrequencyPenalty = req.Model.RepeatPenalty
 	}
-
-	if req.Stream && req.StreamFunc != nil {
-		return p.streamCompletion(ctx, oaiReq, req.StreamFunc)
-	}
-	// Only mark the request as streaming when we actually stream; a plain
-	// completion with stream:true makes servers return an SSE response that
-	// the non-streaming client cannot parse.
-	return p.syncCompletion(ctx, oaiReq)
+	return body
 }
 
-func (p *openAICompatibleProvider) syncCompletion(ctx context.Context, req openai.ChatCompletionRequest) (CompletionResponse, error) {
-	resp, err := p.client.CreateChatCompletion(ctx, req)
-	if err != nil {
-		return CompletionResponse{}, fmt.Errorf("openai completion: %w", err)
+// chatURL builds the /chat/completions endpoint for the configured provider.
+// Azure addresses every model as a deployment and carries an api-version
+// query; the other engines use the plain OpenAI path.
+func (p *openAICompatibleProvider) chatURL(model string) string {
+	base := strings.TrimRight(p.cfg.BaseURL, "/")
+	if base == "" {
+		base = openai.DefaultConfig("").BaseURL
 	}
-	if len(resp.Choices) == 0 {
+	if p.azure {
+		base += "/openai/deployments/" + model + "/chat/completions"
+	} else {
+		base += "/chat/completions"
+	}
+	if p.apiVersion != "" {
+		base += "?api-version=" + url.QueryEscape(p.apiVersion)
+	}
+	return base
+}
+
+// setAuth attaches the credentials the configured API type expects: Azure
+// authenticates with the api-key header, everyone else with a bearer token.
+func (p *openAICompatibleProvider) setAuth(req *http.Request) {
+	if p.azure {
+		req.Header.Set(openai.AzureAPIKeyHeader, p.apiKey)
+		return
+	}
+	if p.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+p.apiKey)
+	}
+}
+
+// postCompletion sends the marshaled request body and returns the open reply.
+// Only a transport-level failure is returned as an error; HTTP status handling
+// belongs to the caller so streaming and non-streaming agree on messages.
+func (p *openAICompatibleProvider) postCompletion(ctx context.Context, body openAIChatRequest) (*http.Response, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("openai marshal: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.chatURL(body.Model), bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("openai request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	p.setAuth(httpReq)
+
+	resp, err := p.cfg.HTTPClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("openai completion: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		return nil, fmt.Errorf("openai completion: status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return resp, nil
+}
+
+func (p *openAICompatibleProvider) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+	body := buildChatRequest(req)
+
+	if req.Stream && req.StreamFunc != nil {
+		// Only mark the request as streaming when we actually stream; a plain
+		// completion with stream:true makes servers return an SSE response that
+		// the non-streaming path cannot parse.
+		body.Stream = true
+		return p.streamCompletion(ctx, body, req.StreamFunc)
+	}
+	return p.syncCompletion(ctx, body)
+}
+
+func (p *openAICompatibleProvider) syncCompletion(ctx context.Context, body openAIChatRequest) (CompletionResponse, error) {
+	resp, err := p.postCompletion(ctx, body)
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return CompletionResponse{}, fmt.Errorf("openai read body: %w", err)
+	}
+
+	var parsed openAIChatResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return CompletionResponse{}, fmt.Errorf("openai completion: unmarshal: %w", err)
+	}
+	if parsed.Error != nil {
+		return CompletionResponse{}, fmt.Errorf("openai completion: %s", parsed.Error.Message)
+	}
+	if len(parsed.Choices) == 0 {
 		return CompletionResponse{}, fmt.Errorf("openai returned no choices")
 	}
 
+	msg := parsed.Choices[0].Message
 	var toolCalls []ToolCall
-	for _, tc := range resp.Choices[0].Message.ToolCalls {
+	for _, tc := range msg.ToolCalls {
 		toolCalls = append(toolCalls, ToolCall{
 			ID:        tc.ID,
 			Name:      tc.Function.Name,
@@ -228,70 +441,111 @@ func (p *openAICompatibleProvider) syncCompletion(ctx context.Context, req opena
 	}
 
 	return CompletionResponse{
-		Content:   resp.Choices[0].Message.Content,
+		Content:   string(msg.Content),
 		ToolCalls: toolCalls,
 	}, nil
 }
 
-func (p *openAICompatibleProvider) streamCompletion(ctx context.Context, req openai.ChatCompletionRequest, fn func(string)) (CompletionResponse, error) {
-	stream, err := p.client.CreateChatCompletionStream(ctx, req)
-	if err != nil {
-		return CompletionResponse{}, fmt.Errorf("openai stream: %w", err)
+// decodeOpenAIStreamPayload turns one SSE payload into chat chunks. OpenAI and
+// compatible servers send one JSON object per data line terminated by a
+// literal [DONE] sentinel that is not JSON, but the SSE spec allows an event to
+// span several data lines, and some servers omit the blank separator line
+// entirely. Feeding every non-sentinel line to one json.Decoder accepts all of
+// those shapes.
+func decodeOpenAIStreamPayload(payload []byte) ([]openAIChatChunk, error) {
+	var lines [][]byte
+	for _, line := range bytes.Split(payload, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || bytes.Equal(line, []byte("[DONE]")) {
+			continue
+		}
+		lines = append(lines, line)
 	}
-	defer stream.Close()
+	if len(lines) == 0 {
+		return nil, nil
+	}
 
-	var full string
-	toolCalls := make(map[int]*ToolCall)
-	var toolOrder []int
+	dec := json.NewDecoder(bytes.NewReader(bytes.Join(lines, []byte("\n"))))
+	var chunks []openAIChatChunk
 	for {
-		chunk, err := stream.Recv()
-		if err != nil {
+		var chunk openAIChatChunk
+		if err := dec.Decode(&chunk); err != nil {
 			if err == io.EOF {
 				break
 			}
-			err = fmt.Errorf("openai stream recv: %w", err)
-			// Keep what the user already saw: report the accumulated text
-			// alongside the failure so the caller can persist a partial
-			// reply instead of dropping the whole turn.
-			if full != "" {
-				return CompletionResponse{Content: full}, &PartialError{Content: full, Err: err}
-			}
-			return CompletionResponse{}, err
+			return nil, err
 		}
-		if len(chunk.Choices) == 0 {
-			continue
+		chunks = append(chunks, chunk)
+	}
+	return chunks, nil
+}
+
+func (p *openAICompatibleProvider) streamCompletion(ctx context.Context, body openAIChatRequest, fn func(string)) (CompletionResponse, error) {
+	resp, err := p.postCompletion(ctx, body)
+	if err != nil {
+		return CompletionResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	var full strings.Builder
+	toolCalls := make(map[int]*ToolCall)
+	var toolOrder []int
+
+	err = scanSSE(resp.Body, func(_ string, payload []byte) error {
+		chunks, err := decodeOpenAIStreamPayload(payload)
+		if err != nil {
+			return fmt.Errorf("openai stream unmarshal: %w", err)
 		}
-		delta := chunk.Choices[0].Delta
-		if delta.Content != "" {
-			full += delta.Content
-			fn(delta.Content)
+		for _, chunk := range chunks {
+			if chunk.Error != nil {
+				return fmt.Errorf("openai stream error: %s", chunk.Error.Message)
+			}
+			if len(chunk.Choices) == 0 {
+				continue
+			}
+			delta := chunk.Choices[0].Delta
+			if delta.Content != "" {
+				full.WriteString(delta.Content)
+				fn(delta.Content)
+			}
+			// Accumulate streamed tool-call fragments keyed by their index;
+			// dropping these silently broke tool calling while streaming.
+			for _, tc := range delta.ToolCalls {
+				idx := 0
+				if tc.Index != nil {
+					idx = *tc.Index
+				}
+				cur, ok := toolCalls[idx]
+				if !ok {
+					cur = &ToolCall{}
+					toolCalls[idx] = cur
+					toolOrder = append(toolOrder, idx)
+				}
+				if tc.ID != "" {
+					cur.ID = tc.ID
+				}
+				if tc.Function.Name != "" {
+					cur.Name += tc.Function.Name
+				}
+				cur.Arguments += tc.Function.Arguments
+			}
 		}
-		// Accumulate streamed tool-call fragments keyed by their index;
-		// dropping these silently broke tool calling while streaming.
-		for _, tc := range delta.ToolCalls {
-			idx := 0
-			if tc.Index != nil {
-				idx = *tc.Index
-			}
-			cur, ok := toolCalls[idx]
-			if !ok {
-				cur = &ToolCall{}
-				toolCalls[idx] = cur
-				toolOrder = append(toolOrder, idx)
-			}
-			if tc.ID != "" {
-				cur.ID = tc.ID
-			}
-			if tc.Function.Name != "" {
-				cur.Name += tc.Function.Name
-			}
-			cur.Arguments += tc.Function.Arguments
+		return nil
+	})
+	if err != nil {
+		// Keep what the user already saw: report the accumulated text
+		// alongside the failure so the caller can persist a partial
+		// reply instead of dropping the whole turn.
+		if full.Len() > 0 {
+			content := full.String()
+			return CompletionResponse{Content: content}, &PartialError{Content: content, Err: err}
 		}
+		return CompletionResponse{}, err
 	}
 
 	var calls []ToolCall
 	for _, idx := range toolOrder {
 		calls = append(calls, *toolCalls[idx])
 	}
-	return CompletionResponse{Content: full, ToolCalls: calls}, nil
+	return CompletionResponse{Content: full.String(), ToolCalls: calls}, nil
 }

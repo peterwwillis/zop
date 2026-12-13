@@ -119,6 +119,17 @@ func (p ProviderConfig) EffectiveEngine(providerName string) string {
 	return normalizeEngine(providerName)
 }
 
+// Generation defaults applied to models whose config entry leaves the key
+// out. Every supported provider API (OpenAI, Anthropic, Gemini) applies these
+// same values when a request omits them, so defaulting here keeps the wire
+// behaviour users already get while making a 0 in a ModelConfig mean exactly
+// "the user asked for 0". Without it a temperature of 0 is indistinguishable
+// from an absent key and the deterministic setting is silently dropped.
+const (
+	DefaultTemperature float32 = 1.0
+	DefaultTopP        float32 = 1.0
+)
+
 // ModelConfig describes a model and its generation hyperparameters.
 type ModelConfig struct {
 	// ModelID is the provider-specific model identifier (e.g. "gpt-4o").
@@ -322,7 +333,39 @@ func decodeConfigWithDefaults(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 
+	applyModelGenerationDefaults(cfg.Models, raw["models"])
+
 	return cfg, nil
+}
+
+// applyModelGenerationDefaults fills temperature and top_p for the models
+// whose TOML entry does not mention them, so that after decoding a zero value
+// can only mean the user wrote 0. The presence check has to look at the raw
+// table: the typed struct cannot tell an absent key from an explicit 0.
+func applyModelGenerationDefaults(models map[string]ModelConfig, rawModels interface{}) {
+	table, ok := rawModels.(map[string]interface{})
+	if !ok {
+		// No [models] section: the entries came wholesale from the shipped
+		// defaults, which state their generation parameters explicitly.
+		return
+	}
+	for name, m := range models {
+		entry, _ := table[name].(map[string]interface{})
+		if _, ok := entry["temperature"]; !ok {
+			m.Temperature = DefaultTemperature
+		}
+		if _, ok := entry["top_p"]; !ok {
+			m.TopP = DefaultTopP
+		}
+		models[name] = m
+	}
+}
+
+// DefaultModelConfig returns the ModelConfig for a model that has no entry in
+// the config: only the id is known, so the generation parameters carry the
+// documented defaults rather than an implicit 0.
+func DefaultModelConfig(modelID string) ModelConfig {
+	return ModelConfig{ModelID: modelID, Temperature: DefaultTemperature, TopP: DefaultTopP}
 }
 
 // ValidateRaw validates an untyped raw config map exactly as if it were
@@ -471,7 +514,7 @@ func (c *Config) ResolveModel(modelName string, availableModels []string) (Model
 	m, err := c.GetModel(modelName)
 	if err != nil {
 		// Model entry not found in config; treat modelName as the literal ModelID
-		return ModelConfig{ModelID: modelName}, nil
+		return DefaultModelConfig(modelName), nil
 	}
 
 	// If no available models, return as-is

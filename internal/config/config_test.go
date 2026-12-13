@@ -737,3 +737,75 @@ model = "m2"
 		t.Errorf("top-level scalar keys lost on rewrite:\n%s", data)
 	}
 }
+
+// A model entry that leaves temperature/top_p out takes the documented
+// defaults, so a 0 in a ModelConfig can only mean "the user wrote 0" and
+// providers can send it instead of dropping it (ding-5743dac9).
+func TestModelGenerationDefaults(t *testing.T) {
+	content := `
+[providers.openai]
+engine = "openai"
+
+[models.absent]
+model_id = "gpt-4o"
+
+[models.zero]
+model_id    = "gpt-4o"
+temperature = 0.0
+top_p       = 0.0
+
+[models.partial]
+model_id    = "gpt-4o"
+temperature = 0.0
+`
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+
+	cfg, err := config.Load(path)
+	require.NoError(t, err)
+
+	absent, err := cfg.GetModel("absent")
+	require.NoError(t, err)
+	assert.InDelta(t, config.DefaultTemperature, absent.Temperature, 0.0001,
+		"absent temperature must default, not decode as 0")
+	assert.InDelta(t, config.DefaultTopP, absent.TopP, 0.0001,
+		"absent top_p must default, not decode as 0")
+
+	zero, err := cfg.GetModel("zero")
+	require.NoError(t, err)
+	assert.InDelta(t, 0.0, zero.Temperature, 0.0001, "explicit 0 must survive decoding")
+	assert.InDelta(t, 0.0, zero.TopP, 0.0001, "explicit 0 must survive decoding")
+
+	partial, err := cfg.GetModel("partial")
+	require.NoError(t, err)
+	assert.InDelta(t, 0.0, partial.Temperature, 0.0001, "explicit 0 must survive decoding")
+	assert.InDelta(t, config.DefaultTopP, partial.TopP, 0.0001,
+		"only the key that is absent gets the default")
+}
+
+// Shimmed defaults: a config without a [models] section keeps the shipped
+// default models untouched, including their non-1.0 sampling parameters.
+func TestDefaultModelsKeepTheirSamplingParams(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[providers.openai]\nengine = \"openai\"\n"), 0600))
+
+	cfg, err := config.Load(path)
+	require.NoError(t, err)
+
+	llama, err := cfg.GetModel("llama3")
+	require.NoError(t, err)
+	assert.InDelta(t, 0.8, llama.Temperature, 0.0001)
+	assert.InDelta(t, 0.95, llama.TopP, 0.0001)
+}
+
+// A model named only on the command line has no config entry; it must carry
+// the defaults rather than an implicit 0.
+func TestResolveModelFallbackUsesGenerationDefaults(t *testing.T) {
+	cfg := &config.Config{}
+
+	m, err := cfg.ResolveModel("literal-model-name", []string{"literal-model-name"})
+	require.NoError(t, err)
+	assert.Equal(t, "literal-model-name", m.ModelID)
+	assert.InDelta(t, config.DefaultTemperature, m.Temperature, 0.0001)
+	assert.InDelta(t, config.DefaultTopP, m.TopP, 0.0001)
+}

@@ -37,11 +37,15 @@ func newAnthropic(provCfg config.ProviderConfig) (*anthropicProvider, error) {
 func (p *anthropicProvider) Name() string { return "anthropic" }
 
 // anthropicRequest is the JSON body for POST /v1/messages.
+//
+// Temperature and TopP are pointers so a configured 0 (the deterministic
+// setting) reaches the wire: with omitempty on plain floats it was omitted and
+// the API applied its own default of 1.0 instead.
 type anthropicRequest struct {
 	Model       string             `json:"model"`
 	MaxTokens   int                `json:"max_tokens"`
-	Temperature float32            `json:"temperature,omitempty"`
-	TopP        float32            `json:"top_p,omitempty"`
+	Temperature *float32           `json:"temperature,omitempty"`
+	TopP        *float32           `json:"top_p,omitempty"`
 	Stream      bool               `json:"stream,omitempty"`
 	System      string             `json:"system,omitempty"`
 	Messages    []anthropicMessage `json:"messages"`
@@ -152,10 +156,11 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 		})
 	}
 
+	temperature, topP := req.Model.Temperature, req.Model.TopP
 	body := anthropicRequest{
 		Model:       req.Model.ModelID,
-		Temperature: req.Model.Temperature,
-		TopP:        req.Model.TopP,
+		Temperature: &temperature,
+		TopP:        &topP,
 		System:      strings.Join(systemParts, "\n\n"),
 		Messages:    msgs,
 		Tools:       tools,

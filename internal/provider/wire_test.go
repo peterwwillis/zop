@@ -267,3 +267,95 @@ func TestOpenAIWire_StreamedToolCallsAccumulated(t *testing.T) {
 	assert.Equal(t, "call_2", resp.ToolCalls[1].ID)
 	assert.Equal(t, "second_tool", resp.ToolCalls[1].Name)
 }
+
+// ── Sampling parameters set to zero (ding-5743dac9) ──────────────────────
+//
+// temperature = 0 (and top_p = 0) is the deterministic setting. Every adapter
+// used omitempty wire fields, so a configured 0 was dropped from the request
+// and the provider applied its own default of 1.0 instead.
+
+func TestSamplingZeroReachesWire(t *testing.T) {
+	engines := []struct {
+		name    string
+		newProv func(baseURL string) (Provider, error)
+		reply   string
+		// paramsKey is the object holding the generation parameters; both the
+		// OpenAI and Anthropic wire formats put them at the root, Gemini nests
+		// them in generationConfig.
+		paramsKey string
+		topPKey   string
+	}{
+		{
+			name: "openai",
+			newProv: func(u string) (Provider, error) {
+				return newOpenAICompatible("openai", config.ProviderConfig{BaseURL: u})
+			},
+			reply:   `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`,
+			topPKey: "top_p",
+		},
+		{
+			name: "anthropic",
+			newProv: func(u string) (Provider, error) {
+				return newAnthropic(config.ProviderConfig{BaseURL: u})
+			},
+			reply:   `{"content":[{"type":"text","text":"ok"}]}`,
+			topPKey: "top_p",
+		},
+		{
+			name: "google",
+			newProv: func(u string) (Provider, error) {
+				return newGoogle(config.ProviderConfig{BaseURL: u})
+			},
+			reply:     `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`,
+			paramsKey: "generationConfig",
+			topPKey:   "topP",
+		},
+	}
+
+	for _, e := range engines {
+		for _, stream := range []bool{false, true} {
+			name := e.name
+			if stream {
+				name += "/stream"
+			}
+			t.Run(name, func(t *testing.T) {
+				srv, lastReq := captureServer(t, e.reply)
+				defer srv.Close()
+
+				prov, err := e.newProv(srv.URL)
+				require.NoError(t, err)
+
+				req := CompletionRequest{
+					Messages: []Message{{Role: "user", Content: "hi"}},
+					Model: config.ModelConfig{
+						ModelID:     "test-model",
+						MaxTokens:   16,
+						Temperature: 0,
+						TopP:        0,
+					},
+				}
+				if stream {
+					req.Stream = true
+					req.StreamFunc = func(string) {}
+				}
+				_, _ = prov.Complete(context.Background(), req)
+
+				var root map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(lastReq(), &root))
+
+				params := root
+				if e.paramsKey != "" {
+					require.Contains(t, root, e.paramsKey, "request was %s", lastReq())
+					require.NoError(t, json.Unmarshal(root[e.paramsKey], &params))
+				}
+
+				for _, key := range []string{"temperature", e.topPKey} {
+					require.Contains(t, params, key,
+						"%s must send %q even when it is 0; request was %s", e.name, key, lastReq())
+					assert.Equal(t, "0", strings.TrimSpace(string(params[key])),
+						"%s sent the wrong %q; request was %s", e.name, key, lastReq())
+				}
+			})
+		}
+	}
+}
