@@ -68,6 +68,12 @@ GOARCH ?= $(_HOST_ARCH)
 # Optional ARM version (e.g. GOARM=7); leave empty for arm64
 GOARM  ?=
 
+# build-static links against static system libraries, which in practice means a
+# Linux toolchain, so it defaults to linux/amd64 instead of the host platform.
+# A GOOS/GOARCH given on the command line or in the environment still wins.
+_static_goos   = $(if $(filter command line environment,$(origin GOOS)),$(GOOS),linux)
+_static_goarch = $(if $(filter command line environment,$(origin GOARCH)),$(GOARCH),amd64)
+
 # ==============================================================
 # Computed variables (lazily evaluated so command-line overrides apply)
 # ==============================================================
@@ -137,8 +143,11 @@ build-bin-static:
 	VERSION='$(VERSION)' bash scripts/build.sh
 
 ## build-static: Build a fully static CLI binary (Linux only, requires static system libs).
+##   GOOS/GOARCH/GOARM/BUILD_TAGS/CGO_ENABLED/VERSION are forwarded like build-bin;
+##   GOOS/GOARCH default to linux/amd64 when not given explicitly.
 build-static: $(_whisper_dep) $(_tts_dep)
-	CGO_ENABLED=1 GOOS=linux GOARCH=$(GOARCH) \
+	CGO_ENABLED=$(CGO_ENABLED) \
+	GOOS=$(_static_goos) GOARCH=$(_static_goarch) GOARM=$(GOARM) \
 	go build \
 		$(_tag_args) \
 		-ldflags='-s -w -extldflags "-static" -X github.com/peterwwillis/zop/internal/cli.Version=$(VERSION)' \

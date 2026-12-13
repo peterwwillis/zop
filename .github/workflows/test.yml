@@ -112,6 +112,13 @@ jobs:
       - name: Fetch and build sherpa-onnx
         run: make tts-fetch
 
+      - name: Fetch and build whisper.cpp
+        # The Docker test image COPYs internal/whisper/whisper.cpp regardless of
+        # the tags it runs, so it must exist even for a tts-only job. Note that
+        # `make test` runs the suite inside the image with scripts/test-all.sh's
+        # own tag list, so BUILD_TAGS here only affects the host vet/build steps.
+        run: make whisper-fetch
+
       - name: Vet (tts)
         run: make vet BUILD_TAGS="tts"
 
@@ -135,28 +142,24 @@ jobs:
             cgo: "1"
             tags: "whisper"
             suffix: ""
-            whisper: true
             runner: ubuntu-latest
           - goos: linux
             goarch: amd64
             cgo: "0"
             tags: ""
             suffix: "-nowhisper"
-            whisper: false
             runner: ubuntu-latest
           - goos: linux
             goarch: arm64
             cgo: "1"
             tags: "whisper"
             suffix: ""
-            whisper: true
             runner: ubuntu-24.04-arm
           - goos: linux
             goarch: arm64
             cgo: "0"
             tags: ""
             suffix: "-nowhisper"
-            whisper: false
             runner: ubuntu-24.04-arm
 
     steps:
@@ -179,8 +182,14 @@ jobs:
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Fetch whisper.cpp
-        if: ${{ matrix.whisper }}
+        # The Docker go-builder stage COPYs internal/whisper/whisper.cpp and
+        # internal/tts/_lib unconditionally, so both gitignored trees must exist
+        # in the build context even for entries whose tags exclude them
+        # (ding-65de9540).
         run: make whisper-fetch
+
+      - name: Fetch sherpa-onnx
+        run: make tts-fetch
 
       - name: Build
         env:

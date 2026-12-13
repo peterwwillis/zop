@@ -5,6 +5,17 @@
 #   docker run --rm --device /dev/snd --group-add audio zop-test
 
 # ==============================================================
+# Global build args (declared before the first FROM, so every stage can inherit
+# them by redeclaring the same ARG name without a default value).
+# ==============================================================
+
+# Go build tags compiled into the binary, and the default tag set the test
+# stage runs. One definition on purpose: go-builder and test used to carry
+# separate copies of this string that could drift (ding-65de9540).
+# Empty means a cgo-free (-novoice) build.
+ARG BUILD_TAGS="whisper tts"
+
+# ==============================================================
 # Stage 1: Build whisper.cpp from source
 # ==============================================================
 FROM debian:unstable-slim AS whisper-builder
@@ -96,8 +107,9 @@ COPY --from=sherpa-builder /build/sherpa-onnx/build/lib/*.a /build/internal/tts/
 COPY --from=sherpa-builder /build/sherpa-onnx/build/_deps/onnxruntime-src/lib/libonnxruntime.a /build/internal/tts/_lib/build/lib/
 COPY --from=sherpa-builder /build/sherpa-onnx/sherpa-onnx/c-api/c-api.h /build/internal/tts/_lib/include/
 
-# Build tags (empty for a -novoice build).
-ARG BUILD_TAGS="whisper tts"
+# Build tags (inherited from the global ARG above; override with
+# --build-arg BUILD_TAGS="" for a -novoice build, or BUILD_TAGS="whisper").
+ARG BUILD_TAGS
 # Extra go build -ldflags. Override with e.g.
 # --build-arg GO_LDFLAGS='-s -w -extldflags "-static"' for a fully static binary.
 ARG GO_LDFLAGS="-s -w"
@@ -161,7 +173,10 @@ COPY --from=sherpa-builder /build/sherpa-onnx/build/_deps/onnxruntime-src/lib/li
 COPY --from=sherpa-builder /build/sherpa-onnx/sherpa-onnx/c-api/c-api.h /test/internal/tts/_lib/include/
 
 ENV CGO_ENABLED=1
-ENV BUILD_TAGS="whisper tts"
+# Tags come from the global ARG above (default "whisper tts"), so the test
+# stage and the go-builder stage can never disagree about the default.
+ARG BUILD_TAGS
+ENV BUILD_TAGS="${BUILD_TAGS}"
 ENV CGO_CFLAGS="-I/test/internal/whisper/whisper.cpp/include -I/test/internal/tts/_lib/include"
 ENV CGO_LDFLAGS="-L/test/internal/whisper/whisper.cpp/build/src -L/test/internal/tts/_lib/build/lib"
 
@@ -178,7 +193,10 @@ RUN chmod +x /playwright/run.sh
 COPY scripts/test-all.sh /test/test-all.sh
 RUN chmod +x /test/test-all.sh
 
-CMD ["go", "test", "-tags", "whisper tts", "./..."]
+# JSON form (buildkit lint) but still expanded by a shell at run time, so the
+# -tags value comes from the BUILD_TAGS env var set above instead of a repeated
+# literal. Same default command as before.
+CMD ["sh", "-c", "go test -tags \"${BUILD_TAGS}\" ./..."]
 
 # ==============================================================
 # Stage 5: Final runtime image (minimal, for distribution)

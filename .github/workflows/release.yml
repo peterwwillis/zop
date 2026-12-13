@@ -110,10 +110,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
+        # goarm is a matrix field on every entry (empty here) because the name,
+        # build and verify steps reference it; GOARM only applies to GOARCH=arm
+        # (32-bit), and this matrix builds amd64/arm64 (ding-65de9540).
         include:
           # Linux amd64
           - goos: linux
             goarch: amd64
+            goarm: ""
             cgo: "1"
             tags: "whisper tts"
             suffix: ""
@@ -123,6 +127,7 @@ jobs:
             runner: ubuntu-latest
           - goos: linux
             goarch: amd64
+            goarm: ""
             cgo: "1"
             tags: "whisper"
             suffix: "-whisperonly"
@@ -132,6 +137,7 @@ jobs:
             runner: ubuntu-latest
           - goos: linux
             goarch: amd64
+            goarm: ""
             cgo: "0"
             tags: ""
             suffix: "-novoice"
@@ -143,6 +149,7 @@ jobs:
           # Linux arm64
           - goos: linux
             goarch: arm64
+            goarm: ""
             cgo: "1"
             tags: "whisper tts"
             suffix: ""
@@ -152,6 +159,7 @@ jobs:
             runner: ubuntu-24.04-arm
           - goos: linux
             goarch: arm64
+            goarm: ""
             cgo: "1"
             tags: "whisper"
             suffix: "-whisperonly"
@@ -161,6 +169,7 @@ jobs:
             runner: ubuntu-24.04-arm
           - goos: linux
             goarch: arm64
+            goarm: ""
             cgo: "0"
             tags: ""
             suffix: "-novoice"
@@ -173,10 +182,10 @@ jobs:
           # binaries (whisper.cpp + sherpa-onnx) inside a Debian container, which
           # cannot produce darwin binaries (no osxcross toolchain), so every
           # "darwin" artifact was really a linux binary with the wrong name.
-          # macOS binaries must be built natively on a macOS runner with
-          # `make whisper-fetch tts-fetch` and a native `go build` (see
-          # `make setup-darwin`); that needs its own job/target, tracked
-          # separately. Until then, do not re-add darwin to this matrix.
+          # A native macOS job (macos runner + `make whisper-fetch tts-fetch` +
+          # native `go build`/`make build-static`, see `make setup-darwin`) is
+          # tracked as ding-65de9540; until that lands, do not re-add darwin
+          # entries to this matrix.
 
     steps:
       - uses: actions/checkout@v4
@@ -286,12 +295,20 @@ jobs:
             *"(${GOOS}/${GOARCH})"*) ;;
             *) echo "::error::${NAME} was not built for ${GOOS}/${GOARCH}: ${OUT}"; exit 1 ;;
           esac
-          if [ "${{ matrix.tags }}" = "" ] && command -v strings >/dev/null 2>&1; then
-            # A no-tag build must not contain the TTS/Sherpa engine.
-            if strings -a "${NAME}" | grep -q 'huggingface.co/csukuangfj'; then
-              echo "::error::${NAME} is a -novoice artifact but contains the TTS engine"
-              exit 1
-            fi
+          if [ "${{ matrix.tags }}" = "" ]; then
+            # A no-tag build must contain neither cgo engine. Both markers are
+            # string literals that only exist when the engine is linked in:
+            # 'huggingface.co/csukuangfj' comes from the sherpa-onnx C API static
+            # libs (build tag tts), 'huggingface.co/ggerganov/whisper.cpp' from
+            # whisper_cgo.go and the whisper.cpp libs (build tag whisper).
+            # Verified against real builds: present in whisper+tts, absent in
+            # a CGO_ENABLED=0 BUILD_TAGS="" build (ding-65de9540).
+            for marker in 'huggingface.co/csukuangfj' 'huggingface.co/ggerganov/whisper.cpp'; do
+              if grep -aqF "${marker}" "${NAME}"; then
+                echo "::error::${NAME} is a -novoice artifact but contains '${marker}'"
+                exit 1
+              fi
+            done
           fi
 
       - name: Upload artifact
