@@ -56,7 +56,7 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 func configFullFromConfig(cfg *config.Config) map[string]interface{} {
 	agents := make(map[string]interface{})
 	for name, a := range cfg.Agents {
-		agents[name] = map[string]interface{}{
+		entry := map[string]interface{}{
 			"provider":               a.Provider,
 			"model":                  a.Model,
 			"system_prompt":          a.SystemPrompt,
@@ -67,6 +67,17 @@ func configFullFromConfig(cfg *config.Config) map[string]interface{} {
 			"prompt_template":        a.PromptTemplate,
 			"disable_tools":          a.DisableTools,
 		}
+		// Include only fields that are actually set: the settings editor
+		// deep-copies the existing entry and writes it back, so an absent key
+		// stays absent on disk. Emitting an unset stream as false would
+		// silently disable streaming for that agent on every save.
+		if a.Stream != nil {
+			entry["stream"] = *a.Stream
+		}
+		if a.ToolPolicy != nil {
+			entry["tool_policy"] = toolPolicyMap(*a.ToolPolicy)
+		}
+		agents[name] = entry
 	}
 
 	providers := make(map[string]interface{})
@@ -117,34 +128,45 @@ func configFullFromConfig(cfg *config.Config) map[string]interface{} {
 		}
 	}
 
-	// Ensure list fields always marshal as [] rather than null when empty.
-	allowList := make([]map[string]interface{}, 0, len(cfg.ToolPolicy.AllowList))
-	for _, entry := range cfg.ToolPolicy.AllowList {
-		allowList = append(allowList, map[string]interface{}{
-			"tool":        entry.Tool,
-			"exact":       entry.Exact,
-			"regex":       entry.Regex,
-			"regex_array": entry.RegexArray,
-		})
-	}
-	toolPolicy := map[string]interface{}{
-		"allow_list": allowList,
-		// Non-nil empty slices so empty lists serialize as [] not null.
-		"deny_list":  orEmptySlice(cfg.ToolPolicy.DenyList),
-		"allow_tags": orEmptySlice(cfg.ToolPolicy.AllowTags),
-		"deny_tags":  orEmptySlice(cfg.ToolPolicy.DenyTags),
-	}
-
 	return map[string]interface{}{
 		"agents":        agents,
 		"providers":     providers,
 		"models":        models,
 		"templates":     templates,
 		"mcp_servers":   mcpServers,
-		"tool_policy":   toolPolicy,
+		"tool_policy":   toolPolicyMap(cfg.ToolPolicy),
 		"disable_tools": cfg.DisableTools,
 		"tts":           ttsConfigMap(cfg.TTS),
 	}
+}
+
+// toolPolicyMap builds the editor JSON shape for a tool policy. It is used for
+// both the top-level [tool_policy] section and per-agent policies so the
+// controller path and configFullFromRaw produce the same JSON shape.
+func toolPolicyMap(p config.ToolPolicy) map[string]interface{} {
+	return map[string]interface{}{
+		"allow_list": toolEntryMaps(p.AllowList),
+		"deny_list":  toolEntryMaps(p.DenyList),
+		// Non-nil empty slices so empty lists serialize as [] not null.
+		"allow_tags": orEmptySlice(p.AllowTags),
+		"deny_tags":  orEmptySlice(p.DenyTags),
+	}
+}
+
+// toolEntryMaps converts tool entries to the editor JSON shape, keeping every
+// field (including tags) so nothing is lost when the editor writes them back.
+func toolEntryMaps(entries []config.ToolEntry) []map[string]interface{} {
+	out := make([]map[string]interface{}, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, map[string]interface{}{
+			"tool":        e.Tool,
+			"exact":       orEmptySlice(e.Exact),
+			"regex":       e.Regex,
+			"regex_array": orEmptySlice(e.RegexArray),
+			"tags":        orEmptySlice(e.Tags),
+		})
+	}
+	return out
 }
 
 // ttsConfigMap builds the JSON shape of the TTS settings for the editor.
@@ -229,6 +251,10 @@ func (s *Server) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 	// changes from) the previous config.
 	s.ctrlMu.Lock()
 	s.closeControllersLocked()
+	// A provider change (base_url, api_key_env, ...) invalidates cached model
+	// lists; without this the /api/providers/{name}/models pickers keep
+	// serving the old list for up to the cache TTL.
+	s.modelCache = make(map[string]modelCacheEntry)
 	s.ctrlMu.Unlock()
 
 	writeJSON(w, map[string]string{"status": "ok"})
