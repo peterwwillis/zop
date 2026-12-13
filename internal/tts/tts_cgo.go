@@ -36,11 +36,14 @@ const (
 
 type cgoSpeaker struct {
 	tts              *C.SherpaOnnxOfflineTts
-	player           *audioPlayer
+	player           playbackSink
 	speed            float32
 	sanitizeMarkdown bool
 	chunkSize        int
-	mu               sync.Mutex
+	// closed is set by Close so a Speak in flight cannot create a new audio
+	// player (and leak it) after the speaker was torn down.
+	closed bool
+	mu     sync.Mutex
 	// speakMu serializes whole Speak/StreamAudio calls so concurrent calls
 	// cannot interleave audio chunks audibly (M17).
 	speakMu sync.Mutex
@@ -138,7 +141,7 @@ func (s *cgoSpeaker) Speak(ctx context.Context, text string) error {
 	defer s.speakMu.Unlock()
 
 	s.mu.Lock()
-	closed := s.tts == nil
+	closed := s.closed
 	speed := s.speed
 	doSanitize := s.sanitizeMarkdown
 	chunkSize := s.chunkSize
@@ -153,7 +156,20 @@ func (s *cgoSpeaker) Speak(ctx context.Context, text string) error {
 
 	chunks := splitIntoChunks(text, chunkSize)
 
-	for _, chunk := range chunks {
+	return s.speakChunks(ctx, chunks, func(chunk string) error {
+		if os.Getenv("ZOP_DEBUG_TTS") == "1" {
+			fmt.Fprintf(os.Stderr, "[zop] tts: generating audio for chunk (%d chars) at speed %.2f...\n", len(chunk), speed)
+		}
+		return s.speakChunk(chunk, speed)
+	})
+}
+
+// speakChunks synthesizes and plays chunks in order. Between chunks it waits
+// for playback to catch up, so synthesis cannot buffer a whole utterance.
+// synth is a parameter so the ordering/throttling logic can be tested without
+// a synthesis engine or audio hardware.
+func (s *cgoSpeaker) speakChunks(ctx context.Context, chunks []string, synth func(chunk string) error) error {
+	for i, chunk := range chunks {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -164,12 +180,17 @@ func (s *cgoSpeaker) Speak(ctx context.Context, text string) error {
 			continue
 		}
 
-		if os.Getenv("ZOP_DEBUG_TTS") == "1" {
-			fmt.Fprintf(os.Stderr, "[zop] tts: generating audio for chunk (%d chars) at speed %.2f...\n", len(chunk), speed)
+		// Backpressure: synthesis runs faster than realtime, so wait for
+		// playback to catch up instead of buffering the whole utterance.
+		// Done before synthesizing (not after) so the last chunk does not
+		// delay Speak's return.
+		if i > 0 {
+			if err := s.waitForPlaybackRoom(ctx); err != nil {
+				return err
+			}
 		}
 
-		err := s.speakChunk(chunk, speed)
-		if err != nil {
+		if err := synth(chunk); err != nil {
 			return err
 		}
 	}
@@ -177,9 +198,25 @@ func (s *cgoSpeaker) Speak(ctx context.Context, text string) error {
 	return nil
 }
 
+// waitForPlaybackRoom blocks until the buffered audio is at most
+// maxQueuedAudio, so synthesis cannot grow the playback queue without bound.
+func (s *cgoSpeaker) waitForPlaybackRoom(ctx context.Context) error {
+	s.mu.Lock()
+	player := s.player
+	s.mu.Unlock()
+	if player == nil {
+		return nil
+	}
+	return player.WaitBacklog(ctx, maxQueuedAudio)
+}
+
 func (s *cgoSpeaker) speakChunk(text string, speed float32) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.closed {
+		return fmt.Errorf("speaker is closed")
+	}
 
 	samples, sampleRate, err := s.generateChunk(text, speed)
 	if err != nil {
@@ -193,9 +230,10 @@ func (s *cgoSpeaker) speakChunk(text string, speed float32) error {
 		fmt.Fprintf(os.Stderr, "[zop] tts: generated %d samples, sample rate: %d\n", len(samples), sampleRate)
 	}
 
-	if s.player == nil || s.player.sampleRate != sampleRate {
+	if s.player == nil || s.player.SampleRate() != sampleRate {
 		if s.player != nil {
 			s.player.Close()
+			s.player = nil
 		}
 		player, err := newAudioPlayer(sampleRate)
 		if err != nil {
@@ -248,7 +286,7 @@ func (s *cgoSpeaker) StreamAudio(ctx context.Context, text string, w io.Writer) 
 	defer s.speakMu.Unlock()
 
 	s.mu.Lock()
-	closed := s.tts == nil
+	closed := s.closed
 	speed := s.speed
 	doSanitize := s.sanitizeMarkdown
 	chunkSize := s.chunkSize
@@ -349,16 +387,36 @@ func (s *cgoSpeaker) Wait() error {
 	}
 }
 
+// Stop discards audio that has been synthesized but not yet played, leaving
+// the speaker usable. It implements Stopper.
+func (s *cgoSpeaker) Stop() {
+	s.mu.Lock()
+	player := s.player
+	s.mu.Unlock()
+	if player != nil {
+		player.Stop()
+	}
+}
+
+// Close releases the audio device and the synthesis engine. The long playback
+// drain (up to a minute for a long utterance) happens AFTER the mutex is
+// released, so SetSpeed/Speak/StreamAudio/Wait and a second Close are not
+// blocked behind it. Close is idempotent: the first call detaches the player
+// and engine, later calls find nothing to do.
 func (s *cgoSpeaker) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	player := s.player
+	s.player = nil
+	engine := s.tts
+	s.tts = nil
+	s.closed = true
+	s.mu.Unlock()
 
-	if s.player != nil {
-		s.player.Close()
+	if player != nil {
+		_ = player.Close()
 	}
-	if s.tts != nil {
-		C.SherpaOnnxDestroyOfflineTts(s.tts)
-		s.tts = nil
+	if engine != nil {
+		C.SherpaOnnxDestroyOfflineTts(engine)
 	}
 	return nil
 }

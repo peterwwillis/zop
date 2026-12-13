@@ -29,6 +29,29 @@ type AudioStreamer interface {
 	StreamAudio(ctx context.Context, text string, w io.Writer) (sampleRate int, err error)
 }
 
+// Stopper is an optional interface implemented by Speakers that can discard
+// audio which was synthesized but not yet played (e.g. to stop mid-utterance
+// without waiting for the whole queue). It is additive: Speak/Wait/Close keep
+// their meaning, and callers must type assert to use it.
+type Stopper interface {
+	// Stop discards queued playback. The speaker stays usable.
+	Stop()
+}
+
+// StopPlayback discards already-queued audio when speaker supports it.
+// It reports whether the speaker implemented Stopper.
+func StopPlayback(speaker Speaker) bool {
+	if speaker == nil {
+		return false
+	}
+	stopper, ok := speaker.(Stopper)
+	if !ok {
+		return false
+	}
+	stopper.Stop()
+	return true
+}
+
 // SampleRateAware is an optional interface implemented by Speakers that can
 // report the sample rate of the PCM they stream before synthesis starts.
 // StreamAudio only returns the rate once the whole utterance has been written,
