@@ -227,22 +227,20 @@ func newConfigSetCmd(gf *globalFlags) *cobra.Command {
 			if field == "" {
 				return fmt.Errorf("config set requires a field path")
 			}
-			raw, err := config.LoadRaw(gf.configFile)
-			if err != nil {
-				return err
-			}
-			sectionMap, err := configSection(raw, section)
-			if err != nil {
-				return err
-			}
-			entry, ok := sectionMap[name]
-			if !ok {
-				entry = map[string]interface{}{}
-				// Persist the new entry into the aliased section table.
-				raw.EnsureSection(section)[name] = entry
-			}
-			entry[field] = parseConfigValue(args[1])
-			return config.WriteRaw(gf.configFile, raw)
+			return updateConfig(gf.configFile, func(raw config.RawConfig) error {
+				sectionMap, err := configSection(raw, section)
+				if err != nil {
+					return err
+				}
+				entry, ok := sectionMap[name]
+				if !ok {
+					entry = map[string]interface{}{}
+					// Persist the new entry into the aliased section table.
+					raw.EnsureSection(section)[name] = entry
+				}
+				entry[field] = parseConfigValue(args[1])
+				return nil
+			})
 		},
 	}
 }
@@ -260,23 +258,21 @@ func newConfigUnsetCmd(gf *globalFlags) *cobra.Command {
 			if field == "" {
 				return fmt.Errorf("config unset requires a field path")
 			}
-			raw, err := config.LoadRaw(gf.configFile)
-			if err != nil {
-				return err
-			}
-			sectionMap, err := configSection(raw, section)
-			if err != nil {
-				return err
-			}
-			entry, ok := sectionMap[name]
-			if !ok {
-				return fmt.Errorf("%s.%s not found", section, name)
-			}
-			if _, ok := entry[field]; !ok {
-				return fmt.Errorf("%s.%s.%s not found", section, name, field)
-			}
-			delete(entry, field)
-			return config.WriteRaw(gf.configFile, raw)
+			return updateConfig(gf.configFile, func(raw config.RawConfig) error {
+				sectionMap, err := configSection(raw, section)
+				if err != nil {
+					return err
+				}
+				entry, ok := sectionMap[name]
+				if !ok {
+					return fmt.Errorf("%s.%s not found", section, name)
+				}
+				if _, ok := entry[field]; !ok {
+					return fmt.Errorf("%s.%s.%s not found", section, name, field)
+				}
+				delete(entry, field)
+				return nil
+			})
 		},
 	}
 }
@@ -294,19 +290,19 @@ func newConfigRemoveCmd(gf *globalFlags) *cobra.Command {
 			if field != "" {
 				return fmt.Errorf("config remove only accepts section.name")
 			}
-			raw, err := config.LoadRaw(gf.configFile)
-			if err != nil {
-				return err
-			}
-			sectionMap, err := configSection(raw, section)
-			if err != nil {
-				return err
-			}
-			if _, ok := sectionMap[name]; !ok {
-				return fmt.Errorf("%s.%s not found", section, name)
-			}
-			delete(sectionMap, name)
-			return config.WriteRaw(gf.configFile, raw)
+			return updateConfig(gf.configFile, func(raw config.RawConfig) error {
+				sectionMap, err := configSection(raw, section)
+				if err != nil {
+					return err
+				}
+				if _, ok := sectionMap[name]; !ok {
+					return fmt.Errorf("%s.%s not found", section, name)
+				}
+				// SectionTable returns aliased entry maps, so deleting through the
+				// aliased section table removes the entry from the config.
+				delete(raw.EnsureSection(section), name)
+				return nil
+			})
 		},
 	}
 }
@@ -439,6 +435,42 @@ func newConfigProvidersCmd(gf *globalFlags) *cobra.Command {
 
 func configSections() []string {
 	return []string{"agents", "providers", "models", "templates", "mcp_servers", "tool_policy"}
+}
+
+// updateConfig applies fn to the on-disk config and writes the result only if
+// the mutated config still validates. The whole load-mutate-validate-save
+// cycle runs inside config.UpdateRaw, i.e. under the process-level config
+// write lock, so a concurrent writer (the web UI) cannot have its change
+// silently overwritten by the CLI's stale copy. A mutation whose result would
+// not load (unknown engine, agent pointing at a missing provider, MCP server
+// with neither url nor command, ...) aborts with the validation message and
+// leaves the file untouched.
+func updateConfig(path string, fn func(raw config.RawConfig) error) error {
+	return config.UpdateRaw(path, func(raw config.RawConfig) error {
+		if err := fn(raw); err != nil {
+			return err
+		}
+		dropEmptySections(raw)
+		if err := config.ValidateRaw(raw); err != nil {
+			return fmt.Errorf("invalid config, nothing written: %w", err)
+		}
+		return nil
+	})
+}
+
+// dropEmptySections removes known sections that the mutation left with no
+// entries. LoadRaw materializes every known section, so without this a CLI
+// edit of a config that only overrides some sections (e.g. just
+// [agents.default]) would write empty [providers]/[models] tables. An empty
+// table is not the same as an absent one: it clears the built-in defaults, so
+// the agents referencing them would no longer load. An absent section keeps
+// meaning "inherit the defaults".
+func dropEmptySections(raw config.RawConfig) {
+	for _, section := range configSections() {
+		if sec, ok := raw[section].(map[string]interface{}); ok && len(sec) == 0 {
+			delete(raw, section)
+		}
+	}
 }
 
 func configSection(raw config.RawConfig, section string) (map[string]map[string]interface{}, error) {
