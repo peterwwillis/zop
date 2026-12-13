@@ -33,14 +33,30 @@ DOCKER="docker --context ${CONTEXT}"
 
 PASSED=0
 FAILED=0
+SKIPPED=0
 check_pass() { echo "  [PASS] $1"; PASSED=$((PASSED + 1)); }
 check_fail() { echo "  [FAIL] $1"; FAILED=$((FAILED + 1)); }
+check_skip() { echo "  [SKIP] $1"; SKIPPED=$((SKIPPED + 1)); }
+
+# Forwarded to the in-container `go test`: TEST_ARGS for extra flags (e.g.
+# TEST_ARGS="-race -coverprofile=coverage.out") and BUILD_TAGS for the build
+# tags (default "whisper tts", empty means a -novoice build).
+TEST_ARGS="${TEST_ARGS:-}"
+TAGS="${BUILD_TAGS-whisper tts}"
 
 cd "${PROJECT_DIR}"
 
-echo "=== Zop Test Suite ==="
+cat <<'EOF'
+=== Zop Test Suite (LOCAL FULL-STACK ONLY) ===
+This path needs a colima Docker context (ZOP_DOCKER_CONTEXT), a Playwright
+browser server (PLAYWRIGHT_WS_URI) and usually a live LLM (ZOP_TEST_LLM_URL).
+It CANNOT pass on a GitHub runner: CI runs the untagged Go suite plus the
+no-LLM Playwright job in .github/workflows/test.yml instead.
+EOF
 echo "Docker context: ${CONTEXT}"
 echo "Docker network: ${NETWORK}"
+echo "Build tags:     ${TAGS:-<none>}"
+echo "Test args:      ${TEST_ARGS:-<none>}"
 echo ""
 
 # ── Build test image ──
@@ -48,7 +64,7 @@ echo "--- Building test image ---"
 # Fail fast if the gitignored vendored trees are absent (fresh clone).
 bash "${SCRIPT_DIR}/lib/check-vendored-trees.sh" "${PROJECT_DIR}" || exit 1
 
-$DOCKER build --target test -t "${IMAGE}" . || {
+$DOCKER build --target test --build-arg BUILD_TAGS="${TAGS}" -t "${IMAGE}" . || {
   echo "Image build failed."
   exit 1
 }
@@ -60,8 +76,9 @@ if $DOCKER run --rm \
     --cap-drop ALL --security-opt no-new-privileges:true \
     -v "${PROJECT_DIR}:/test" \
     -w /test \
+    -e TEST_ARGS="${TEST_ARGS}" \
     "${IMAGE}" \
-    go test -tags "whisper tts" -count=1 ./...; then
+    sh -c 'go test -tags "$BUILD_TAGS" -count=1 $TEST_ARGS ./...'; then
   check_pass "Unit tests"
 else
   check_fail "Unit tests"
@@ -85,8 +102,10 @@ if $LLM_REACHABLE; then
       -w /test \
       -e ZOP_TEST_LLM_URL="${LLM_URL}" \
       -e ZOP_TEST_MODEL="${TEST_MODEL}" \
+      -e TEST_ARGS="${TEST_ARGS}" \
+      -e TEST_RUN='Integration|LLM|Provider' \
       "${IMAGE}" \
-      go test -tags "whisper tts" -count=1 -run 'Integration|LLM|Provider' -v ./...; then
+      sh -c 'go test -tags "$BUILD_TAGS" -count=1 $TEST_ARGS -run "$TEST_RUN" -v ./...'; then
     check_pass "Integration tests"
   else
     check_fail "Integration tests"
@@ -94,19 +113,41 @@ if $LLM_REACHABLE; then
 else
   echo "LLM not available at ${LLM_URL} — skipping integration tests."
   echo "  Set ZOP_TEST_LLM_URL or start your LLM to enable."
+  check_skip "Integration tests (no LLM at ${LLM_URL})"
 fi
 echo ""
 
 # ── Pass 3: E2E Tests ──
 echo "=== Pass 3: E2E Tests ==="
 
-$SCRIPT_DIR/test-e2e.sh
+# Playwright is optional tooling here: skip this pass (exit 0) instead of
+# hard-failing when the browser server is simply not running.
+PLAYWRIGHT_CONTAINER="${PLAYWRIGHT_CONTAINER_NAME:-playwright}"
+E2E_SKIP=""
+if [ -z "${PLAYWRIGHT_WS}" ]; then
+  E2E_SKIP="PLAYWRIGHT_WS_URI is not set"
+elif ! $DOCKER ps --format '{{.Names}}' | grep -qx "${PLAYWRIGHT_CONTAINER}"; then
+  E2E_SKIP="Playwright container '${PLAYWRIGHT_CONTAINER}' is not running"
+fi
 
+if [ -n "${E2E_SKIP}" ]; then
+  check_skip "E2E tests (${E2E_SKIP})"
+  echo "  Start a browser server and re-run with PLAYWRIGHT_WS_URI set to the"
+  echo "  ws URL it prints; the exact command is in .github/workflows/test.yml"
+  echo "  (webui-e2e job, \"Start Playwright browser server\")."
+else
+  if bash "${SCRIPT_DIR}/test-e2e.sh"; then
+    check_pass "E2E tests"
+  else
+    check_fail "E2E tests"
+  fi
+fi
 echo ""
 
 # ── Summary ──
 echo "=== Results ==="
-echo "Passed: ${PASSED}"
-echo "Failed: ${FAILED}"
+echo "Passed:  ${PASSED}"
+echo "Failed:  ${FAILED}"
+echo "Skipped: ${SKIPPED}"
 [ "${FAILED}" -gt 0 ] && exit 1
 echo "All tests passed."

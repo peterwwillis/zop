@@ -479,6 +479,17 @@ make vet                                           # go vet (with voice by defau
 make test BUILD_TAGS="" CGO_ENABLED=0              # without voice
 ```
 
+`make test` (and `make test-unit` / `test-integration` / `test-e2e`) is the
+**local full-stack** path: it builds the Docker test image and needs a Docker
+context (`ZOP_DOCKER_CONTEXT`), a Playwright browser server
+(`PLAYWRIGHT_WS_URI`) and usually a live LLM (`ZOP_TEST_LLM_URL`). It cannot run
+on a GitHub runner. `TEST_ARGS` and `BUILD_TAGS` are forwarded to the
+in-container `go test`; the E2E pass is skipped (not failed) when Playwright is
+not running.
+
+CI runs the plain Go suite plus a no-LLM Playwright pass instead — see
+`.github/workflows/test.yml`.
+
 ### 4 — Release binary
 
 Build a standalone binary for the current host:

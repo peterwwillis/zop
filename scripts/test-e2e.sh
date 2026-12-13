@@ -48,7 +48,9 @@ echo "Playwright WS URI: ${PLAYWRIGHT_WS}"
 PLAYWRIGHT_CONTAINER="${PLAYWRIGHT_CONTAINER_NAME:-playwright}"
 if ! $DOCKER ps --format '{{.Names}}' | grep -q "^${PLAYWRIGHT_CONTAINER}$"; then
   echo "FATAL: Playwright container '${PLAYWRIGHT_CONTAINER}' is not running"
-  echo "FATAL: Start it with: docker run -d --name playwright -p 3000:3000 mcr.microsoft.com/playwright:v1.58.2-noble npx playwright launch-server chromium --port=3000"
+  echo "FATAL: Start a playwright browser server and set PLAYWRIGHT_WS_URI to the"
+  echo "FATAL: ws URL it prints. The exact command is in .github/workflows/test.yml"
+  echo "FATAL: (webui-e2e job, \"Start Playwright browser server\")."
   $DOCKER ps -a --filter "name=${PLAYWRIGHT_CONTAINER}" 2>/dev/null || true
   exit 1
 fi
@@ -119,12 +121,15 @@ fi
 # Run Playwright tests inside Docker, connecting to remote WS.
 # Both containers are on ai-agent-lab network, so the test container
 # reaches zop-e2e-server by its container name (port 8080, internal).
+# The runner's exit status is propagated: a failing spec must fail this pass.
+RC=0
 $DOCKER run --rm \
   --network "${NETWORK}" \
   -e PLAYWRIGHT_WS_URI="${DOCKER_PLAYWRIGHT_WS}" \
   -e ZOP_WEB_URL="http://zop-e2e-server:8080" \
   "${IMAGE}" \
-  bash /playwright/run.sh "http://zop-e2e-server:8080" 2>&1 || true
+  bash /playwright/run.sh "http://zop-e2e-server:8080" 2>&1 || RC=$?
 
 echo ""
-echo "E2E tests complete."
+echo "E2E tests complete (rc=${RC})."
+exit "${RC}"

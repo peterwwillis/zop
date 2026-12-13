@@ -344,26 +344,17 @@ Only complex static data that is hard to generate is checked into `testdata/`:
 
 ### CI Pipeline
 
-```yaml
-# Example GitHub Actions workflow
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build test image
-        run: make test-image-build
-      - name: Run unit tests
-        run: make test-unit
-      - name: Run integration tests
-        run: make test-integration
-        env:
-          ZOP_TEST_LLM_URL: http://host.docker.internal:11400/v1
-      - name: Run E2E tests
-        run: make test-e2e
-        env:
-          PLAYWRIGHT_WS_URI: http://host.docker.internal:3000/ws
-```
+The real pipeline lives in `.github/workflows/test.yml` and runs directly on the
+runner (no Docker):
+
+| Job | What it runs |
+|-----|--------------|
+| `test` | `go vet` + `go build` + `go test -race -coverprofile=coverage.out ./...` (untagged), then the `whisper tts` tagged build/vet/test for the packages with tag-gated tests (`internal/whisper`, `internal/tts`, `internal/webui`), then `go test -tags fyne ./internal/mobileui/` and a headless `go build -tags 'fyne ci' ./cmd/zop-mobile/` |
+| `webui-e2e` | Builds a cgo-free `zop`, starts it with a no-model config, provisions the known admin password, and runs the Playwright specs that need no LLM (`login`, `logout`, `theme`, `web-fixes`) against a browser server |
+
+The Docker-based passes in this document (`make test-unit`, `make test-all`, …)
+are the **local** path only: they need a Docker context, a Playwright browser
+server and usually a live LLM, so they cannot run on a hosted runner.
 
 ### Caching
 

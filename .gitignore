@@ -42,6 +42,12 @@ go.work.sum
 
 # Pi
 .pi/
+# Playwright runner deps and per-run state (created by local runs and by the
+# webui-e2e CI job, which runs `npm install` in playwright-tests/)
+playwright-tests/node_modules/
+playwright-tests/screenshots/
+playwright-tests/test-results/
+playwright-tests/.auth/
 # scratch
 .tmp*
 # per-ticket agent worktrees
