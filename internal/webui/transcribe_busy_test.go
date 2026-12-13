@@ -2,6 +2,7 @@ package webui
 
 import (
 	"bytes"
+	"encoding/binary"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -11,18 +12,40 @@ import (
 	"github.com/peterwwillis/zop/internal/whisper"
 )
 
-// transcribeRequest builds a minimal valid multipart upload so handler tests
-// get past form parsing to the transcribePCM seam.
+// transcribeRequest builds a multipart upload carrying a minimal valid WAV
+// so handler tests get past ffmpeg conversion to the transcribePCM seam.
 func transcribeRequest(cookie *http.Cookie) *http.Request {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	fw, _ := mw.CreateFormFile("audio", "recording.webm")
-	fw.Write([]byte("fake-audio-bytes"))
+	fw, _ := mw.CreateFormFile("audio", "recording.wav")
+	fw.Write(minimalWAV())
 	mw.Close()
 	req := httptest.NewRequest(http.MethodPost, "/api/transcribe", &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.AddCookie(cookie)
 	return req
+}
+
+// minimalWAV returns a 100ms silent 16kHz mono 16-bit PCM WAV.
+func minimalWAV() []byte {
+	const sampleRate, numSamples = 16000, 1600
+	dataLen := numSamples * 2
+	var b bytes.Buffer
+	b.WriteString("RIFF")
+	binary.Write(&b, binary.LittleEndian, uint32(36+dataLen))
+	b.WriteString("WAVE")
+	b.WriteString("fmt ")
+	binary.Write(&b, binary.LittleEndian, uint32(16))
+	binary.Write(&b, binary.LittleEndian, uint16(1)) // PCM
+	binary.Write(&b, binary.LittleEndian, uint16(1)) // mono
+	binary.Write(&b, binary.LittleEndian, uint32(sampleRate))
+	binary.Write(&b, binary.LittleEndian, uint32(sampleRate*2))
+	binary.Write(&b, binary.LittleEndian, uint16(2))
+	binary.Write(&b, binary.LittleEndian, uint16(16))
+	b.WriteString("data")
+	binary.Write(&b, binary.LittleEndian, uint32(dataLen))
+	b.Write(make([]byte, dataLen))
+	return b.Bytes()
 }
 
 // TestHandleTranscribeBusyReturns429 proves the handler maps the whisper
