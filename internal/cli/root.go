@@ -579,6 +579,18 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 				Stream:       stream,
 				StreamFunc:   streamFn,
 				ToolsEnabled: useTools,
+				// A turn stopped mid-stream still commits: the engine appends
+				// the partial assistant reply to the transcript before calling
+				// this, so the user's turn is not left dangling and the text the
+				// user already watched survives a resume. This matches the web
+				// controller (ding-859e2581).
+				OnTurnAborted: func(aborted []provider.Message, _ error) error {
+					messages = aborted
+					if err := saveSessionTurn(sessionMgr, chatName, aborted); err != nil {
+						return fmt.Errorf("saving stopped turn: %w", err)
+					}
+					return nil
+				},
 				Hooks: zopengine.Hooks{
 					OnAssistantTurn: func(c string) {
 						if stream {
@@ -635,10 +647,8 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 			}
 
 			messages = updated
-			if chatName != "" && sessionMgr != nil {
-				if err := sessionMgr.Save(chatName, messages); err != nil {
-					fmt.Fprintf(errOut, "[zop] warning: could not save session: %v\n", err)
-				}
+			if err := saveSessionTurn(sessionMgr, chatName, messages); err != nil {
+				fmt.Fprintf(errOut, "[zop] warning: could not save session: %v\n", err)
 			}
 			return nil
 		}
@@ -780,6 +790,18 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	persistMetadata()
 
 	return nil
+}
+
+// saveSessionTurn writes the transcript of the current turn to the named chat
+// session. It is a no-op when the run has no session (no --chat/--resume), so
+// callers do not have to re-check both values. Both the successful path and
+// the stopped-turn path commit through here, so a resumed session always shows
+// what the user saw.
+func saveSessionTurn(sessionMgr *chat.Manager, chatName string, messages []provider.Message) error {
+	if sessionMgr == nil || chatName == "" {
+		return nil
+	}
+	return sessionMgr.Save(chatName, messages)
 }
 
 func sanitizeSessionNamePart(raw string) string {
