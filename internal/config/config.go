@@ -157,11 +157,11 @@ type TemplateConfig struct {
 
 // TTSConfig holds settings for text-to-speech output.
 type TTSConfig struct {
-	ModelURL  string `toml:"model_url"`
-	ModelName string `toml:"model_name"`
+	ModelURL   string `toml:"model_url"`
+	ModelName  string `toml:"model_name"`
 	PiperModel string `toml:"piper_model"`
-	Provider  string `toml:"provider"`
-	ChunkSize int    `toml:"chunk_size"`
+	Provider   string `toml:"provider"`
+	ChunkSize  int    `toml:"chunk_size"`
 	// SanitizeMarkdown controls whether markdown syntax is stripped before
 	// text is spoken. It is a pointer so an unset value can default to true:
 	// reading raw markdown characters aloud is almost never wanted.
