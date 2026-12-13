@@ -256,6 +256,71 @@ func TestTTSToggleReloadsConfigOffUIThread(t *testing.T) {
 	}
 }
 
+// TestTTSToggleOffDisablesTTS guards the bug where turning the TTS toggle off
+// did nothing: only the on path acted (an async config reload), so the speaker
+// stayed loaded and the TTS model was never released.
+func TestTTSToggleOffDisablesTTS(t *testing.T) {
+	app := test.NewApp()
+	controller := newTestController(t)
+	window := NewWindow(app, controller)
+	toggle := findCheck(t, window.Content(), "TTS")
+
+	reloads := stubInstantReloadConfig(t)
+	disables := stubDisableControllerTTS(t)
+
+	// Turning TTS on reloads the config asynchronously and must not disable.
+	test.Tap(toggle)
+	waitFor(t, "reload to finish", func() bool { return reloads.Load() == 1 && !toggle.Disabled() })
+	if got := disables.count.Load(); got != 0 {
+		t.Fatalf("turning TTS on must not disable the speaker, got %d calls", got)
+	}
+
+	// Turning it off releases the speaker.
+	test.Tap(toggle)
+	if got := disables.count.Load(); got != 1 {
+		t.Fatalf("turning TTS off must disable the speaker once, got %d calls", got)
+	}
+	if got := reloads.Load(); got != 1 {
+		t.Fatalf("turning TTS off must not reload the config, got %d reloads", got)
+	}
+	if disables.controller != controller {
+		t.Fatal("the speaker must be disabled on the window's controller")
+	}
+}
+
+// TestTTSToggleOnAfterOffReloadsConfig checks the two halves stay wired to the
+// same controller: turning TTS back on still goes through the asynchronous
+// reload, which is what builds a speaker again after it was released.
+func TestTTSToggleOnAfterOffReloadsConfig(t *testing.T) {
+	app := test.NewApp()
+	controller := newTestController(t)
+	window := NewWindow(app, controller)
+	toggle := findCheck(t, window.Content(), "TTS")
+	disables := stubDisableControllerTTS(t)
+
+	releaseOn := make(chan struct{})
+	onReloads := stubBlockingReloadConfig(t, releaseOn)
+	test.Tap(toggle)
+	waitFor(t, "first reload to start", func() bool { return onReloads.Load() == 1 })
+	close(releaseOn)
+	waitFor(t, "first reload to finish", func() bool { return !toggle.Disabled() })
+
+	test.Tap(toggle) // off
+	waitFor(t, "speaker to be disabled", func() bool { return disables.count.Load() == 1 })
+
+	// Turning it back on reloads the config asynchronously again: the toggle is
+	// disabled for the duration, so the reload is off the UI thread.
+	releaseAgain := make(chan struct{})
+	onAgain := stubBlockingReloadConfig(t, releaseAgain)
+	test.Tap(toggle)
+	waitFor(t, "second reload to start", func() bool { return onAgain.Load() == 1 })
+	if !toggle.Disabled() {
+		t.Fatal("the TTS toggle must be disabled while the config reloads")
+	}
+	close(releaseAgain)
+	waitFor(t, "second reload to finish", func() bool { return !toggle.Disabled() })
+}
+
 // TestConfigSaveReloadsConfigOffUIThread covers the second synchronous reload
 // call site: the config window Save button.
 func TestConfigSaveReloadsConfigOffUIThread(t *testing.T) {
@@ -564,6 +629,46 @@ func stubBlockingReloadConfig(t *testing.T, release <-chan struct{}) *atomic.Int
 		}
 	})
 	return reloads
+}
+
+// stubInstantReloadConfig replaces the config reload with one that succeeds at
+// once, so a test can count reloads without holding the UI.
+func stubInstantReloadConfig(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	reloads := &atomic.Int32{}
+	reloadControllerConfig = func(*zopapp.Controller) error {
+		reloads.Add(1)
+		return nil
+	}
+	t.Cleanup(func() {
+		reloadControllerConfig = func(controller *zopapp.Controller) error {
+			return controller.ReloadConfig()
+		}
+	})
+	return reloads
+}
+
+// disableRecorder records the controller passed to the TTS disable seam.
+type disableRecorder struct {
+	count      *atomic.Int32
+	controller *zopapp.Controller
+}
+
+// stubDisableControllerTTS replaces the speaker shutdown seam so a test can
+// observe the TTS toggle-off path without a speech model.
+func stubDisableControllerTTS(t *testing.T) *disableRecorder {
+	t.Helper()
+	recorder := &disableRecorder{count: &atomic.Int32{}}
+	disableControllerTTS = func(controller *zopapp.Controller) {
+		recorder.count.Add(1)
+		recorder.controller = controller
+	}
+	t.Cleanup(func() {
+		disableControllerTTS = func(controller *zopapp.Controller) {
+			controller.DisableTTS()
+		}
+	})
+	return recorder
 }
 
 func walkObjects(root fyne.CanvasObject, visit func(fyne.CanvasObject)) {

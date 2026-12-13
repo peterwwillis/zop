@@ -55,6 +55,12 @@ var reloadControllerConfig = func(controller *zopapp.Controller) error {
 	return controller.ReloadConfig()
 }
 
+// disableControllerTTS releases the controller's TTS speaker. It is a variable
+// so tests can observe the TTS toggle-off path without a speech model.
+var disableControllerTTS = func(controller *zopapp.Controller) {
+	controller.DisableTTS()
+}
+
 // reloadConfigAsync reloads the configuration off the UI thread. A first-time
 // reload can download a TTS model and initialize speech synthesis, which takes
 // minutes; running that on the UI thread freezes the app. busy is disabled for
@@ -181,6 +187,12 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 	voiceOutToggle := widget.NewCheck("TTS", nil)
 	voiceOutToggle.OnChanged = func(enabled bool) {
 		if !enabled {
+			// Turning the toggle off must release the speaker the config reload
+			// built, or the TTS model stays loaded for the rest of the session.
+			// Closing a speaker is cheap, so it stays on the UI thread; turning
+			// the toggle back on reloads the config below, which builds the
+			// speaker again.
+			disableControllerTTS(controller)
 			return
 		}
 		// Reloading can download the TTS model, so keep it off the UI thread.
