@@ -79,11 +79,15 @@ func (s *Server) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Transcribe
-	text, err := whisper.TranscribePCM(samples)
+	// Transcribe (seam for tests; the real call loads the whisper model)
+	text, err := transcribePCM(samples)
 	if err != nil {
 		if errors.Is(err, whisper.ErrNotBuiltIn) {
 			writeError(w, http.StatusServiceUnavailable, "whisper support is not compiled in; rebuild with -tags whisper")
+			return
+		}
+		if errors.Is(err, whisper.ErrTranscriptionInProgress) {
+			writeError(w, http.StatusTooManyRequests, "transcription already in progress; try again shortly")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "transcription: "+err.Error())
@@ -175,6 +179,10 @@ func readWAVFloat32(path string) ([]float32, error) {
 	}
 	return samples, nil
 }
+
+// transcribePCM is the seam over whisper.TranscribePCM so handler tests can
+// simulate contention and build states without a model.
+var transcribePCM = whisper.TranscribePCM
 
 // maxTranscribeUpload caps the total transcribe request body (audio plus
 // multipart overhead).
