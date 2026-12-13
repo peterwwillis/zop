@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
+	"os"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -43,6 +45,10 @@ type Server struct {
 	modelCache          map[string]modelCacheEntry
 	logManager          *LogManager
 	handler             http.Handler
+	// trustProxy makes clientKey honour X-Forwarded-For. Read once from
+	// ZOP_TRUST_PROXY when the server is created; off by default because the
+	// header is attacker-controlled unless a reverse proxy rewrites it.
+	trustProxy bool
 }
 
 // NewServer creates a new web UI server.
@@ -77,9 +83,38 @@ func NewServer(addr string, controller *zopapp.Controller, logManager *LogManage
 		pendingCtrls:        make(map[string]*controllerBuild),
 		modelCache:          make(map[string]modelCacheEntry),
 		logManager:          logManager,
+		trustProxy:          envTruthy("ZOP_TRUST_PROXY"),
 	}
 	s.setupRoutes()
 	return s, nil
+}
+
+// envTruthy reports whether the named environment variable is set to a truthy
+// value ("1", "true", "yes", case-insensitive).
+func envTruthy(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// PrintGeneratedPasswordNotice writes the one-time bootstrap admin password to
+// w, which must be the operator's ORIGINAL stderr (captured before
+// NewLogManager replaced os.Stderr). Call it once, right after NewServer.
+//
+// The password must never go through the log package: /api/logs serves the
+// captured log buffer and file to any authenticated user, so a logged password
+// is a credential leak. It returns false when no password was generated in this
+// process lifetime (an existing user store was loaded).
+func (s *Server) PrintGeneratedPasswordNotice(w io.Writer) bool {
+	password, ok := s.userStore.GeneratedDefaultPassword()
+	if !ok || w == nil {
+		return false
+	}
+	fmt.Fprintf(w, "[webui] created default user %q with generated password: %s\n", "admin", password)
+	fmt.Fprintln(w, "[webui] this password is shown once — change it after first login")
+	return true
 }
 
 // ServeHTTP implements http.Handler.
@@ -91,7 +126,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // so callers do not report http.ErrServerClosed as an error.
 func (s *Server) ListenAndServe() error {
 	log.Printf("[webui] starting server on %s", s.addr)
-	httpSrv := &http.Server{Addr: s.addr, Handler: s}
+	httpSrv := &http.Server{
+		Addr:    s.addr,
+		Handler: s,
+		// Bound the header read: without it a slowloris client that dribbles
+		// headers holds a connection (and a goroutine) forever once the server
+		// is bound beyond loopback. ReadTimeout stays 0 because SSE streams
+		// (/api/tts/stream, chat events) legitimately stay open for minutes;
+		// the header timeout is the protection against slow request headers.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	s.ctrlMu.Lock()
 	s.httpSrv = httpSrv
 	s.ctrlMu.Unlock()
@@ -212,6 +257,18 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 func writeError(w http.ResponseWriter, status int, msg string) {
 	w.WriteHeader(status)
 	writeJSON(w, map[string]string{"error": msg})
+}
+
+// writeBodyError maps a JSON decode error to a status: 413 when the body cap
+// installed by authMiddleware tripped (http.MaxBytesReader surfaces as a decode
+// error), 400 otherwise.
+func writeBodyError(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
+	writeError(w, http.StatusBadRequest, "invalid JSON")
 }
 
 // writeUserErr maps authentication failures (no/invalid session cookie) to

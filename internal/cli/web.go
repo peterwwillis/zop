@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 
@@ -15,6 +16,13 @@ func newWebCmd(gf *globalFlags) *cobra.Command {
 		Use:   "web",
 		Short: "Start the zop web UI server",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Capture the operator's terminal BEFORE NewLogManager replaces
+			// os.Stderr with its capture pipe. The one-time bootstrap admin
+			// password is printed here: anything written through log goes into
+			// the buffer and log file that GET /api/logs serves to every
+			// authenticated user.
+			operatorStderr := os.Stderr
+
 			// Always create the log manager: it captures stderr into a
 			// circular buffer for /api/logs even when --log-file is not
 			// passed. Without it the web UI Logs window stayed empty.
@@ -34,6 +42,9 @@ func newWebCmd(gf *globalFlags) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("creating server: %w", err)
 			}
+			// On a fresh install the generated admin password is shown once, on
+			// the operator's terminal only.
+			server.PrintGeneratedPasswordNotice(operatorStderr)
 			return server.ListenAndServe()
 		},
 	}

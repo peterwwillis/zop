@@ -166,16 +166,37 @@ func TestChangePasswordEndpoint(t *testing.T) {
 		t.Errorf("password change: got %d, want 200 (%s)", code, rec.Body.String())
 	}
 
-	// Flag cleared; API accessible again; old password rejected at login.
+	// Flag cleared. SetPassword kills EVERY session of the user, including the
+	// one that made the change: a cookie stolen before the rotation must not
+	// survive it. This browser must log in again with the new password.
 	if store.MustChangePassword("admin") {
 		t.Error("MustChangePassword should be false after successful change")
 	}
-	req = httptest.NewRequest(http.MethodPost, "/api/chat/send", bytes.NewReader([]byte(`{}`)))
+	req = httptest.NewRequest(http.MethodGet, "/api/auth/check", nil)
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
-	if rec.Code == http.StatusForbidden {
-		t.Error("API should be accessible after password change")
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("session used for the change must be dead afterwards: got %d, want 401", rec.Code)
+	}
+
+	// The new password logs in, without a forced change.
+	rec, newCookie := login("longenough1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login with the new password failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("decoding login response: %v", err)
+	}
+	if loginResp.MustChangePassword {
+		t.Error("login after a real password change must not ask for another change")
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/auth/check", nil)
+	req.AddCookie(newCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("fresh session should be accepted: got %d", rec.Code)
 	}
 	if rec2, _ := login(generated); rec2.Code != http.StatusUnauthorized {
 		t.Errorf("old generated password should no longer log in, got %d", rec2.Code)

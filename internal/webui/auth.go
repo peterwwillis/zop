@@ -26,6 +26,17 @@ const (
 	bcryptCost    = 10
 )
 
+// Request body caps enforced by authMiddleware for every /api/ request. The
+// cap is installed BEFORE the auth check, so an unauthenticated POST (e.g.
+// /api/login) cannot stream a multi-GB body into memory and OOM the process.
+const (
+	// maxAPIBodyBytes is the default cap: every JSON API request is small.
+	maxAPIBodyBytes = 1 << 20 // 1 MiB
+	// maxConfigSaveBodyBytes applies to /api/config/save, whose payload is a
+	// whole config file: many providers, agents and MCP servers exceed 1 MiB.
+	maxConfigSaveBodyBytes = 4 << 20 // 4 MiB
+)
+
 // User represents a web UI user.
 type User struct {
 	Username           string `json:"username"`
@@ -44,6 +55,9 @@ type Session struct {
 type loginAttempt struct {
 	count       int
 	lockedUntil time.Time
+	// lastFailure is when this counter was last incremented. It lets the
+	// prune drop abandoned counters (see recordLoginFailure).
+	lastFailure time.Time
 }
 
 const (
@@ -63,8 +77,13 @@ type UserStore struct {
 
 // NewUserStore creates a user store backed by a JSON file at path.
 // If no users exist, an "admin" account is created with a cryptographically
-// random password which is logged once so the operator can sign in; the
-// account is flagged MustChangePassword until a real password is set.
+// random password; the account is flagged MustChangePassword until a real
+// password is set.
+//
+// The password is NEVER logged: log output goes through the LogManager into
+// the in-memory buffer and the 0644 log file, both of which GET /api/logs
+// serves to every authenticated user. Callers print the password once to the
+// operator's terminal via Server.PrintGeneratedPasswordNotice instead.
 func NewUserStore(path string) (*UserStore, error) {
 	if path == "" {
 		dir, err := os.UserConfigDir()
@@ -97,8 +116,9 @@ func NewUserStore(path string) (*UserStore, error) {
 		if err := store.saveLocked(); err != nil {
 			return nil, fmt.Errorf("saving default user: %w", err)
 		}
-		log.Printf("[webui] created default user %q with generated password: %s", "admin", password)
-		log.Printf("[webui] this password is shown once — change it after first login")
+		// No password here — see the NewUserStore doc comment. The CLI prints
+		// it once to the operator's original stderr.
+		log.Printf("[webui] created default user %q with a generated password (printed once to the terminal; change it after first login)", "admin")
 	}
 	return store, nil
 }
@@ -171,8 +191,10 @@ func (s *UserStore) CreateUser(username, password string) error {
 	return s.saveLocked()
 }
 
-// SetPassword updates a user's password hash and clears the
-// MustChangePassword flag.
+// SetPassword updates a user's password hash, clears the MustChangePassword
+// flag, and invalidates EVERY session of that user (including the caller's):
+// a stolen cookie must not survive a password rotation. The user logs in again
+// with the new password, which they have just proved they know.
 func (s *UserStore) SetPassword(username, password string) error {
 	if password == "" {
 		return fmt.Errorf("password required")
@@ -189,6 +211,11 @@ func (s *UserStore) SetPassword(username, password string) error {
 	}
 	u.Password = string(hash)
 	u.MustChangePassword = false
+	for token, sess := range s.sessions {
+		if sess.Username == username {
+			delete(s.sessions, token)
+		}
+	}
 	return s.saveLocked()
 }
 
@@ -266,10 +293,22 @@ func (s *UserStore) loginLocked(key string) bool {
 func (s *UserStore) recordLoginFailure(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Opportunistically prune stale entries.
 	now := time.Now()
+	// Opportunistically prune stale entries. A lockout that has expired is
+	// dropped whatever its count: previously only count==0 entries were
+	// removed, so an attacker could keep expired entries alive forever and
+	// grow the map without bound. Counters that never reached a lockout are
+	// dropped once they have been idle for a full lockout period, so the
+	// current key's counter is never reset mid-attack.
 	for k, att := range s.failures {
-		if now.After(att.lockedUntil) && att.count == 0 {
+		if k == key {
+			continue
+		}
+		if !att.lockedUntil.IsZero() && now.After(att.lockedUntil) {
+			delete(s.failures, k)
+			continue
+		}
+		if att.count > 0 && now.Sub(att.lastFailure) > loginLockoutPeriod {
 			delete(s.failures, k)
 		}
 	}
@@ -279,6 +318,7 @@ func (s *UserStore) recordLoginFailure(key string) {
 		s.failures[key] = att
 	}
 	att.count++
+	att.lastFailure = now
 	if att.count >= maxFailedLogins {
 		att.lockedUntil = now.Add(loginLockoutPeriod)
 		att.count = 0
@@ -315,9 +355,32 @@ func (s *Server) usernameFromRequest(r *http.Request) string {
 	return sess.Username
 }
 
-// authMiddleware protects handlers behind session authentication.
+// apiBodyLimit returns the request body cap authMiddleware installs for path.
+// ok is false when the handler sets its own cap, which must not be stacked.
+func apiBodyLimit(path string) (limit int64, ok bool) {
+	switch path {
+	case "/api/transcribe":
+		// handleTranscribe installs its own 20 MiB cap.
+		return 0, false
+	case "/api/config/save":
+		return maxConfigSaveBodyBytes, true
+	}
+	return maxAPIBodyBytes, true
+}
+
+// authMiddleware caps request bodies and protects handlers behind session
+// authentication.
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Cap the body of EVERY /api/ request before anything reads it, and
+		// before the auth check: without this a pre-auth POST /api/login with
+		// a huge body is buffered in memory. Exceeding the cap surfaces as a
+		// decode error, which handlers map to 413 via writeBodyError.
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.Body != nil {
+			if limit, ok := apiBodyLimit(r.URL.Path); ok {
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
+			}
+		}
 		// Allow health and login endpoints without auth
 		if r.URL.Path == "/api/health" || r.URL.Path == "/api/login" || r.URL.Path == "/api/logout" {
 			next.ServeHTTP(w, r)
@@ -338,9 +401,13 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		// Users flagged MustChangePassword may only change their password (or
-		// log out) until they set a real one.
-		if s.userStore.MustChangePassword(sess.Username) && r.URL.Path != "/api/password" {
+		// Users flagged MustChangePassword may only change their password, log
+		// out, or ask /api/auth/check what to do next until they set a real
+		// one. /api/auth/check leaks nothing (it only describes the caller's
+		// own session) and the SPA boot needs its JSON — a bare 403 there left
+		// the front end unable to show the forced-change screen.
+		if s.userStore.MustChangePassword(sess.Username) &&
+			r.URL.Path != "/api/password" && r.URL.Path != "/api/auth/check" {
 			writeError(w, http.StatusForbidden, "password change required")
 			return
 		}
@@ -358,10 +425,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeBodyError(w, err)
 		return
 	}
-	lockKey := req.Username + "|" + clientKey(r)
+	lockKey := req.Username + "|" + s.clientKey(r)
 	if s.userStore.loginLocked(lockKey) {
 		writeError(w, http.StatusTooManyRequests, "too many failed logins; try again later")
 		return
@@ -399,13 +466,23 @@ func requestIsTLS(r *http.Request) bool {
 	return r.Header.Get("X-Forwarded-Proto") == "https"
 }
 
-// clientKey identifies the login source for rate limiting: the remote IP.
-func clientKey(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		if i := strings.IndexByte(fwd, ','); i >= 0 {
-			return strings.TrimSpace(fwd[:i])
+// clientKey identifies the login source for the brute-force lockout.
+//
+// It uses the TCP peer address only. X-Forwarded-For is attacker-controlled
+// unless a reverse proxy in front of zop rewrites it, so trusting it by
+// default lets an attacker rotate the header on every request, get a fresh
+// lockout bucket each time (defeating the lockout entirely), and grow the
+// failures map without bound. Set ZOP_TRUST_PROXY=1 (read once when the
+// server is created) when zop really runs behind a proxy; the leftmost
+// X-Forwarded-For entry is then used.
+func (s *Server) clientKey(r *http.Request) string {
+	if s.trustProxy {
+		if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
+			if i := strings.IndexByte(fwd, ','); i >= 0 {
+				return strings.TrimSpace(fwd[:i])
+			}
+			return strings.TrimSpace(fwd)
 		}
-		return fwd
 	}
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
@@ -435,7 +512,7 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		NewPassword     string `json:"new_password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeBodyError(w, err)
 		return
 	}
 	if !s.userStore.Authenticate(sess.Username, req.CurrentPassword) {
@@ -451,11 +528,22 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update password")
 		return
 	}
-	log.Printf("[webui] user %q changed their password", sess.Username)
-	writeJSON(w, map[string]string{"status": "ok"})
+	log.Printf("[webui] user %q changed their password; all their sessions were invalidated", sess.Username)
+	writeJSON(w, map[string]interface{}{
+		"status": "ok",
+		// SetPassword kills every session of the user, including this one.
+		"sessions_invalidated": true,
+	})
 }
 
+// handleLogout ends the session. POST only: SameSite=Lax sends the session
+// cookie on a top-level GET navigation, so a GET-able /api/logout would let any
+// page (a link, an <img>, a redirect) log the victim out.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	cookie, err := r.Cookie(cookieName)
 	if err == nil && cookie.Value != "" {
 		s.userStore.DeleteSession(cookie.Value)
@@ -464,6 +552,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			_ = uc.ctrl.Close()
 		}
 		delete(s.controllers, cookie.Value)
+		// Forget any in-flight controller build for this token so later
+		// requests cannot join a build nobody will use. The session is
+		// already gone, so a build that still finishes publishes a controller
+		// for a dead token and reapControllersLocked drops it on next use.
+		delete(s.pendingCtrls, cookie.Value)
 		s.ctrlMu.Unlock()
 	}
 	http.SetCookie(w, &http.Cookie{
