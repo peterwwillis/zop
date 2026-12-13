@@ -216,10 +216,13 @@ func Run(ctx context.Context, prov provider.Provider, reg Registry, base []provi
 					toolResult = res
 				}
 			}
+			// ToolName is recorded alongside the call id: providers that match
+			// results by function name (Gemini) cannot recover it otherwise.
 			messages = append(messages, provider.Message{
-				Role:    "tool",
-				ToolID:  tc.ID,
-				Content: toolResult,
+				Role:     "tool",
+				ToolID:   tc.ID,
+				ToolName: tc.Name,
+				Content:  toolResult,
 			})
 			if opts.OnToolResult != nil {
 				opts.OnToolResult(len(toolResult))

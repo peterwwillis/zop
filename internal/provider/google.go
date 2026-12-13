@@ -119,6 +119,8 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 	var systemParts []string
 	var contents []googleContent
 
+	toolNames := googleToolNames(req.Messages)
+
 	for _, m := range req.Messages {
 		if m.Role == "system" {
 			if m.Content != "" {
@@ -150,7 +152,7 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 			role = "user"
 			parts = append(parts, googlePart{
 				FunctionResponse: &googleFunctionResponse{
-					Name:     m.ToolID,
+					Name:     googleFunctionName(m, toolNames),
 					Response: googleFunctionResponseBody(m.Content),
 				},
 			})
@@ -304,6 +306,41 @@ func (p *googleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 		}
 	}
 	return result, nil
+}
+
+// googleToolNames indexes the tool-call id -> function name mapping from the
+// assistant turns of a transcript. Tool messages recorded before
+// Message.ToolName existed (or by another provider's adapter) carry only the
+// opaque call id, so the name is recovered from the call that issued it.
+func googleToolNames(messages []Message) map[string]string {
+	names := make(map[string]string)
+	for _, m := range messages {
+		if m.Role != "assistant" {
+			continue
+		}
+		for _, tc := range m.ToolCalls {
+			if tc.ID != "" && tc.Name != "" {
+				names[tc.ID] = tc.Name
+			}
+		}
+	}
+	return names
+}
+
+// googleFunctionName returns the function name to label a tool result with.
+// Gemini matches functionResponse to functionCall by NAME, so sending the
+// opaque call id (as this adapter used to) makes the API reject or
+// mis-associate the result on the next turn. Explicit names win, then the name
+// of the call that produced this result, and finally the id itself: Gemini's
+// own ids are the function names.
+func googleFunctionName(m Message, toolNames map[string]string) string {
+	if m.ToolName != "" {
+		return m.ToolName
+	}
+	if name, ok := toolNames[m.ToolID]; ok {
+		return name
+	}
+	return m.ToolID
 }
 
 // googleFunctionResponseBody builds the object Gemini expects in

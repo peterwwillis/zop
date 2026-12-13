@@ -19,6 +19,10 @@ type Message struct {
 	Content   string     `json:"content"`
 	ToolCalls []ToolCall `json:"tool_calls,omitempty"` // For role "assistant"
 	ToolID    string     `json:"tool_id,omitempty"`    // For role "tool"
+	// ToolName is the name of the tool a "tool" message answers. Some
+	// providers (Gemini) match results by function name, not by the opaque
+	// call id, so the name has to survive the round trip.
+	ToolName string `json:"tool_name,omitempty"`
 }
 
 // UnmarshalJSON decodes a Message, accepting both the current lowercase field
@@ -49,6 +53,10 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 			}
 		case "toolid":
 			if err := json.Unmarshal(val, &m.ToolID); err != nil {
+				return err
+			}
+		case "toolname":
+			if err := json.Unmarshal(val, &m.ToolName); err != nil {
 				return err
 			}
 		}
