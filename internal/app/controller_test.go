@@ -833,3 +833,395 @@ func TestSendPromptAbortedTurnPersistsPartialReply(t *testing.T) {
 	assert.Equal(t, "assistant", onDisk[len(onDisk)-1].Role)
 	assert.Equal(t, "partial answer", onDisk[len(onDisk)-1].Content)
 }
+
+// --- ding-c85c8a9d: mid-send session/agent switches -------------------------
+
+// writeTwoAgentConfig writes a config with two agents sharing one (mock)
+// OpenAI-compatible provider, so agent switches can be exercised without
+// touching the network.
+func writeTwoAgentConfig(t *testing.T) string {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"object": "list",
+			"data":   []map[string]string{{"id": "model-a"}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	content := fmt.Sprintf(`
+[agents.alpha]
+provider = "provA"
+model = "m"
+
+[agents.beta]
+provider = "provA"
+model = "m"
+
+[providers.provA]
+engine = "openai"
+base_url = "%s"
+
+[models.m]
+model_id = "model-a"
+`, srv.URL)
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0600))
+	return configPath
+}
+
+// echoMockProvider replies to the last user message so a transcript can be
+// attributed to the session it came from.
+func echoMockProvider() *MockProvider {
+	return &MockProvider{
+		CompleteFunc: func(ctx context.Context, req provider.CompletionRequest) (provider.CompletionResponse, error) {
+			last := ""
+			for _, m := range req.Messages {
+				if m.Role == "user" {
+					last = m.Content
+				}
+			}
+			return provider.CompletionResponse{Content: "reply to " + last}, nil
+		},
+	}
+}
+
+// newBlockingMockProvider signals reached when the completion starts and waits
+// for release before answering, so a test can act while a send is in flight.
+func newBlockingMockProvider(reached chan<- struct{}, release <-chan struct{}, reply string) *MockProvider {
+	var once sync.Once
+	return &MockProvider{
+		CompleteFunc: func(ctx context.Context, req provider.CompletionRequest) (provider.CompletionResponse, error) {
+			once.Do(func() { close(reached) })
+			<-release
+			return provider.CompletionResponse{Content: reply}, nil
+		},
+	}
+}
+
+func waitSendDone(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("SendPrompt did not complete")
+		return nil
+	}
+}
+
+// readSessionMessages parses a session file straight from disk so assertions
+// are made against persisted transcript content, not just in-memory state.
+func readSessionMessages(t *testing.T, dir, name string) []provider.Message {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, name+".json"))
+	require.NoError(t, err, "reading session file for %q", name)
+	var msgs []provider.Message
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var m provider.Message
+		require.NoError(t, json.Unmarshal([]byte(line), &m))
+		msgs = append(msgs, m)
+	}
+	return msgs
+}
+
+func hasUserMessage(msgs []provider.Message, content string) bool {
+	for _, m := range msgs {
+		if m.Role == "user" && m.Content == content {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAssistantMessage(msgs []provider.Message, content string) bool {
+	for _, m := range msgs {
+		if m.Role == "assistant" && m.Content == content {
+			return true
+		}
+	}
+	return false
+}
+
+// A switch mid-send must fail fast (ErrSendInProgress), the streaming turn must
+// stay in the session it started in, and the two session files must never
+// contain each other's conversation (ding-c85c8a9d).
+func TestSwitchSessionMidSendKeepsTranscriptsSeparate(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	sessionDir := filepath.Join(t.TempDir(), "sessions")
+	ctrl, err := NewController(configPath, "alpha-chat", "", WithSessionDir(sessionDir))
+	require.NoError(t, err)
+	defer func() { _ = ctrl.Close() }()
+
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	ctrl.SetProvider(newBlockingMockProvider(reached, release, "reply to first question"))
+
+	done := make(chan error, 1)
+	go func() {
+		_, sendErr := ctrl.SendPrompt(context.Background(), "first question", nil)
+		done <- sendErr
+	}()
+
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("send never reached the provider")
+	}
+
+	firstSession := ctrl.CurrentSession()
+	require.ErrorIs(t, ctrl.SwitchSession("second"), ErrSendInProgress,
+		"switching session while a turn streams must be refused")
+	assert.Equal(t, firstSession, ctrl.CurrentSession(), "refused switch must not move the controller")
+
+	close(release)
+	require.NoError(t, waitSendDone(t, done))
+
+	// The turn landed in the session it started in and nowhere else.
+	firstMsgs := readSessionMessages(t, sessionDir, firstSession)
+	assert.True(t, hasUserMessage(firstMsgs, "first question"))
+	assert.True(t, hasAssistantMessage(firstMsgs, "reply to first question"))
+
+	secondSession := ctrl.ResolveSessionName("second")
+	_, statErr := os.Stat(filepath.Join(sessionDir, secondSession+".json"))
+	assert.True(t, os.IsNotExist(statErr), "the refused switch must not create a session file")
+
+	// Once the turn is over the switch works, and the sessions stay separate.
+	require.NoError(t, ctrl.SwitchSession("second"))
+	for _, msg := range ctrl.Messages() {
+		assert.NotEqual(t, "user", msg.Role, "fresh session must not inherit the previous transcript")
+	}
+
+	ctrl.SetProvider(echoMockProvider())
+	_, err = ctrl.SendPrompt(context.Background(), "second question", nil)
+	require.NoError(t, err)
+
+	firstMsgs = readSessionMessages(t, sessionDir, firstSession)
+	assert.True(t, hasUserMessage(firstMsgs, "first question"))
+	assert.False(t, hasUserMessage(firstMsgs, "second question"),
+		"first session file was overwritten with the second conversation")
+
+	secondMsgs := readSessionMessages(t, sessionDir, secondSession)
+	assert.True(t, hasUserMessage(secondMsgs, "second question"))
+	assert.False(t, hasUserMessage(secondMsgs, "first question"),
+		"second session file inherited the first conversation")
+}
+
+// The commit hook must persist the turn to the snapshotted session but adopt
+// the transcript in memory only while the controller still points there. A
+// switch that slips past the gate must not overwrite the new session's state.
+func TestCommitDoesNotOverwriteSwitchedSession(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	_, err := config.EnsureConfigFile(configPath)
+	require.NoError(t, err)
+
+	sessionDir := filepath.Join(t.TempDir(), "sessions")
+	ctrl, err := NewController(configPath, "first", "", WithSessionDir(sessionDir))
+	require.NoError(t, err)
+	defer func() { _ = ctrl.Close() }()
+
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	ctrl.SetProvider(newBlockingMockProvider(reached, release, "reply in first"))
+
+	done := make(chan error, 1)
+	go func() {
+		_, sendErr := ctrl.SendPrompt(context.Background(), "question in first", nil)
+		done <- sendErr
+	}()
+
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("send never reached the provider")
+	}
+
+	firstSession := ctrl.CurrentSession()
+	secondSession := ctrl.ResolveSessionName("second")
+
+	// Force the switch the send gate normally rejects, so the commit path's
+	// identity check is what protects the new session.
+	ctrl.mu.Lock()
+	ctrl.sessionBase = "second"
+	require.NoError(t, ctrl.loadHistoryLocked())
+	ctrl.mu.Unlock()
+
+	close(release)
+	require.NoError(t, waitSendDone(t, done))
+
+	// The turn is persisted where it started...
+	firstMsgs := readSessionMessages(t, sessionDir, firstSession)
+	assert.True(t, hasUserMessage(firstMsgs, "question in first"))
+	assert.True(t, hasAssistantMessage(firstMsgs, "reply in first"))
+
+	// ...and the live transcript still belongs to the new session.
+	for _, msg := range ctrl.Messages() {
+		assert.NotEqual(t, "user", msg.Role,
+			"the finished turn overwrote the switched-to session's transcript")
+		assert.NotEqual(t, "reply in first", msg.Content)
+	}
+
+	_, statErr := os.Stat(filepath.Join(sessionDir, secondSession+".json"))
+	assert.True(t, os.IsNotExist(statErr),
+		"the switched-to session must not gain the other session's transcript")
+
+	// And saving the new session does not carry the old turn over.
+	require.NoError(t, ctrl.SaveCurrentSession())
+	for _, msg := range readSessionMessages(t, sessionDir, secondSession) {
+		assert.NotEqual(t, "user", msg.Role)
+	}
+}
+
+// Agent switches must re-point the session namespace: each agent keeps its own
+// suffixed file, the controller continues in the new agent's session, and a
+// base name that already carries the old agent's suffix is not compounded
+// (ding-c85c8a9d).
+func TestSetAgentRepointsSessionNamespace(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configPath := writeTwoAgentConfig(t)
+	sessionDir := filepath.Join(t.TempDir(), "sessions")
+
+	ctrl, err := NewController(configPath, "work", "alpha", WithSessionDir(sessionDir))
+	require.NoError(t, err)
+	defer func() { _ = ctrl.Close() }()
+
+	ctrl.SetProvider(echoMockProvider())
+	_, err = ctrl.SendPrompt(context.Background(), "alpha question", nil)
+	require.NoError(t, err)
+
+	alphaSession := ctrl.CurrentSession()
+	require.Equal(t, "work-alpha", alphaSession)
+	alphaBefore := readSessionMessages(t, sessionDir, alphaSession)
+	require.True(t, hasUserMessage(alphaBefore, "alpha question"))
+
+	// Switch agents: same base, new namespace, fresh history.
+	require.NoError(t, ctrl.SetAgent("beta"))
+	assert.Equal(t, "work-beta", ctrl.CurrentSession(),
+		"agent switch must land in the new agent's own session namespace")
+	for _, msg := range ctrl.Messages() {
+		assert.NotEqual(t, "user", msg.Role, "the new agent must not inherit the old agent's transcript")
+	}
+
+	// SetAgent rebuilds the provider from config, so re-install the mock.
+	ctrl.SetProvider(echoMockProvider())
+	_, err = ctrl.SendPrompt(context.Background(), "beta question", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "work-beta", ctrl.CurrentSession())
+
+	assert.Equal(t, alphaBefore, readSessionMessages(t, sessionDir, alphaSession),
+		"the previous agent's transcript file must stay untouched")
+
+	betaMsgs := readSessionMessages(t, sessionDir, "work-beta")
+	assert.True(t, hasUserMessage(betaMsgs, "beta question"))
+	assert.False(t, hasUserMessage(betaMsgs, "alpha question"),
+		"the old agent's transcript leaked into the new agent's file")
+
+	// Switching back loads alpha's own conversation again.
+	require.NoError(t, ctrl.SetAgent("alpha"))
+	assert.Equal(t, "work-alpha", ctrl.CurrentSession())
+	assert.True(t, hasUserMessage(ctrl.Messages(), "alpha question"),
+		"switching back must restore the agent's own transcript")
+
+	// A base carrying the stored (suffixed) name must not accumulate suffixes.
+	require.NoError(t, ctrl.SwitchSession(alphaSession))
+	require.Equal(t, alphaSession, ctrl.CurrentSession())
+	require.NoError(t, ctrl.SetAgent("beta"))
+	assert.Equal(t, "work-beta", ctrl.CurrentSession(),
+		"agent switch compounded the previous agent's suffix onto the base name")
+	assert.True(t, hasUserMessage(ctrl.Messages(), "beta question"),
+		"the new agent's transcript should be loaded, not a fresh one")
+}
+
+// Mutations of the CURRENT session must fail fast while a turn streams;
+// mutations that only touch other session files must still succeed.
+func TestSessionMutationsDuringSend(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+
+	configPath := writeTwoAgentConfig(t)
+	sessionDir := filepath.Join(t.TempDir(), "sessions")
+
+	ctrl, err := NewController(configPath, "work", "alpha", WithSessionDir(sessionDir))
+	require.NoError(t, err)
+	defer func() { _ = ctrl.Close() }()
+
+	current := ctrl.CurrentSession()
+	require.Equal(t, "work-alpha", current)
+
+	// Two other sessions exist on disk.
+	otherSession := ctrl.ResolveSessionName("other")
+	spareSession := ctrl.ResolveSessionName("spare")
+	require.NoError(t, ctrl.sessionMgr.Save(otherSession, []provider.Message{{Role: "user", Content: "other chat"}}))
+	require.NoError(t, ctrl.sessionMgr.Save(spareSession, []provider.Message{{Role: "user", Content: "spare chat"}}))
+
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	ctrl.SetProvider(newBlockingMockProvider(reached, release, "reply"))
+
+	done := make(chan error, 1)
+	go func() {
+		_, sendErr := ctrl.SendPrompt(context.Background(), "in flight", nil)
+		done <- sendErr
+	}()
+
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("send never reached the provider")
+	}
+
+	// Current-session mutations are refused.
+	assert.ErrorIs(t, ctrl.SwitchSession("elsewhere"), ErrSendInProgress)
+	assert.ErrorIs(t, ctrl.ResetSession(), ErrSendInProgress)
+	assert.ErrorIs(t, ctrl.ClearSession(), ErrSendInProgress)
+	assert.ErrorIs(t, ctrl.SetAgent("beta"), ErrSendInProgress)
+	assert.ErrorIs(t, ctrl.ReloadConfig(), ErrSendInProgress)
+	assert.ErrorIs(t, ctrl.RenameSession(current, "renamed"), ErrSendInProgress)
+	assert.ErrorIs(t, ctrl.DeleteSession(current), ErrSendInProgress)
+
+	// None of those refusals may have changed controller state.
+	assert.Equal(t, "alpha", ctrl.ActiveAgent())
+	assert.Equal(t, current, ctrl.CurrentSession())
+	_, statErr := os.Stat(filepath.Join(sessionDir, current+".json"))
+	assert.False(t, os.IsNotExist(statErr), "a refused delete must not lose the session file")
+
+	// Non-current file operations stay available mid-send.
+	assert.NoError(t, ctrl.RenameSession(otherSession, "other-renamed"),
+		"renaming a non-current session must not be blocked by a send")
+	assert.NoError(t, ctrl.DeleteSession(spareSession),
+		"deleting a non-current session must not be blocked by a send")
+	sessions, err := ctrl.ListSessions()
+	require.NoError(t, err)
+	assert.Contains(t, sessions, ctrl.ResolveSessionName("other-renamed"))
+	assert.NotContains(t, sessions, spareSession)
+
+	close(release)
+	require.NoError(t, waitSendDone(t, done))
+
+	// With the turn finished the same mutations succeed again.
+	require.NoError(t, ctrl.SwitchSession("elsewhere"))
+	assert.Equal(t, ctrl.ResolveSessionName("elsewhere"), ctrl.CurrentSession())
+}

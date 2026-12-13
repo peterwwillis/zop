@@ -352,6 +352,12 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   });
 
   async function switchSession(name) {
+    // Switching mid-send would move the controller to another session while
+    // the current turn is still streaming; the server refuses it too.
+    if (isSending) {
+      setStatus('Wait for the current response', 'idle');
+      return;
+    }
     try {
       await fetch('/api/sessions/' + encodeURIComponent(name) + '/switch', {
         method: 'POST',
@@ -933,6 +939,10 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   }
 
   modeToggle.addEventListener('click', () => {
+    if (isSending) {
+      setStatus('Wait for the current response', 'idle');
+      return;
+    }
     setMode(mode === 'agent' ? 'manual' : 'agent');
     // Reload dropdowns for the new mode
     loadConfig();
@@ -953,6 +963,12 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   }
 
   agentSelect.addEventListener('change', async () => {
+    if (isSending) {
+      setStatus('Wait for the current response', 'idle');
+      // Snap the dropdown back to the agent the server is still using.
+      loadConfig();
+      return;
+    }
     try {
       await fetch('/api/agent/switch', {
         method: 'POST',
@@ -1486,6 +1502,10 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   // Sidebar
   sidebarToggle.addEventListener('click', () => sidebar.classList.toggle('open'));
   newChatBtn.addEventListener('click', async () => {
+    if (isSending) {
+      setStatus('Wait for the current response', 'idle');
+      return;
+    }
     await fetch('/api/chat/clear', { method: 'POST' });
     messagesEl.innerHTML = '';
     chatTitle.value = 'New chat';

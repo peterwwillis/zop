@@ -26,8 +26,33 @@ const (
 )
 
 // ErrSendInProgress is returned by SendPrompt when another prompt is already
-// being processed on this controller.
+// being processed on this controller. Session and agent mutators wrap it too:
+// they refuse to change the active session while one of its turns is
+// streaming.
 var ErrSendInProgress = errors.New("another prompt is already in progress")
+
+// tryBeginCurrentSessionMutation serializes a mutation of the ACTIVE session
+// against an in-flight send. Callers must invoke it BEFORE taking c.mu and
+// call the returned release function when the mutation is done.
+//
+// TryLock is deliberate: a mutation that arrives mid-send fails fast with
+// ErrSendInProgress instead of parking an HTTP request for the length of an
+// LLM turn. sendMu is always taken before c.mu (the order SendPrompt uses),
+// so the two locks cannot deadlock.
+func (c *Controller) tryBeginCurrentSessionMutation(op string) (func(), error) {
+	if !c.sendMu.TryLock() {
+		return nil, fmt.Errorf("cannot %s: %w", op, ErrSendInProgress)
+	}
+	return c.sendMu.Unlock, nil
+}
+
+// isCurrentSession reports whether name refers to the active session, in
+// either its base form or its stored (agent-suffixed) form.
+func (c *Controller) isCurrentSession(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.resolveSessionNameLocked(name) == c.sessionNameLocked()
+}
 
 // Controller coordinates config, providers, and chat history for the mobile UI.
 type Controller struct {
@@ -408,6 +433,12 @@ func (c *Controller) Messages() []provider.Message {
 
 // ReloadConfig reloads config from disk and refreshes the provider.
 func (c *Controller) ReloadConfig() error {
+	release, err := c.tryBeginCurrentSessionMutation("reload config")
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -427,9 +458,13 @@ func (c *Controller) ReloadConfig() error {
 		fmt.Fprintf(os.Stderr, "[zop] TTS initialization failed: %v\n", spErr)
 	}
 
+	oldAgent := c.agentName
 	c.cfg = cfg
 	if _, ok := c.cfg.Agents[c.agentName]; !ok {
 		c.agentName = defaultAgentName(c.cfg)
+		if c.agentName != oldAgent {
+			c.stripAgentSuffixLocked(oldAgent)
+		}
 	}
 
 	// Swap in the new speaker only after everything above succeeded.
@@ -443,7 +478,19 @@ func (c *Controller) ReloadConfig() error {
 }
 
 // SetAgent updates the active agent and refreshes the provider.
+//
+// Sessions are stored per agent (<base>-<agent>), so an agent switch also
+// re-points the session namespace: any suffix left over from the previous
+// agent is stripped from the base and the history of the NEW agent's session
+// is loaded (fresh if that agent has none). The previous agent's transcript
+// stays in its own file untouched.
 func (c *Controller) SetAgent(name string) error {
+	release, err := c.tryBeginCurrentSessionMutation("switch agent")
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -453,8 +500,23 @@ func (c *Controller) SetAgent(name string) error {
 	if c.agentName == name {
 		return nil
 	}
+	oldAgent := c.agentName
 	c.agentName = name
+	c.stripAgentSuffixLocked(oldAgent)
 	return c.reloadProviderLocked()
+}
+
+// stripAgentSuffixLocked removes the given agent's suffix from sessionBase so
+// the next session-name resolution lands in another agent's namespace instead
+// of compounding suffixes ("chat-default" + agent "coder" must become
+// "chat-coder", not "chat-default-coder"). It must be called with c.mu held.
+func (c *Controller) stripAgentSuffixLocked(agent string) {
+	if agent == "" || c.sessionBase == "" {
+		return
+	}
+	if base, ok := strings.CutSuffix(c.sessionBase, "-"+agent); ok && base != "" {
+		c.sessionBase = base
+	}
 }
 
 // TTSConfig returns the current TTS configuration.
@@ -483,6 +545,12 @@ func (c *Controller) DisableTTS() {
 
 // ClearSession clears the session history on disk and in memory.
 func (c *Controller) ClearSession() error {
+	release, err := c.tryBeginCurrentSessionMutation("clear the current session")
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -523,7 +591,16 @@ func (c *Controller) ListSessions() ([]string, error) {
 }
 
 // SwitchSession switches to a different chat session, loading its history.
+// A switch while a turn is streaming is refused with ErrSendInProgress: the
+// in-flight turn owns the current transcript and would otherwise overwrite
+// the transcript of the session being switched to.
 func (c *Controller) SwitchSession(name string) error {
+	release, err := c.tryBeginCurrentSessionMutation("switch session")
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -537,6 +614,12 @@ func (c *Controller) SwitchSession(name string) error {
 // ResetSession resets the controller to a fresh default session without
 // deleting any existing session files. Used for "New chat".
 func (c *Controller) ResetSession() error {
+	release, err := c.tryBeginCurrentSessionMutation("reset the current session")
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -577,6 +660,17 @@ func (c *Controller) resolveSessionNameLocked(name string) string {
 // base "a" to "b" would leave saves going to "b-<agent>" while the renamed
 // history lives in "b", forking the transcript across two files.
 func (c *Controller) RenameSession(old, new string) error {
+	// Renaming the active session re-points live controller state, so it must
+	// not interleave with a streaming turn. Renaming any other session only
+	// touches files and stays available during a send.
+	if c.isCurrentSession(old) {
+		release, err := c.tryBeginCurrentSessionMutation("rename the current session")
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -632,7 +726,19 @@ func (c *Controller) RenameSession(old, new string) error {
 }
 
 // DeleteSession deletes a specific session by name.
+// Deleting the active session while a turn is streaming is refused with
+// ErrSendInProgress: the turn's commit would write the transcript back and
+// resurrect the deleted file. Deleting any other session is a pure file
+// operation and stays available.
 func (c *Controller) DeleteSession(name string) error {
+	if c.isCurrentSession(name) {
+		release, err := c.tryBeginCurrentSessionMutation("delete the current session")
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -732,18 +838,26 @@ func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc f
 	base := append([]provider.Message(nil), c.messages...)
 	c.mu.Unlock()
 
-	// commit syncs the in-memory transcript and persists it. The engine calls
-	// it once with the assembled transcript (history + user message) and once
-	// at turn end, matching the previous save points.
+	// commit persists the transcript and syncs it into memory. The engine
+	// calls it once with the assembled transcript (history + user message) and
+	// once at turn end, matching the previous save points.
+	//
+	// The file always receives the turn: the snapshotted sessionName is where
+	// this conversation belongs, even if the user has moved on. The in-memory
+	// transcript is adopted ONLY while the controller still points at that same
+	// session; after a switch the live state belongs to the new session and
+	// must not be replaced by this turn's history.
 	commit := func(messages []provider.Message) error {
-		c.mu.Lock()
-		c.messages = messages
-		c.mu.Unlock()
 		if sessionMgr != nil && sessionName != "" {
 			if err := sessionMgr.Save(sessionName, messages); err != nil {
 				return err
 			}
 		}
+		c.mu.Lock()
+		if c.sessionNameLocked() == sessionName {
+			c.messages = messages
+		}
+		c.mu.Unlock()
 		return nil
 	}
 
