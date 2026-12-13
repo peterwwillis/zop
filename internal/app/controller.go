@@ -270,7 +270,8 @@ func (c *Controller) SetModel(modelName string) error {
 	availableModels, err := c.prov.ListModels(context.Background())
 	if err != nil {
 		// If we can't list models, just use the name as the model ID
-		c.modelConfig = config.ModelConfig{ModelID: modelName}
+		// (with generation defaults, not zero values).
+		c.modelConfig = config.DefaultModelConfig(modelName)
 		return nil
 	}
 	var modelIDs []string
@@ -280,7 +281,8 @@ func (c *Controller) SetModel(modelName string) error {
 	modelCfg, err := c.cfg.ResolveModel(modelName, modelIDs)
 	if err != nil {
 		// Fall back to using the model name as the literal model ID
-		c.modelConfig = config.ModelConfig{ModelID: modelName}
+		// (with generation defaults, not zero values).
+		c.modelConfig = config.DefaultModelConfig(modelName)
 		return nil
 	}
 	c.modelConfig = modelCfg
