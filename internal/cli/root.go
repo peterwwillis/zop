@@ -797,11 +797,18 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 // callers do not have to re-check both values. Both the successful path and
 // the stopped-turn path commit through here, so a resumed session always shows
 // what the user saw.
+//
+// System-role messages are stripped before the write, like the web controller
+// (SaveCurrentSession): the engine's transcript starts with a combined system
+// message built from the config of that run, and saving it froze the prompt
+// captured at the first send. The in-memory transcript keeps the prefix; a
+// fresh one is rebuilt from the current config on every load (see the resume
+// path in the run function).
 func saveSessionTurn(sessionMgr *chat.Manager, chatName string, messages []provider.Message) error {
 	if sessionMgr == nil || chatName == "" {
 		return nil
 	}
-	return sessionMgr.Save(chatName, messages)
+	return sessionMgr.Save(chatName, zopengine.WithoutSystemMessages(messages))
 }
 
 func sanitizeSessionNamePart(raw string) string {
