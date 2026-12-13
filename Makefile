@@ -124,12 +124,17 @@ build: $(_whisper_dep) $(_tts_dep)
 	CGO_ENABLED=$(CGO_ENABLED) go build $(_tag_args) ./...
 
 ## build-bin: Build the zop CLI binary in Docker and copy to local directory
+##   Target platform and version are forwarded into the container build.
 build-bin:
-	BINARY=$(BINARY) bash scripts/build.sh
+	BINARY=$(BINARY) GOOS=$(GOOS) GOARCH=$(GOARCH) GOARM=$(GOARM) \
+	BUILD_TAGS='$(BUILD_TAGS)' CGO_ENABLED=$(CGO_ENABLED) \
+	VERSION='$(VERSION)' bash scripts/build.sh
 
 ## build-bin-static: Build a fully static Linux binary in Docker (runs on any glibc/musl host)
 build-bin-static:
-	BINARY=$(BINARY)-static STATIC=1 bash scripts/build.sh
+	BINARY=$(BINARY)-static STATIC=1 GOOS=$(GOOS) GOARCH=$(GOARCH) GOARM=$(GOARM) \
+	BUILD_TAGS='$(BUILD_TAGS)' CGO_ENABLED=$(CGO_ENABLED) \
+	VERSION='$(VERSION)' bash scripts/build.sh
 
 ## build-static: Build a fully static CLI binary (Linux only, requires static system libs).
 build-static: $(_whisper_dep) $(_tts_dep)

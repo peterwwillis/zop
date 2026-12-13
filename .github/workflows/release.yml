@@ -108,7 +108,6 @@ jobs:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.suffix }})
     needs: [resolve-tag, test]
     runs-on: ${{ matrix.runner }}
-    continue-on-error: true
     strategy:
       matrix:
         include:
@@ -170,34 +169,14 @@ jobs:
             static: false
             runner: ubuntu-24.04-arm
 
-          # Darwin arm64
-          - goos: darwin
-            goarch: arm64
-            cgo: "1"
-            tags: "whisper tts"
-            suffix: ""
-            whisper: true
-            tts: true
-            static: false
-            runner: [ self-hosted, macOS, ARM64 ]
-          - goos: darwin
-            goarch: arm64
-            cgo: "1"
-            tags: "whisper"
-            suffix: "-whisperonly"
-            whisper: true
-            tts: false
-            static: false
-            runner: [ self-hosted, macOS, ARM64 ]
-          - goos: darwin
-            goarch: arm64
-            cgo: "0"
-            tags: ""
-            suffix: "-novoice"
-            whisper: false
-            tts: false
-            static: false
-            runner: [ self-hosted, macOS, ARM64 ]
+          # Darwin entries were REMOVED (ding-e76c138a): this job builds cgo
+          # binaries (whisper.cpp + sherpa-onnx) inside a Debian container, which
+          # cannot produce darwin binaries (no osxcross toolchain), so every
+          # "darwin" artifact was really a linux binary with the wrong name.
+          # macOS binaries must be built natively on a macOS runner with
+          # `make whisper-fetch tts-fetch` and a native `go build` (see
+          # `make setup-darwin`); that needs its own job/target, tracked
+          # separately. Until then, do not re-add darwin to this matrix.
 
     steps:
       - uses: actions/checkout@v4
@@ -244,24 +223,75 @@ jobs:
           GOARM: ${{ matrix.goarm }}
           CGO_ENABLED: ${{ matrix.cgo }}
         run: |
-          TARGET="build-bin"
+          NAME="${{ steps.binary.outputs.name }}"
+          VERSION="${{ needs.resolve-tag.outputs.tag }}"
+
           if [ "${{ matrix.static }}" = "true" ]; then
-            TARGET="build-static"
+            # Fully static cgo build, natively on the runner (same arch).
+            make build-static \
+              GOOS="${{ matrix.goos }}" \
+              GOARCH="${{ matrix.goarch }}" \
+              GOARM="${{ matrix.goarm }}" \
+              CGO_ENABLED="${{ matrix.cgo }}" \
+              BUILD_TAGS="${{ matrix.tags }}" \
+              VERSION="${VERSION}" \
+              BINARY="${NAME}"
+            # build-static writes BINARY-static; rename to the release name.
+            mv "${NAME}-static" "${NAME}"
+          elif [ "${{ matrix.cgo }}" = "0" ]; then
+            # cgo-free build (no whisper/tts): nothing needs system libraries, so
+            # build natively instead of inside the Docker go-builder stage.
+            CGO_ENABLED=0 go build \
+              -tags "" \
+              -trimpath \
+              -ldflags "-s -w -X github.com/peterwwillis/zop/internal/cli.Version=${VERSION}" \
+              -o "${NAME}" \
+              ./cmd/zop
+          else
+            # Non-static cgo build through the Docker go-builder stage.
+            # build.sh forwards GOOS/GOARCH/GOARM/BUILD_TAGS/VERSION into the
+            # container; the container toolchain cannot cross-compile cgo code,
+            # so GOOS/GOARCH must match the runner.
+            make build-bin \
+              GOOS="${{ matrix.goos }}" \
+              GOARCH="${{ matrix.goarch }}" \
+              GOARM="${{ matrix.goarm }}" \
+              CGO_ENABLED="${{ matrix.cgo }}" \
+              BUILD_TAGS="${{ matrix.tags }}" \
+              VERSION="${VERSION}" \
+              BINARY="${NAME}"
           fi
-          
-          make $TARGET \
-            GOOS="${{ matrix.goos }}" \
-            GOARCH="${{ matrix.goarch }}" \
-            GOARM="${{ matrix.goarm }}" \
-            CGO_ENABLED="${{ matrix.cgo }}" \
-            BUILD_TAGS="${{ matrix.tags }}" \
-            VERSION="${{ needs.resolve-tag.outputs.tag }}" \
-            BINARY="${{ steps.binary.outputs.name }}"
-          
-          # If it was a static build, it created BINARY-static. 
-          # Move it to BINARY to match expected release name.
-          if [ "${{ matrix.static }}" = "true" ]; then
-            mv "${{ steps.binary.outputs.name }}-static" "${{ steps.binary.outputs.name }}"
+
+          test -s "${NAME}"
+          file "${NAME}" || true
+
+      # Catch a binary that was silently built for the wrong platform, without
+      # the requested features, or without version injection (ding-e76c138a).
+      - name: Verify binary
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          NAME="${{ steps.binary.outputs.name }}"
+          VERSION="${{ needs.resolve-tag.outputs.tag }}"
+
+          OUT="$(./"${NAME}" version)"
+          echo "${NAME}: ${OUT}"
+
+          case "${OUT}" in
+            *" ${VERSION} "*) ;;
+            *) echo "::error::${NAME} does not report version ${VERSION}: ${OUT}"; exit 1 ;;
+          esac
+          case "${OUT}" in
+            *"(${GOOS}/${GOARCH})"*) ;;
+            *) echo "::error::${NAME} was not built for ${GOOS}/${GOARCH}: ${OUT}"; exit 1 ;;
+          esac
+          if [ "${{ matrix.tags }}" = "" ] && command -v strings >/dev/null 2>&1; then
+            # A no-tag build must not contain the TTS/Sherpa engine.
+            if strings -a "${NAME}" | grep -q 'huggingface.co/csukuangfj'; then
+              echo "::error::${NAME} is a -novoice artifact but contains the TTS engine"
+              exit 1
+            fi
           fi
 
       - name: Upload artifact
@@ -276,6 +306,10 @@ jobs:
     name: Build Android APK
     needs: [resolve-tag, test]
     runs-on: ubuntu-latest
+    # Kept tolerant so the desktop binaries are still published when the APK
+    # build breaks (KVM/emulator flakes). The release job verifies that every
+    # expected artifact exists, so a missing APK still fails the workflow red
+    # instead of shipping a release with silently-missing files.
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -303,6 +337,7 @@ jobs:
         with:
           name: zop-android-arm64.apk
           path: zop-android-arm64.apk
+          if-no-files-found: error
           retention-days: 1
 
   release:
@@ -323,6 +358,28 @@ jobs:
 
       - name: List artifacts
         run: ls -lh dist/
+
+      # Never publish a release with silently-missing binaries: the build
+      # matrix is allowed no slack here (kept in sync with the matrix above).
+      - name: Verify artifacts
+        run: |
+          missing=0
+          for name in \
+            zop-linux-amd64 \
+            zop-linux-amd64-whisperonly \
+            zop-linux-amd64-novoice \
+            zop-linux-arm64 \
+            zop-linux-arm64-whisperonly \
+            zop-linux-arm64-novoice \
+            zop-android-arm64.apk; do
+            if [ -s "dist/${name}" ]; then
+              echo "ok: ${name}"
+            else
+              echo "::error::missing or empty release artifact: ${name}"
+              missing=1
+            fi
+          done
+          exit ${missing}
 
       - name: Create release
         uses: softprops/action-gh-release@v2

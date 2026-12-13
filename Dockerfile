@@ -96,19 +96,40 @@ COPY --from=sherpa-builder /build/sherpa-onnx/build/lib/*.a /build/internal/tts/
 COPY --from=sherpa-builder /build/sherpa-onnx/build/_deps/onnxruntime-src/lib/libonnxruntime.a /build/internal/tts/_lib/build/lib/
 COPY --from=sherpa-builder /build/sherpa-onnx/sherpa-onnx/c-api/c-api.h /build/internal/tts/_lib/include/
 
+# Build tags (empty for a -novoice build).
 ARG BUILD_TAGS="whisper tts"
 # Extra go build -ldflags. Override with e.g.
 # --build-arg GO_LDFLAGS='-s -w -extldflags "-static"' for a fully static binary.
 ARG GO_LDFLAGS="-s -w"
-ENV CGO_ENABLED=1
+# Target platform. Leave empty to build for the container platform.
+# NOTE: cgo (whisper/tts) cannot cross-compile here; GOOS/GOARCH only work for
+# targets whose C toolchain matches the container (linux/amd64 in this image),
+# or for cgo-free builds (BUILD_TAGS="" CGO_ENABLED=0).
+ARG GOOS=""
+ARG GOARCH=""
+ARG GOARM=""
+ARG CGO_ENABLED=1
+# Version injected into the binary (go build -ldflags -X ...internal/cli.Version).
+ARG VERSION="dev"
 ENV CGO_CFLAGS="-I/build/internal/whisper/whisper.cpp/include -I/build/internal/tts/_lib/include"
 ENV CGO_LDFLAGS="-L/build/internal/whisper/whisper.cpp/build/src -L/build/internal/tts/_lib/build/lib"
 
 COPY . .
 
-RUN go build \
+# GOOS/GOARCH/GOARM are only exported when non-empty so that an unset arg keeps
+# the Go toolchain default (the container platform) instead of forcing a target.
+RUN set -eux; \
+    build_env=""; \
+    for name in GOOS GOARCH GOARM; do \
+      eval "value=\${$name}"; \
+      if [ -n "${value}" ]; then \
+        build_env="${build_env} ${name}=${value}"; \
+      fi; \
+    done; \
+    env ${build_env} CGO_ENABLED="${CGO_ENABLED}" \
+    go build \
     -tags "${BUILD_TAGS}" \
-    -ldflags="${GO_LDFLAGS}" \
+    -ldflags "${GO_LDFLAGS} -X github.com/peterwwillis/zop/internal/cli.Version=${VERSION}" \
     -o zop \
     ./cmd/zop
 
