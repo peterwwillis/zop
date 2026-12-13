@@ -68,9 +68,14 @@ aliases = ["def"]
 # ─────────────────────────────────────────────
 # Providers
 # ─────────────────────────────────────────────
-# The "engine" field specifies the backend: "openai", "anthropic", "google".
-# OpenAI-compatible backends (OpenAI, OpenRouter, Ollama, Azure, etc.) use "openai".
-# If engine is omitted, it defaults to the provider name itself.
+# The "engine" field specifies the backend and must be one of:
+#   openai, openrouter, ollama, anthropic, google, azure
+# If engine is omitted it defaults to the provider's own name, so
+# [providers.ollama] needs no engine line at all. A provider whose name is not
+# itself an engine (e.g. [providers.my-local]) must set engine explicitly.
+# Plain OpenAI-compatible servers that are not one of the engines above
+# (llama.cpp, llama-swap, vLLM, LM Studio, ...) use engine = "openai" with
+# base_url.
 
 [providers.openai]
 api_key_env = "OPENAI_API_KEY"
@@ -101,11 +106,20 @@ base_url = "http://localhost:11434/v1"
 # base_url = "http://192.168.1.100:11434/v1"
 # api_key_env = "MY_OLLAMA_KEY"
 
-# [providers.azure-openai]
-# engine = "openai"
+# Example: Azure OpenAI. engine "azure" is required: it adds the
+# /openai/deployments/<model> path and the api-key header, and base_url must be
+# the resource endpoint without /openai or /v1. engine = "openai" with an
+# Azure URL would talk plain OpenAI to the Azure host and fail. The model name
+# is the DEPLOYMENT name from the Azure portal, not the OpenAI model id.
+# [providers.azure]
+# engine = "azure"
 # base_url = "https://my-resource.openai.azure.com"
 # api_key_env = "AZURE_OPENAI_KEY"
 # api_version = "2024-02-01"
+#
+# [agents.azure]
+# provider = "azure"
+# model = "my-gpt4o-deployment"
 
 # ─────────────────────────────────────────────
 # MCP Servers – Model Context Protocol tools

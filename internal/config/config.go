@@ -292,8 +292,18 @@ func Load(path string) (*Config, error) {
 }
 
 // decodeConfigWithDefaults parses TOML config data on top of the built-in
-// defaults. Sections present in data clear the corresponding defaults so
-// deletions in the user's file are respected.
+// defaults. Merging is replace-per-section, not entry-by-entry: when data
+// mentions a section, the whole default map for that section is cleared
+// before decoding, so a user file is authoritative for the sections it names
+// and no shipped entry from those sections survives. The consequences are
+// easy to trip over: overriding [providers] deletes every default provider
+// while the default agents survive (validation tolerates those inherited
+// agents, so a file that only sets providers still loads), a lone
+// [models.gpt4o] entry drops the shipped sampling parameters of that model
+// instead of amending them (applyModelGenerationDefaults then re-applies only
+// temperature/top_p), and sections the file never mentions keep their
+// defaults untouched. Scalars are handled individually: a scalar key the file
+// omits keeps its default, one it writes replaces it.
 func decodeConfigWithDefaults(data []byte) (*Config, error) {
 	cfg, err := defaultConfig()
 	if err != nil {
