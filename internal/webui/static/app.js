@@ -1016,7 +1016,11 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       if (!res.ok) return;
       const data = await res.json();
       messagesEl.innerHTML = '';
-      (data.messages || []).forEach(m => appendMessage(m.role, m.content));
+      // Only real conversation turns are user-facing: the backend filters too,
+      // this is belt-and-braces against system/tool roles being rendered.
+      (data.messages || [])
+        .filter(m => m.role === 'user' || m.role === 'assistant')
+        .forEach(m => appendMessage(m.role, m.content));
     } catch (e) {
       console.error('loadMessages', e);
     }
@@ -1396,6 +1400,12 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   }
 
   function processSSEEvent(event, data, el) {
+    if (event === 'status') {
+      // Transient progress (e.g. a tool round). Shown in the status bar only:
+      // never appended to the assistant text, never read aloud by auto-TTS.
+      if (data) setStatus(data === 'tool round' ? 'Using tools\u2026' : data, 'busy');
+      return;
+    }
     if (event === 'error') {
       el._sseError = true;
       appendToAssistant(el, '\n[Error: ' + data + ']');

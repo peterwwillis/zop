@@ -244,8 +244,18 @@ func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Only the conversation is user-facing. The in-memory transcript also
+	// carries a fresh system prefix (agent prompt, ZOP.md, tools notice) and
+	// tool-role traffic; rendering those showed the user their own private
+	// instruction set (ding-3739bb9e).
 	msgs := uc.ctrl.Messages()
-	writeJSON(w, map[string]interface{}{"messages": msgs})
+	visible := make([]provider.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Role == "user" || m.Role == "assistant" {
+			visible = append(visible, m)
+		}
+	}
+	writeJSON(w, map[string]interface{}{"messages": visible})
 }
 
 func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
@@ -316,7 +326,14 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		_ = sse.WriteEvent("chunk", chunk)
 	}
 
-	resp, sendErr := uc.ctrl.SendPrompt(ctx, req.Prompt, streamFunc)
+	// statusFunc reports transient progress (a tool round). It is a separate
+	// SSE event so the marker never becomes part of the assistant text (where
+	// auto-TTS would read it aloud) and is never persisted.
+	statusFunc := func(status string) {
+		_ = sse.WriteEvent("status", status)
+	}
+
+	resp, sendErr := uc.ctrl.SendPromptWithStatus(ctx, req.Prompt, streamFunc, statusFunc)
 	if sendErr != nil {
 		_ = sse.WriteEvent("error", sendErr.Error())
 		return

@@ -1730,3 +1730,141 @@ func TestSessionMutationsDuringSendReturn409(t *testing.T) {
 	rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions/elsewhere/switch", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 }
+
+// ── Transcript hygiene (ding-3739bb9e) ───────────────────────────────────
+//
+// The chat view is user-facing: system prompts (agent prompt, ZOP.md, tools
+// notice) and tool traffic must never reach it, and a tool round must arrive
+// as its own SSE event instead of being streamed into the assistant text.
+
+func TestChatMessagesReturnsOnlyConversationRoles(t *testing.T) {
+	srv := newTestServer(t)
+
+	// Give the agent a system prompt BEFORE the per-user controller is built,
+	// so the live transcript really carries a system prefix (the default
+	// config has none and tools are off).
+	require.NoError(t, config.UpdateRaw(srv.configPath, func(raw config.RawConfig) error {
+		agents := raw.EnsureSection("agents")
+		acfg, ok := agents["default"].(map[string]interface{})
+		if !ok {
+			acfg = make(map[string]interface{})
+		}
+		acfg["system_prompt"] = "PRIVATE INSTRUCTIONS"
+		agents["default"] = acfg
+		return nil
+	}))
+
+	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+	stored := ctrl.CurrentSession()
+
+	require.NoError(t, os.MkdirAll(userSessionDir(srv, "admin"), 0700))
+	legacy := `{"role":"system","content":"PRIVATE INSTRUCTIONS"}` + "\n" +
+		`{"role":"user","content":"hello"}` + "\n" +
+		`{"role":"assistant","content":"hi"}` + "\n" +
+		`{"role":"tool","content":"tool output","tool_id":"call_1"}` + "\n"
+	require.NoError(t, os.WriteFile(sessionFilePath(srv, "admin", stored), []byte(legacy), 0600))
+	require.NoError(t, ctrl.SwitchSession(stored))
+
+	// The in-memory transcript carries the system prefix and the tool traffic,
+	// so the handler filter — not just the file — has to keep them out of the
+	// view.
+	var sawSystem, sawTool bool
+	for _, m := range ctrl.Messages() {
+		switch m.Role {
+		case "system":
+			sawSystem = true
+		case "tool":
+			sawTool = true
+		}
+	}
+	require.True(t, sawSystem, "test setup: transcript has no system prefix")
+	require.True(t, sawTool, "test setup: transcript has no tool message")
+
+	rec := sessionRequest(t, srv, cookie, http.MethodGet, "/api/chat/messages", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp struct {
+		Messages []provider.Message `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.NotEmpty(t, resp.Messages)
+	for _, m := range resp.Messages {
+		assert.Contains(t, []string{"user", "assistant"}, m.Role,
+			"role %q must never be shown in the chat view", m.Role)
+		assert.NotContains(t, m.Content, "PRIVATE INSTRUCTIONS")
+		assert.NotContains(t, m.Content, "tool output")
+	}
+}
+
+// toolRoundMockProvider asks for one (unknown) tool, then answers.
+type toolRoundMockProvider struct {
+	calls int
+}
+
+func (m *toolRoundMockProvider) Complete(ctx context.Context, req provider.CompletionRequest) (provider.CompletionResponse, error) {
+	m.calls++
+	if m.calls == 1 {
+		return provider.CompletionResponse{
+			ToolCalls: []provider.ToolCall{{ID: "call_1", Name: "fake_tool", Arguments: `{}`}},
+		}, nil
+	}
+	if req.Stream && req.StreamFunc != nil {
+		req.StreamFunc("final answer")
+	}
+	return provider.CompletionResponse{Content: "final answer"}, nil
+}
+
+func (m *toolRoundMockProvider) Name() string { return "toolround" }
+
+func (m *toolRoundMockProvider) ListModels(ctx context.Context) ([]provider.ModelInfo, error) {
+	return nil, nil
+}
+
+func TestChatSendToolRoundEmitsStatusEvent(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+	ctrl.SetProvider(&toolRoundMockProvider{})
+
+	rec := postChatSend(t, srv, cookie, "use a tool")
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	events := parseSSE(t, rec.Body.String())
+
+	var chunks []string
+	statuses := 0
+	sawDone := false
+	for _, ev := range events {
+		switch ev.name {
+		case "chunk":
+			chunks = append(chunks, ev.data)
+		case "status":
+			statuses++
+			assert.NotEmpty(t, ev.data, "status events must carry a message")
+		case "done":
+			sawDone = true
+		case "error":
+			t.Fatalf("unexpected error event: %s", ev.data)
+		default:
+			t.Fatalf("unknown SSE event name %q", ev.name)
+		}
+	}
+
+	assert.Equal(t, 1, statuses, "a tool round must produce exactly one status event")
+	assert.True(t, sawDone, "stream must end with a done event")
+
+	streamed := strings.Join(chunks, "")
+	assert.Equal(t, "final answer", streamed,
+		"the streamed assistant text must be the reply only")
+	assert.NotContains(t, streamed, "[tool calling...]",
+		"the tool-round marker must not be streamed as assistant text")
+
+	stored := ctrl.CurrentSession()
+	raw, err := os.ReadFile(sessionFilePath(srv, "admin", stored))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "[tool calling...]",
+		"the tool-round marker was persisted into the session file")
+	assert.NotContains(t, string(raw), `"role":"system"`,
+		"the session file persisted a system-role message")
+}

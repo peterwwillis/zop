@@ -768,28 +768,42 @@ func (c *Controller) SaveCurrentSession() error {
 	if c.sessionMgr == nil {
 		return nil
 	}
-	return c.sessionMgr.Save(c.sessionNameLocked(), c.messages)
+	// Session files never store the system prefix (see buildSystemMessagesLocked).
+	return c.sessionMgr.Save(c.sessionNameLocked(), zopengine.WithoutSystemMessages(c.messages))
 }
 
-func (c *Controller) resetMessagesLocked() error {
-	c.messages = nil
+// buildSystemMessagesLocked builds the fresh system-role prefix of the
+// in-memory transcript: the agent system prompt, the ZOP.md instructions, and
+// the tool-use notice.
+//
+// These messages are NEVER written to a session file (see the commit closure in
+// SendPrompt and SaveCurrentSession); they are rebuilt on every load and reset
+// so that editing an agent's system prompt, or ZOP.md, applies to existing
+// sessions instead of freezing the prompt captured at the first send.
+func (c *Controller) buildSystemMessagesLocked() []provider.Message {
+	var messages []provider.Message
 	if c.systemPrompt != "" {
-		c.messages = append(c.messages, provider.Message{Role: "system", Content: c.systemPrompt})
+		messages = append(messages, provider.Message{Role: "system", Content: c.systemPrompt})
 	}
 
 	zopInstructions, err := config.LoadZopInstructions(c.configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not load ZOP.md: %v\n", err)
 	} else if zopInstructions != "" {
-		c.messages = append(c.messages, provider.Message{Role: "system", Content: zopInstructions})
+		messages = append(messages, provider.Message{Role: "system", Content: zopInstructions})
 	}
 
 	if c.toolsEnabled {
-		c.messages = append(c.messages, provider.Message{
+		messages = append(messages, provider.Message{
 			Role:    "system",
 			Content: "You have access to tools. Use them ONLY when explicitly required by the user's request or necessary to fulfill it. If you can provide a high-quality response without tools, do so.",
 		})
 	}
+	return messages
+}
+
+func (c *Controller) resetMessagesLocked() error {
+	c.messages = c.buildSystemMessagesLocked()
 	return nil
 }
 
@@ -798,6 +812,14 @@ func (c *Controller) resetMessagesLocked() error {
 // engine package; this adapter supplies controller state, persistence hooks,
 // and streaming wiring.
 func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc func(string)) (string, error) {
+	return c.SendPromptWithStatus(ctx, prompt, streamFunc, nil)
+}
+
+// SendPromptWithStatus is SendPrompt with an extra callback for transient
+// progress notices (currently tool rounds). Notices are UI feedback only: they
+// are never appended to the assistant text, so they are not shown as part of
+// the reply, not read aloud by auto-TTS, and not persisted.
+func (c *Controller) SendPromptWithStatus(ctx context.Context, prompt string, streamFunc func(string), statusFunc func(string)) (string, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return "", nil
@@ -849,7 +871,11 @@ func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc f
 	// must not be replaced by this turn's history.
 	commit := func(messages []provider.Message) error {
 		if sessionMgr != nil && sessionName != "" {
-			if err := sessionMgr.Save(sessionName, messages); err != nil {
+			// Strip the system-role messages: the file must never carry a
+			// baked-in system prompt, or a reload would keep using the one
+			// captured at the first send forever (ding-3739bb9e). The
+			// in-memory transcript keeps the full prefix for the next send.
+			if err := sessionMgr.Save(sessionName, zopengine.WithoutSystemMessages(messages)); err != nil {
 				return err
 			}
 		}
@@ -882,8 +908,11 @@ func (c *Controller) SendPrompt(ctx context.Context, prompt string, streamFunc f
 		},
 		Hooks: zopengine.Hooks{
 			OnToolRound: func() {
-				if streamFunc != nil {
-					streamFunc("\n[tool calling...]\n")
+				// Report the round out of band. Writing a marker into the
+				// stream put "[tool calling...]" inside the assistant
+				// message text, where auto-TTS read it aloud.
+				if statusFunc != nil {
+					statusFunc("tool round")
 				}
 			},
 		},
@@ -1104,11 +1133,13 @@ func (c *Controller) loadHistoryLocked() error {
 	if err != nil {
 		return err
 	}
-	if len(history) > 0 {
-		c.messages = history
-		return nil
-	}
-	return c.resetMessagesLocked()
+	// Session files never contain system messages (they are stripped before
+	// every save), so prepend a freshly built prefix instead of trusting the
+	// file: prompt edits then apply to existing sessions. Legacy files that
+	// still hold a system line are stripped, so the transcript never ends up
+	// with two prefixes.
+	c.messages = append(c.buildSystemMessagesLocked(), zopengine.WithoutSystemMessages(history)...)
+	return nil
 }
 
 func (c *Controller) sessionNameLocked() string {
