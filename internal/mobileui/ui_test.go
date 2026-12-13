@@ -3,6 +3,7 @@
 package mobileui
 
 import (
+	"context"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -319,6 +320,195 @@ func TestTTSToggleOnAfterOffReloadsConfig(t *testing.T) {
 	}
 	close(releaseAgain)
 	waitFor(t, "second reload to finish", func() bool { return !toggle.Disabled() })
+}
+
+// TestSendPromptShowsToolRoundStatus guards the regression where mobile still
+// called the three-argument SendPrompt: tool rounds were reported out of band
+// and mobile ignored them, so the status label never showed that a tool round
+// was running. The notice must reach the status label and must never become
+// transcript text.
+func TestSendPromptShowsToolRoundStatus(t *testing.T) {
+	app := test.NewApp()
+	controller := newTestController(t)
+	window := NewWindow(app, controller)
+	promptEntry := findEntry(t, window.Content(), promptPlaceholder)
+	transcript := findTranscriptEntry(t, window.Content())
+	statusLabel := findLabel(t, window.Content(), statusIdle)
+
+	afterStatus := make(chan struct{})
+	afterStream := make(chan struct{})
+	stubSendPromptWithStatus(t, func(stream, status func(string)) (string, error) {
+		if status != nil {
+			status("tool round")
+		}
+		<-afterStatus
+		if stream != nil {
+			stream("partial answer")
+		}
+		<-afterStream
+		return "final answer", nil
+	})
+
+	promptEntry.OnSubmitted("hi")
+
+	waitFor(t, "tool round status", func() bool { return statusLabel.Text == statusToolRound })
+	if got := transcript.Text; strings.Contains(got, statusToolRound) || strings.Contains(got, "tool round") {
+		t.Fatalf("a tool-round notice must not become transcript text, got %q", got)
+	}
+
+	// Reply text arriving after the round drops the progress text again.
+	close(afterStatus)
+	waitFor(t, "transcript text", func() bool { return strings.Contains(transcript.Text, "partial answer") })
+	waitFor(t, "status back to processing", func() bool { return statusLabel.Text == statusProcessing })
+
+	close(afterStream)
+	waitFor(t, "turn to finish", func() bool { return statusLabel.Text == statusIdle })
+	if got := transcript.Text; strings.Contains(got, "tool round") || strings.Contains(got, statusToolRound) {
+		t.Fatalf("a tool-round notice must not become transcript text, got %q", got)
+	}
+}
+
+// TestTranscriptHidesSystemAndToolRoles guards the regression that arrived with
+// the system-prompt handling in the controller: the in-memory transcript always
+// carries a fresh system prefix (agent prompt, ZOP.md, tools notice) plus
+// tool-role traffic. The web API filters those out; the mobile transcript used
+// to render them, putting the user's private instructions on the phone screen.
+func TestTranscriptHidesSystemAndToolRoles(t *testing.T) {
+	app := test.NewApp()
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if _, err := config.EnsureConfigFile(configPath); err != nil {
+		t.Fatalf("ensure config file: %v", err)
+	}
+	// The agent needs a system prompt BEFORE the controller is built, so the
+	// live transcript really carries a system prefix.
+	if err := config.UpdateRaw(configPath, func(raw config.RawConfig) error {
+		agents := raw.EnsureSection("agents")
+		acfg, ok := agents["default"].(map[string]interface{})
+		if !ok {
+			acfg = make(map[string]interface{})
+		}
+		acfg["system_prompt"] = "PRIVATE INSTRUCTIONS"
+		agents["default"] = acfg
+		return nil
+	}); err != nil {
+		t.Fatalf("set agent system prompt: %v", err)
+	}
+
+	controller, err := zopapp.NewController(configPath, "mobile", "")
+	if err != nil {
+		t.Fatalf("new controller: %v", err)
+	}
+	defer func() { _ = controller.Close() }()
+
+	// A legacy session file that still holds system and tool messages. The
+	// file name carries the agent suffix the controller looks up, exactly like
+	// sessionNameLocked does.
+	sessionDir := filepath.Join(filepath.Dir(configPath), "sessions")
+	if err := os.MkdirAll(sessionDir, 0700); err != nil {
+		t.Fatalf("create session dir: %v", err)
+	}
+	legacy := `{"role":"system","content":"PRIVATE INSTRUCTIONS"}` + "\n" +
+		`{"role":"user","content":"hello"}` + "\n" +
+		`{"role":"assistant","content":"hi"}` + "\n" +
+		`{"role":"tool","content":"tool output","tool_id":"call_1"}` + "\n"
+	sessionFile := filepath.Join(sessionDir, "stored-"+controller.ActiveAgent()+".json")
+	if err := os.WriteFile(sessionFile, []byte(legacy), 0600); err != nil {
+		t.Fatalf("write session file: %v", err)
+	}
+	if err := controller.SwitchSession("stored"); err != nil {
+		t.Fatalf("switch session: %v", err)
+	}
+
+	// Test setup: the live transcript really carries both role kinds.
+	var sawSystem, sawTool bool
+	for _, msg := range controller.Messages() {
+		switch msg.Role {
+		case "system":
+			sawSystem = true
+		case "tool":
+			sawTool = true
+		}
+	}
+	if !sawSystem || !sawTool {
+		t.Fatalf("test setup: transcript missing roles (system=%v tool=%v)", sawSystem, sawTool)
+	}
+
+	window := NewWindow(app, controller)
+	text := findTranscriptEntry(t, window.Content()).Text
+
+	if strings.Contains(text, "PRIVATE INSTRUCTIONS") || strings.Contains(text, "System:") {
+		t.Fatalf("the system prompt must not be rendered in the transcript, got %q", text)
+	}
+	if strings.Contains(text, "tool output") {
+		t.Fatalf("tool traffic must not be rendered in the transcript, got %q", text)
+	}
+	if !strings.Contains(text, "You: hello") || !strings.Contains(text, "Assistant: hi") {
+		t.Fatalf("conversation turns must still render, got %q", text)
+	}
+}
+
+// TestSendSeamUsesStatusAwarePrompt checks the wiring the stubbed UI test cannot
+// see: the send seam itself must call the status-aware controller method. Calling
+// the three-argument SendPrompt there would silently drop every tool-round
+// notice again, which is exactly the regression this ticket fixes.
+func TestSendSeamUsesStatusAwarePrompt(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "ui.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse ui.go: %v", err)
+	}
+
+	var seam ast.Node
+	ast.Inspect(file, func(node ast.Node) bool {
+		if seam != nil {
+			return false
+		}
+		var lhs []*ast.Ident
+		var rhs []ast.Expr
+		switch decl := node.(type) {
+		case *ast.ValueSpec: // var sendPromptWithStatus = func(...) ...
+			lhs, rhs = decl.Names, decl.Values
+		case *ast.AssignStmt:
+			for _, expr := range decl.Lhs {
+				if ident, ok := expr.(*ast.Ident); ok {
+					lhs = append(lhs, ident)
+				}
+			}
+			rhs = decl.Rhs
+		default:
+			return true
+		}
+		if len(lhs) != 1 || len(rhs) != 1 || lhs[0].Name != "sendPromptWithStatus" {
+			return true
+		}
+		seam = rhs[0]
+		return false
+	})
+	if seam == nil {
+		t.Fatal("sendPromptWithStatus seam not found in ui.go")
+	}
+
+	var usesStatusAware, usesPlain bool
+	ast.Inspect(seam, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		switch sel.Sel.Name {
+		case "SendPromptWithStatus":
+			usesStatusAware = true
+		case "SendPrompt":
+			usesPlain = true
+		}
+		return true
+	})
+
+	if usesPlain || !usesStatusAware {
+		t.Fatal("the mobile send seam must call controller.SendPromptWithStatus, not SendPrompt: the three-argument wrapper drops tool-round notices")
+	}
 }
 
 // TestConfigSaveReloadsConfigOffUIThread covers the second synchronous reload
@@ -669,6 +859,53 @@ func stubDisableControllerTTS(t *testing.T) *disableRecorder {
 		}
 	})
 	return recorder
+}
+
+// stubSendPromptWithStatus replaces the send seam. fn receives the stream and
+// status callbacks the UI passed in, so a test can drive a turn without a
+// provider.
+func stubSendPromptWithStatus(t *testing.T, fn func(stream, status func(string)) (string, error)) {
+	t.Helper()
+	sendPromptWithStatus = func(_ *zopapp.Controller, _ context.Context, _ string, stream, status func(string)) (string, error) {
+		return fn(stream, status)
+	}
+	t.Cleanup(func() {
+		sendPromptWithStatus = func(controller *zopapp.Controller, ctx context.Context, prompt string, stream, status func(string)) (string, error) {
+			return controller.SendPromptWithStatus(ctx, prompt, stream, status)
+		}
+	})
+}
+
+// findEntry returns the entry whose placeholder matches, so a test can submit a
+// prompt through the real window.
+func findEntry(t *testing.T, root fyne.CanvasObject, placeholder string) *debounceEntry {
+	t.Helper()
+	var found *debounceEntry
+	walkObjects(root, func(obj fyne.CanvasObject) {
+		if entry, ok := obj.(*debounceEntry); ok && found == nil && entry.PlaceHolder == placeholder {
+			found = entry
+		}
+	})
+	if found == nil {
+		t.Fatalf("entry with placeholder %q not found", placeholder)
+	}
+	return found
+}
+
+// findTranscriptEntry returns the disabled multi-line entry that renders the
+// conversation transcript.
+func findTranscriptEntry(t *testing.T, root fyne.CanvasObject) *debounceEntry {
+	t.Helper()
+	var found *debounceEntry
+	walkObjects(root, func(obj fyne.CanvasObject) {
+		if entry, ok := obj.(*debounceEntry); ok && found == nil && entry.MultiLine && entry.Disabled() {
+			found = entry
+		}
+	})
+	if found == nil {
+		t.Fatal("transcript entry not found")
+	}
+	return found
 }
 
 func walkObjects(root fyne.CanvasObject, visit func(fyne.CanvasObject)) {

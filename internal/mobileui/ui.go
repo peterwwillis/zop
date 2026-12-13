@@ -25,12 +25,16 @@ import (
 	"github.com/peterwwillis/zop/internal/whisper"
 )
 
+// promptPlaceholder is the placeholder text of the prompt entry.
+const promptPlaceholder = "Type a message and press Enter…"
+
 const (
 	statusIdle            = "Idle"
 	statusListening       = "Listening"
 	statusTranscribing    = "Transcribing…"
 	statusProcessing      = "Processing"
 	statusReloadingConfig = "Reloading config…"
+	statusToolRound       = "Using tools…"
 )
 
 // recordAndTranscribe captures microphone audio and returns the transcript. It
@@ -59,6 +63,23 @@ var reloadControllerConfig = func(controller *zopapp.Controller) error {
 // so tests can observe the TTS toggle-off path without a speech model.
 var disableControllerTTS = func(controller *zopapp.Controller) {
 	controller.DisableTTS()
+}
+
+// sendPromptWithStatus sends a prompt, streams the reply text through stream,
+// and reports transient progress notices (tool rounds) through status. It is a
+// variable so tests can drive the send path without a provider.
+var sendPromptWithStatus = func(controller *zopapp.Controller, ctx context.Context, prompt string, stream, status func(string)) (string, error) {
+	return controller.SendPromptWithStatus(ctx, prompt, stream, status)
+}
+
+// toolRoundStatus maps a controller status notice to the text the status label
+// shows. A notice is progress feedback only, never reply text, so it stays out
+// of the transcript (where auto-TTS would read it aloud).
+func toolRoundStatus(notice string) string {
+	if notice == "tool round" {
+		return statusToolRound
+	}
+	return notice
 }
 
 // reloadConfigAsync reloads the configuration off the UI thread. A first-time
@@ -166,7 +187,7 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 	buffer.SetText(formatMessages(controller.Messages()))
 
 	promptEntry := newDebounceEntry()
-	promptEntry.SetPlaceHolder("Type a message and press Enter…")
+	promptEntry.SetPlaceHolder(promptPlaceholder)
 
 	updateTitle := func() {
 		window.SetTitle(fmt.Sprintf("zop (%s)", controller.ActiveAgent()))
@@ -221,10 +242,22 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 		go func() {
 			var streamed bool
 			ctx := context.Background()
-			resp, sendErr := controller.SendPrompt(ctx, prompt, func(chunk string) {
+			// A tool round is transient progress, not reply text: show it in the
+			// status label so the user can see what the assistant is waiting on.
+			status := func(notice string) {
+				fyne.Do(func() { setStatus(toolRoundStatus(notice)) })
+			}
+			resp, sendErr := sendPromptWithStatus(controller, ctx, prompt, func(chunk string) {
 				streamed = true
+				fyne.Do(func() {
+					// Reply text arrived: the tool round is over, so drop its
+					// progress text instead of leaving it up until the end.
+					if statusLabel.Text == statusToolRound {
+						setStatus(statusProcessing)
+					}
+				})
 				buffer.Append(chunk)
-			})
+			}, status)
 			fyne.Do(func() {
 				if sendErr != nil {
 					dialog.NewError(sendErr, window).Show()
@@ -343,17 +376,22 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 	return window
 }
 
+// formatMessages renders the transcript for the mobile view. Only real
+// conversation turns are user-facing: the in-memory transcript also carries a
+// fresh system prefix (agent prompt, ZOP.md, tool-use notice) and tool-role
+// traffic, and showing those would put the user's private instruction set on
+// the phone screen. The web API filters the same way (ding-1bd4ec0d).
 func formatMessages(messages []provider.Message) string {
 	var sb strings.Builder
 	for _, msg := range messages {
-		label := "Message"
+		var label string
 		switch msg.Role {
-		case "system":
-			label = "System"
 		case "user":
 			label = "You"
 		case "assistant":
 			label = "Assistant"
+		default:
+			continue
 		}
 		if msg.Content == "" {
 			continue
