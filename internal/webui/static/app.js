@@ -1086,7 +1086,11 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
       .replace(/(^|[^*\w])\*([^*\n]+)\*/g, '$1<em>$2</em>')
       .replace(/(^|[^_\w])_([^_\n]+)_/g, '$1<em>$2</em>')
-      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+      // Link targets are http(s) only and may not contain quotes, angle
+      // brackets or backticks. All of those are already escaped by escapeHtml
+      // above; excluding them here is defence in depth so a future change to
+      // the escaper cannot reopen attribute injection.
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)'"`<>]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
 
     // Wrap runs of <li> lines in <ul>.
     const lines = html.split('\n');
@@ -1251,10 +1255,21 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     stopAudioPlayback();
   }
 
+  // escapeHtml makes text safe to insert into HTML text content or into a
+  // double-quoted attribute value. Ampersand MUST come first: escaping it
+  // later would turn the entities produced by the other replacements into
+  // literal text. Quotes are escaped too, because renderMarkdown builds
+  // anchors out of assistant output — an unescaped `"` in a link target
+  // would close the href attribute and inject an event handler. Entities
+  // render as the literal character in text content, so existing callers
+  // that escape plain text are unaffected.
   function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    return String(text === null || text === undefined ? '' : text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   // Send message with SSE

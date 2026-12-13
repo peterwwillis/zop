@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, Page } from '@playwright/test';
 import { commitTitle, waitForAppReady } from '../fixtures';
 
 // Regression coverage for the web-UI config/session/log fixes:
@@ -132,5 +132,95 @@ test.describe('markdown rendering', () => {
 
     // Restore default for subsequent tests (localStorage persists per origin).
     await page.evaluate(() => localStorage.setItem('zop-render-markdown', '1'));
+  });
+});
+
+// Regression coverage for ding-6c48b908: a markdown link target is attacker
+// controlled (it comes from streamed model output), so it must never be able
+// to close the `href` attribute of the anchor renderMarkdown builds. The old
+// escaper left `"` and `'` raw, so `[x](https://a"onpointerover=alert(1))`
+// produced a live onpointerover handler.
+test.describe('markdown link attribute injection (XSS)', () => {
+  /** Fake an SSE assistant reply that streams the given payload in two chunks. */
+  async function mockHostileReply(page: Page, payload: string) {
+    const half = Math.ceil(payload.length / 2);
+    const body = [
+      'event: chunk',
+      `data: ${payload.slice(0, half)}`,
+      '',
+      'event: chunk',
+      `data: ${payload.slice(half)}`,
+      '',
+      'event: done',
+      'data: ',
+      '',
+      ''
+    ].join('\n');
+    await page.route('**/api/chat/send*', route =>
+      route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body
+      })
+    );
+  }
+
+  /** Send one prompt against the mocked reply and return the last bubble. */
+  async function renderPayload(page: Page, payload: string) {
+    await page.addInitScript(() => localStorage.setItem('zop-render-markdown', '1'));
+    await mockHostileReply(page, payload);
+    await page.goto('/');
+    await waitForAppReady(page);
+    await page.fill('#message-input', 'hello');
+    await page.click('#send-btn');
+    return page.locator('#messages .message.assistant .message-content').last();
+  }
+
+  test('a double quote in a link target cannot add an onpointerover handler', async ({ page }) => {
+    const content = await renderPayload(page, '[x](https://a"onpointerover=alert(1))');
+
+    const anchor = content.locator('a').first();
+    await expect(anchor).toBeVisible({ timeout: 15000 });
+
+    // No injected handler, and no unexpected attributes at all.
+    expect(await anchor.getAttribute('onpointerover')).toBe(null);
+    const attrNames = await anchor.evaluate(el =>
+      Array.from(el.attributes).map(a => a.name).sort()
+    );
+    expect(attrNames).toEqual(['href', 'rel', 'target']);
+
+    // The quote survived as DATA inside the href value (entity-encoded in the
+    // markup), which is exactly why the attribute cannot be closed early.
+    expect(await anchor.getAttribute('href')).toContain('"');
+
+    // Visible text is intact and nothing was parsed as an element.
+    await expect(content).toContainText('x');
+    await expect(content.locator('img')).toHaveCount(0);
+  });
+
+  test('a single quote in a link target cannot add an onpointerover handler', async ({ page }) => {
+    const content = await renderPayload(page, "[y](https://b'onpointerover=alert(1))");
+
+    const anchor = content.locator('a').first();
+    await expect(anchor).toBeVisible({ timeout: 15000 });
+
+    expect(await anchor.getAttribute('onpointerover')).toBe(null);
+    const attrNames = await anchor.evaluate(el =>
+      Array.from(el.attributes).map(a => a.name).sort()
+    );
+    expect(attrNames).toEqual(['href', 'rel', 'target']);
+    expect(await anchor.getAttribute('href')).toContain("'");
+
+    await expect(content).toContainText('y');
+    await expect(content.locator('img')).toHaveCount(0);
+  });
+
+  test('a quote-broken tag in a link target stays plain text', async ({ page }) => {
+    const content = await renderPayload(page, '[z](https://c"><img src=x onerror=alert(1)>)');
+
+    // No anchor and no element at all: the whole thing stayed escaped text.
+    await expect(content).toContainText('onerror=alert(1)', { timeout: 15000 });
+    await expect(content.locator('img')).toHaveCount(0);
+    await expect(content.locator('a')).toHaveCount(0);
   });
 });
