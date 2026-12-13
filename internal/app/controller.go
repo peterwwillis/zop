@@ -932,10 +932,13 @@ func (c *Controller) StreamAudio(ctx context.Context, text string, w io.Writer) 
 }
 
 // TTSStatus returns availability and configuration of the TTS engine.
+// A non-nil speaker is not enough: builds without the "tts" tag install a
+// do-nothing stub speaker, so availability must also require that the engine
+// was compiled in (ding-f17d85db).
 func (c *Controller) TTSStatus() (available bool, modelName string, speed float32, prebufferMS int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.speaker != nil {
+	if c.speaker != nil && tts.IsBuiltIn() {
 		available = true
 	}
 	speed = 1.0
@@ -951,6 +954,21 @@ func (c *Controller) TTSStatus() (available bool, modelName string, speed float3
 		}
 	}
 	return
+}
+
+// TTSSampleRate returns the sample rate (Hz) the TTS engine streams at, or 0
+// when voice output is unavailable or the engine cannot report its rate before
+// synthesis starts. Callers that must configure an audio encoder up front use
+// it instead of guessing, because models differ (ding-f17d85db).
+func (c *Controller) TTSSampleRate() int {
+	c.mu.Lock()
+	speaker := c.speaker
+	c.mu.Unlock()
+
+	if speaker == nil || !tts.IsBuiltIn() {
+		return 0
+	}
+	return tts.SampleRateOf(speaker)
 }
 
 // WaitSpeaker waits for voice output to finish.

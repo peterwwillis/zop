@@ -315,6 +315,18 @@ func (s *cgoSpeaker) StreamAudio(ctx context.Context, text string, w io.Writer) 
 	return firstSampleRate, nil
 }
 
+// SampleRate reports the sample rate of the model's PCM output. It implements
+// SampleRateAware so a caller (the web UI encoder) can configure itself before
+// StreamAudio starts writing. Returns 0 when the speaker is closed.
+func (s *cgoSpeaker) SampleRate() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tts == nil {
+		return 0
+	}
+	return int(C.SherpaOnnxOfflineTtsSampleRate(s.tts))
+}
+
 func (s *cgoSpeaker) Wait() error {
 	// Wait on the active player and re-check whether it was swapped (a
 	// sample-rate change replaces the player mid-utterance); otherwise we
