@@ -183,25 +183,16 @@ func TestChatSendSSEContractError(t *testing.T) {
 
 // ── Concurrent handler access (-race) ────────────────────────────────────
 
-// TestConcurrentHandlerAccessTwoUsers drives parallel requests across two
-// authenticated sessions hitting chat/session/config endpoints. Run with
-// -race to catch shared-state races between user controllers.
-func TestConcurrentHandlerAccessTwoUsers(t *testing.T) {
+// TestConcurrentHandlerAccessTwoSessions drives parallel requests across two
+// authenticated sessions (two tabs of the one account, the web UI is
+// single-user) hitting chat/session/config endpoints. Run with -race to catch
+// shared-state races between the per-session controllers.
+func TestConcurrentHandlerAccessTwoSessions(t *testing.T) {
 	srv := newTestServer(t)
 
-	// Second user.
-	const pw2 = "sup3rsecret-pw"
-	require.NoError(t, srv.userStore.CreateUser("user2", pw2))
-	body, _ := json.Marshal(map[string]string{"username": "user2", "password": pw2})
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(string(body)))
-	srv.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code, "user2 login failed")
-	var cookies []*http.Cookie
-	cookies = append(cookies, login(t, srv))
-	user2Cookies := rec.Result().Cookies()
-	require.NotEmpty(t, user2Cookies)
-	cookies = append(cookies, user2Cookies[0])
+	cookies := []*http.Cookie{login(t, srv), login(t, srv)}
+	require.NotEqual(t, cookies[0].Value, cookies[1].Value,
+		"each login must get its own session token")
 
 	mock := &streamingMockProvider{chunks: []string{"ok"}, content: "ok"}
 	for _, c := range cookies {

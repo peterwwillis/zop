@@ -39,30 +39,25 @@ func TestUserStore(t *testing.T) {
 		t.Fatal("wrong password should fail")
 	}
 
-	// Create new user
-	if err := store.CreateUser("alice", "secret"); err != nil {
-		t.Fatalf("create user: %v", err)
+	// No other account may authenticate: the model is single-user.
+	if store.Authenticate("alice", "secret") {
+		t.Fatal("an unknown account must not authenticate")
 	}
-	if !store.Authenticate("alice", "secret") {
-		t.Fatal("new user should authenticate")
-	}
-
-	// Duplicate user should fail
-	if err := store.CreateUser("alice", "other"); err == nil {
-		t.Fatal("duplicate user should fail")
+	if err := store.SetPassword("alice", "newsecret"); err == nil {
+		t.Fatal("setting the password of an unknown account must fail")
 	}
 
 	// SetPassword updates the hash and clears the MustChangePassword flag.
-	if err := store.SetPassword("alice", "newsecret"); err != nil {
+	if err := store.SetPassword("admin", "newsecret"); err != nil {
 		t.Fatalf("set password: %v", err)
 	}
-	if store.Authenticate("alice", "secret") {
+	if store.Authenticate("admin", generated) {
 		t.Fatal("old password should no longer authenticate after SetPassword")
 	}
-	if !store.Authenticate("alice", "newsecret") {
+	if !store.Authenticate("admin", "newsecret") {
 		t.Fatal("new password should authenticate after SetPassword")
 	}
-	if store.MustChangePassword("alice") {
+	if store.MustChangePassword("admin") {
 		t.Fatal("SetPassword should clear MustChangePassword flag")
 	}
 }

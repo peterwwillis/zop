@@ -676,7 +676,9 @@ Uses shared `Controller` from `internal/app`:
 
 ### 12.1 Overview
 
-The Web UI provides a ChatGPT-like browser interface for zop. It is a single-page application (SPA) served by an embedded Go HTTP server. The UI supports multiple concurrent users with per-user controller isolation, session management, real-time chat via Server-Sent Events (SSE), provider/model discovery, a comprehensive settings editor, speech-to-text via backend transcription, and text-to-speech via the browser.
+The Web UI provides a ChatGPT-like browser interface for zop. It is a single-page application (SPA) served by an embedded Go HTTP server. It supports session management, real-time chat via Server-Sent Events (SSE), provider/model discovery, a comprehensive settings editor, speech-to-text via backend transcription, and text-to-speech via the browser.
+
+**The web view is single-user** (ding-e8b888a0): exactly one account logs in. Several browsers or tabs can be logged in at the same time, and each login has its own controller, but they all act as that one account. See §12.3.
 
 **Design goals**:
 - Work on Chrome and Firefox, on Linux, Windows, macOS, iOS, and Android.
@@ -695,7 +697,7 @@ HTTP Server (internal/webui/server.go)
     ├── Static file handler (embedded HTML/CSS/JS via go:embed)
     ├── Middleware stack: recover → logging (status code + duration) → auth
     ├── API handlers (JSON + SSE)
-    ├── Per-user Controller map (lazy init, invalidated on config save)
+    ├── Per-session Controller map (lazy init, invalidated on config save)
     ├── FolderStore (session → folder mappings)
     ├── ProviderModelsStore (discovered models per provider)
     └── LogManager (circular buffer + optional log file)
@@ -716,13 +718,40 @@ HTTP Server (internal/webui/server.go)
 | `internal/webui/transcribe.go` | Audio upload → ffmpeg → whisper STT |
 | `internal/cli/web.go` | `zop web` CLI subcommand (`--addr`, `--log-file`, `--tts`) |
 
-### 12.3 Authentication
+### 12.3 Authentication (single-user model)
 
-- **UserStore**: JSON file storing bcrypt-hashed passwords (`~/.config/zop/web_users.json`)
-- **Default user**: `admin` / `admin` created automatically if no users exist
-- **Sessions**: 32-byte random tokens stored in `HttpOnly`, `Secure`, `SameSite=Lax` cookies with 2-week expiry
+The web view has ONE account. There is no API, CLI command or UI to create,
+list, switch between, or delete accounts.
+
+- **UserStore**: JSON file holding the account's bcrypt-hashed password (`~/.config/zop/web_users.json`)
+- **Bootstrap account**: `admin` created automatically when the file holds no account. Its
+  random password is printed ONCE to the operator's terminal (`zop web` stderr) and never
+  logged, because `GET /api/logs` serves the log to the logged-in account. The account is
+  flagged `must_change_password` until a real password is set.
+- **Login**: `POST /api/login` with `{username, password}`. Only the active account
+  authenticates; any other username fails with 401.
+- **Password change**: `POST /api/password` with `{current_password, new_password}`
+  (minimum 8 characters). It invalidates every session of the account, including the
+  caller's, so a stolen cookie does not survive a rotation. The first-login password change
+  uses this same endpoint; until it happens every other `/api/*` route answers 403.
+- **Sessions**: 32-byte random tokens stored in `HttpOnly`, `Secure`, `SameSite=Lax` cookies
+  with 2-week expiry. A login session is per browser, not per account.
+- **Rate limiting**: a wrong password is counted per `username|client IP`; 5 consecutive
+  failures lock that key out for 15 minutes and further attempts get 429. The client IP comes
+  from the TCP peer unless `ZOP_TRUST_PROXY=1`, because `X-Forwarded-For` is attacker-controlled.
+- **Body caps**: every `/api/` request body is capped before the auth check (1 MiB, 4 MiB for
+  `/api/config/save`), so an unauthenticated `POST /api/login` cannot stream a huge body into
+  memory.
 - **Middleware**: Protects all `/api/*` routes except `/api/health`, `/api/login`, `/api/logout`
-- **Logout**: POST to `/api/logout` clears the cookie and reloads the page
+- **Logout**: POST to `/api/logout` clears the cookie, ends the session and releases the
+  session's controller. A GET must not log out (SameSite=Lax sends the cookie on a top-level
+  navigation, so any link could).
+
+**Existing multi-account files.** An older `web_users.json` may hold several accounts. It keeps
+working: the account named `admin` is the active one (when there is no `admin`, the first account
+in the file is used), and the remaining accounts are ignored — they cannot log in, and their
+entries are kept unchanged in the file, also when the password is changed. A startup notice
+names the ignored accounts. Remove them from the file by hand if they are unwanted.
 
 ### 12.4 Frontend
 
@@ -819,23 +848,32 @@ Events:
 - The logging middleware wraps responses in `responseRecorder`, which now implements `http.Flusher` by delegating `Flush()` to the underlying writer.
 - The frontend uses `fetch()` with `AbortController` to allow cancellation (stop button + Escape key).
 
-### 12.7 Per-User Controller Management
+### 12.7 Per-Session Controller Management
 
-Each authenticated web user gets an isolated `app.Controller` instance:
+Each authenticated login session gets its own `app.Controller` instance:
 
 ```
 controllers map[string]*userController  // keyed by session cookie value
 ```
 
 - **Lazy initialization**: Created on first API request for a valid session cookie.
-- **Config path**: All users share the same config file (the server's `configPath`), but each gets their own controller with independent session state.
-- **Invalidation**: When config is saved via `/api/config/save`, the cached controller for that user is deleted from the map. The next request creates a fresh controller with the updated config.
+- **Scope**: The map is keyed by the session cookie, not by the account name. Two tabs of the
+  same account get two controllers that share the account's session directory and config file.
+  A build in progress is single-flighted per token, so the SPA's parallel boot requests load
+  one controller, not five.
+- **Invalidation**: When config is saved via `/api/config/save`, the cached controller for that
+  session is deleted from the map. The next request creates a fresh controller with the updated
+  config.
 
 ### 12.8 Session and Folder Management
 
 **Storage locations**:
-- Session files: `~/.cache/zop/sessions/<name>.json` (JSONL, one message per line)
+- Session files: `<config dir>/sessions/<account>/<name>.json` (JSONL, one message per line)
 - Folder mappings: `~/.config/zop/web_folders.json`
+
+The session directory and the folder keys carry the account name (`admin/<session>`).
+That layout is unchanged from the multi-account days: it costs nothing for one account and
+keeps existing session directories and folder files loading (ding-e8b888a0).
 
 **Session naming**:
 - Base name provided by user (e.g. `"my-chat"`)

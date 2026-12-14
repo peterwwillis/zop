@@ -113,7 +113,7 @@ func (s *Server) PrintGeneratedPasswordNotice(w io.Writer) bool {
 	if !ok || w == nil {
 		return false
 	}
-	fmt.Fprintf(w, "[webui] created default user %q with generated password: %s\n", "admin", password)
+	fmt.Fprintf(w, "[webui] created default user %q with generated password: %s\n", defaultUsername, password)
 	fmt.Fprintln(w, "[webui] this password is shown once — change it after first login")
 	return true
 }

@@ -101,9 +101,11 @@ func (s *Server) buildControllerAsLeader(r *http.Request, token, username string
 		close(build.done)
 	}()
 
-	// Namespace chat sessions per user so no user can list, read, rename,
-	// or delete another user's transcripts. Usernames are validated to be
-	// path-safe (see CreateUser).
+	// Sessions live under a directory named after the account. The web UI is
+	// single-user (ding-e8b888a0), so in practice this is always the one active
+	// account, but the layout is kept as-is so existing session directories
+	// keep loading. The username is validated to be path-safe on load (see
+	// validUsername).
 	sessionDir := filepath.Join(filepath.Dir(s.configPath), "sessions", username)
 	var buildErr error
 	for attempt := 1; attempt <= 2; attempt++ {

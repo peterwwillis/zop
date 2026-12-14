@@ -24,6 +24,11 @@ const (
 	cookieName    = "zop_session"
 	sessionMaxAge = 14 * 24 * time.Hour // 2 weeks
 	bcryptCost    = 10
+
+	// defaultUsername is the account zop bootstraps when the user store holds
+	// no account. It is also the account the single-user model prefers when an
+	// existing file holds several of them (see pickActiveAccount).
+	defaultUsername = "admin"
 )
 
 // Request body caps enforced by authMiddleware for every /api/ request. The
@@ -37,7 +42,7 @@ const (
 	maxConfigSaveBodyBytes = 4 << 20 // 4 MiB
 )
 
-// User represents a web UI user.
+// User represents the one web UI account.
 type User struct {
 	Username           string `json:"username"`
 	Password           string `json:"password"` // bcrypt hash
@@ -65,20 +70,31 @@ const (
 	loginLockoutPeriod = 15 * time.Minute
 )
 
-// UserStore manages users and sessions.
+// UserStore manages the web account and its login sessions.
+//
+// The web UI is SINGLE-USER (ding-e8b888a0): exactly one account can log in.
+// The store still reads the multi-account JSON file format it has always used,
+// but only the active account is honoured — see pickActiveAccount. There is no
+// API, CLI or UI to create, list, switch or delete accounts.
 type UserStore struct {
-	mu                sync.RWMutex
-	path              string
-	users             map[string]*User
+	mu   sync.RWMutex
+	path string
+	// account is the single active account. Only load() and the bootstrap in
+	// NewUserStore set it.
+	account *User
+	// ignored holds the accounts of a multi-account file that are not active.
+	// They never authenticate and are written back to the file unchanged when
+	// the store is saved, so an operator's user data is never destroyed.
+	ignored           []*User
 	sessions          map[string]*Session
 	failures          map[string]*loginAttempt
 	generatedPassword string
 }
 
 // NewUserStore creates a user store backed by a JSON file at path.
-// If no users exist, an "admin" account is created with a cryptographically
-// random password; the account is flagged MustChangePassword until a real
-// password is set.
+// If the file holds no account, an "admin" account is created with a
+// cryptographically random password; the account is flagged MustChangePassword
+// until a real password is set.
 //
 // The password is NEVER logged: log output goes through the LogManager into
 // the in-memory buffer and the 0644 log file, both of which GET /api/logs
@@ -94,33 +110,41 @@ func NewUserStore(path string) (*UserStore, error) {
 	}
 	store := &UserStore{
 		path:     path,
-		users:    make(map[string]*User),
 		sessions: make(map[string]*Session),
 		failures: make(map[string]*loginAttempt),
 	}
 	if err := store.load(); err != nil {
 		return nil, err
 	}
-	if len(store.users) == 0 {
+	if store.account == nil {
 		password, err := generatePassword()
 		if err != nil {
 			return nil, fmt.Errorf("generating initial password: %w", err)
 		}
-		if err := store.CreateUser("admin", password); err != nil {
-			return nil, fmt.Errorf("creating default user: %w", err)
+		if err := store.createAccount(defaultUsername, password); err != nil {
+			return nil, fmt.Errorf("creating default account: %w", err)
 		}
-		store.mu.Lock()
-		store.users["admin"].MustChangePassword = true
 		store.generatedPassword = password
-		store.mu.Unlock()
-		if err := store.saveLocked(); err != nil {
-			return nil, fmt.Errorf("saving default user: %w", err)
-		}
 		// No password here — see the NewUserStore doc comment. The CLI prints
 		// it once to the operator's original stderr.
-		log.Printf("[webui] created default user %q with a generated password (printed once to the terminal; change it after first login)", "admin")
+		log.Printf("[webui] created default user %q with a generated password (printed once to the terminal; change it after first login)", defaultUsername)
 	}
 	return store, nil
+}
+
+// createAccount installs the single active account with a bcrypt hash of
+// password and flags it MustChangePassword, so the operator replaces the
+// bootstrap password at first login. It is called only by NewUserStore, before
+// the store is shared, and replaces the removed multi-account CreateUser API.
+func (s *UserStore) createAccount(username, password string) error {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	if err != nil {
+		return fmt.Errorf("hashing password: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.account = &User{Username: username, Password: string(hash), MustChangePassword: true}
+	return s.saveLocked()
 }
 
 // GeneratedDefaultPassword returns the auto-generated password for the
@@ -141,21 +165,77 @@ func (s *UserStore) load() error {
 	if err := json.Unmarshal(data, &users); err != nil {
 		return fmt.Errorf("parsing user store: %w", err)
 	}
-	for _, u := range users {
-		s.users[u.Username] = u
-	}
+	s.mu.Lock()
+	s.selectAccount(users)
+	s.mu.Unlock()
 	return nil
 }
 
+// selectAccount chooses the single active account from the accounts stored in
+// the users file and remembers the rest as ignored. Callers must hold s.mu.
+//
+// The web UI is single-user, so only ONE account may be active: an operator's
+// existing multi-account file keeps working, but every account other than the
+// active one is ignored (it cannot log in) and left in the file untouched. The
+// notice names them so the operator is never left guessing why a login fails.
+func (s *UserStore) selectAccount(users []*User) {
+	s.account = pickActiveAccount(users)
+	s.ignored = nil
+	for _, u := range users {
+		if u == nil || u == s.account {
+			continue
+		}
+		if !validUsername(u.Username) {
+			// Usernames name the per-account session directory, so an unsafe
+			// one can never be used. Keep it in the file, never honour it.
+			log.Printf("[webui] user store %q holds an account with an unsafe username (ignored)", s.path)
+		}
+		s.ignored = append(s.ignored, u)
+	}
+	if len(s.ignored) > 0 {
+		names := make([]string, 0, len(s.ignored))
+		for _, u := range s.ignored {
+			names = append(names, u.Username)
+		}
+		log.Printf("[webui] single-user mode: using account %q in %q and ignoring %d other account(s): %s; extra accounts cannot log in and their entries are kept unchanged (delete them from the file if unwanted)",
+			s.account.Username, s.path, len(names), strings.Join(names, ", "))
+	}
+}
+
+// pickActiveAccount returns the account the single-user store honours: the
+// bootstrap "admin" account when the file has one, otherwise the first account
+// in the file (so a hand-written file with a different name still works). It
+// returns nil when the file holds no usable account.
+func pickActiveAccount(users []*User) *User {
+	var first *User
+	for _, u := range users {
+		if u == nil || !validUsername(u.Username) {
+			continue
+		}
+		if u.Username == defaultUsername {
+			return u
+		}
+		if first == nil {
+			first = u
+		}
+	}
+	return first
+}
+
 // saveLocked persists the user store. Callers must hold s.mu.
+//
+// The active account is written first, followed by the ignored accounts
+// VERBATIM: the single-user model must never delete a user's data, so a
+// password change on a multi-account file rewrites every entry.
 func (s *UserStore) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
 		return err
 	}
-	users := make([]*User, 0, len(s.users))
-	for _, u := range s.users {
-		users = append(users, u)
+	users := make([]*User, 0, 1+len(s.ignored))
+	if s.account != nil {
+		users = append(users, s.account)
 	}
+	users = append(users, s.ignored...)
 	data, err := json.MarshalIndent(users, "", "  ")
 	if err != nil {
 		return err
@@ -167,29 +247,9 @@ func (s *UserStore) saveLocked() error {
 // used as session-directory names, so they must be path-safe.
 var validUsernameRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,65}$`)
 
-// validUsername reports whether name is a safe username.
+// validUsername reports whether name is a safe username. The store validates
+// it on load because a username names the per-account session directory.
 func validUsername(name string) bool { return validUsernameRegex.MatchString(name) }
-
-// CreateUser creates a new user with the given plaintext password.
-func (s *UserStore) CreateUser(username, password string) error {
-	if username == "" || password == "" {
-		return fmt.Errorf("username and password required")
-	}
-	if !validUsername(username) {
-		return fmt.Errorf("username must be 1-65 chars (a-z, A-Z, 0-9, _, -)")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, exists := s.users[username]; exists {
-		return fmt.Errorf("user %q already exists", username)
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
-	if err != nil {
-		return fmt.Errorf("hashing password: %w", err)
-	}
-	s.users[username] = &User{Username: username, Password: string(hash)}
-	return s.saveLocked()
-}
 
 // SetPassword updates a user's password hash, clears the MustChangePassword
 // flag, and invalidates EVERY session of that user (including the caller's):
@@ -205,8 +265,8 @@ func (s *UserStore) SetPassword(username, password string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	u, ok := s.users[username]
-	if !ok {
+	u := s.activeAccountLocked(username)
+	if u == nil {
 		return fmt.Errorf("user %q not found", username)
 	}
 	u.Password = string(hash)
@@ -219,15 +279,30 @@ func (s *UserStore) SetPassword(username, password string) error {
 	return s.saveLocked()
 }
 
-// Authenticate checks username and password.
+// activeAccountLocked returns the active account when username names it, and
+// nil for every other name: an account that the single-user model ignores must
+// not authenticate, change its password, or report a forced password change.
+// Callers must hold s.mu.
+func (s *UserStore) activeAccountLocked(username string) *User {
+	if s.account == nil || s.account.Username != username {
+		return nil
+	}
+	return s.account
+}
+
+// Authenticate checks username and password against the active account.
 func (s *UserStore) Authenticate(username, password string) bool {
 	s.mu.RLock()
-	user, ok := s.users[username]
+	user := s.activeAccountLocked(username)
+	var hash string
+	if user != nil {
+		hash = user.Password
+	}
 	s.mu.RUnlock()
-	if !ok {
+	if user == nil {
 		return false
 	}
-	return bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)) == nil
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
 // CreateSession creates a new session and returns the token.
@@ -333,13 +408,13 @@ func (s *UserStore) clearLoginFailures(key string) {
 	delete(s.failures, key)
 }
 
-// MustChangePassword reports whether the named user must set a new password
-// before using the API.
+// MustChangePassword reports whether the active account must set a new
+// password before using the API.
 func (s *UserStore) MustChangePassword(username string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	u, ok := s.users[username]
-	return ok && u.MustChangePassword
+	u := s.activeAccountLocked(username)
+	return u != nil && u.MustChangePassword
 }
 
 // usernameFromRequest extracts the authenticated username from the request cookie.

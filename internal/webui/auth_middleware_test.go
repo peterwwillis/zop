@@ -59,7 +59,7 @@ func loginCookie(t *testing.T, srv *Server, password string) *http.Cookie {
 func clearMustChange(srv *Server) {
 	srv.userStore.mu.Lock()
 	defer srv.userStore.mu.Unlock()
-	if u, ok := srv.userStore.users["admin"]; ok {
+	if u := srv.userStore.account; u != nil {
 		u.MustChangePassword = false
 	}
 }

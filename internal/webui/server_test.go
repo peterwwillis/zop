@@ -84,7 +84,7 @@ func login(t *testing.T, srv *Server) *http.Cookie {
 	// normal API surface; the forced-change flow itself is covered by
 	// TestChangePasswordEndpoint.
 	srv.userStore.mu.Lock()
-	if u, ok := srv.userStore.users["admin"]; ok {
+	if u := srv.userStore.account; u != nil {
 		u.MustChangePassword = false
 	}
 	srv.userStore.mu.Unlock()
@@ -919,7 +919,7 @@ func TestGetUserControllerOnServerLiteralDoesNotPanicOnNilMaps(t *testing.T) {
 
 	// Drop the forced first-login password change so /api/chat/send is reachable.
 	store.mu.Lock()
-	store.users["admin"].MustChangePassword = false
+	store.account.MustChangePassword = false
 	store.mu.Unlock()
 
 	rec = httptest.NewRecorder()
@@ -1147,21 +1147,7 @@ func TestControllerBuildFailureReachesFollowers(t *testing.T) {
 	require.Zero(t, controllers, "a failed build must not publish a controller")
 }
 
-// ── Per-user session isolation (H4) ───────────────────────────────────
-
-// createUserAndLogin registers a new user and returns a session cookie.
-func createUserAndLogin(t *testing.T, srv *Server, username, password string) *http.Cookie {
-	t.Helper()
-	require.NoError(t, srv.userStore.CreateUser(username, password))
-	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
-	srv.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code, "login failed: %s", rec.Body.String())
-	cookies := rec.Result().Cookies()
-	require.Len(t, cookies, 1)
-	return cookies[0]
-}
+// ── Single-account session storage (H4 carry-over) ────────────────────
 
 func listSessionsViaAPI(t *testing.T, srv *Server, cookie *http.Cookie) []string {
 	t.Helper()
@@ -1177,42 +1163,43 @@ func listSessionsViaAPI(t *testing.T, srv *Server, cookie *http.Cookie) []string
 	return resp.Sessions
 }
 
-func TestPerUserSessionIsolation(t *testing.T) {
+// TestSingleUserSessionStorage pins what the session/folder/controller keying
+// does now that the web UI is single-user (ding-e8b888a0). Controllers stay
+// keyed per session token (a second tab gets its own), while transcripts and
+// folders stay keyed by account name — the existing on-disk layout, so old
+// session directories and web_folders.json files keep loading.
+func TestSingleUserSessionStorage(t *testing.T) {
 	srv := newTestServer(t)
 	configDir := filepath.Dir(srv.configPath)
 
-	cookieA := login(t, srv) // admin
-	cookieB := createUserAndLogin(t, srv, "bob", "bobpassword1")
+	tabA := login(t, srv)
+	tabB := login(t, srv) // a second login of the same single account
+	require.NotEqual(t, tabA.Value, tabB.Value, "each login must get its own token")
 
-	// Each user creates and persists a distinctly named session.
-	for _, tc := range []struct {
-		cookie *http.Cookie
-		name   string
-	}{{cookieA, "admin-private"}, {cookieB, "bob-private"}} {
-		body, _ := json.Marshal(map[string]string{"name": tc.name})
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
-		req.AddCookie(tc.cookie)
-		srv.ServeHTTP(rec, req)
-		require.Equal(t, http.StatusOK, rec.Code)
+	// Two tabs drive two independent controllers: the registry is scoped per
+	// session token, not per account.
+	ctrlA := controllerForCookie(t, srv, tabA)
+	ctrlB := controllerForCookie(t, srv, tabB)
+	require.NotSame(t, ctrlA, ctrlB, "controllers must stay per session token")
 
-		// Persist the session so it appears in listings.
-		getReq := httptest.NewRequest(http.MethodGet, "/api/config", nil)
-		getReq.AddCookie(tc.cookie)
-		uc, err := srv.getUserController(getReq)
-		require.NoError(t, err)
-		require.NoError(t, uc.ctrl.SaveCurrentSession())
-	}
+	// A session created in tab A is persisted and lands in the account's
+	// directory (<config dir>/sessions/<account>).
+	body, _ := json.Marshal(map[string]string{"name": "shared-chat"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(tabA)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
 
-	// Sessions are stored in per-user directories under the config dir.
-	for _, user := range []string{"admin", "bob"} {
-		info, err := os.Stat(filepath.Join(configDir, "sessions", user))
-		require.NoError(t, err, "missing per-user session dir for %s", user)
-		require.True(t, info.IsDir())
-	}
+	getReq := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	getReq.AddCookie(tabA)
+	uc, err := srv.getUserController(getReq)
+	require.NoError(t, err)
+	require.NoError(t, uc.ctrl.SaveCurrentSession())
 
-	sessionsA := listSessionsViaAPI(t, srv, cookieA)
-	sessionsB := listSessionsViaAPI(t, srv, cookieB)
+	info, err := os.Stat(filepath.Join(configDir, "sessions", "admin"))
+	require.NoError(t, err, "missing the account's session directory")
+	require.True(t, info.IsDir())
 
 	// Session names may carry an "-<agent>" suffix; match on the base name.
 	hasNamed := func(list []string, base string) bool {
@@ -1223,49 +1210,31 @@ func TestPerUserSessionIsolation(t *testing.T) {
 		}
 		return false
 	}
-	require.True(t, hasNamed(sessionsA, "admin-private"))
-	require.False(t, hasNamed(sessionsA, "bob-private"), "admin must not see bob's sessions")
-	require.True(t, hasNamed(sessionsB, "bob-private"))
-	require.False(t, hasNamed(sessionsB, "admin-private"), "bob must not see admin's sessions")
+	// Both tabs of the one account see the same session list.
+	require.True(t, hasNamed(listSessionsViaAPI(t, srv, tabA), "shared-chat"))
+	require.True(t, hasNamed(listSessionsViaAPI(t, srv, tabB), "shared-chat"))
 
-	// Admin cannot delete bob's session: the delete is scoped to admin's
-	// own session directory and must leave bob's session intact.
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/bob-private", nil)
-	req.AddCookie(cookieA)
-	srv.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.True(t, hasNamed(listSessionsViaAPI(t, srv, cookieB), "bob-private"),
-		"admin deleted a session it does not own")
-
-	// Folder assignments are namespaced too: bob moves his session into a
-	// folder; admin's folder list stays empty.
-	body, _ := json.Marshal(map[string]string{"folder": "bob-folder"})
+	// Folder assignments stay namespaced by account name, which is what keeps
+	// an existing multi-account web_folders.json readable.
+	body, _ = json.Marshal(map[string]string{"folder": "projects"})
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/sessions/bob-private/move", bytes.NewReader(body))
-	req.AddCookie(cookieB)
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions/shared-chat/move", bytes.NewReader(body))
+	req.AddCookie(tabA)
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/folders", nil)
-	req.AddCookie(cookieA)
+	req.AddCookie(tabB)
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 	var foldersResp struct {
 		Folders []string `json:"folders"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &foldersResp))
-	require.NotContains(t, foldersResp.Folders, "bob-folder", "admin sees bob's folders")
-}
-
-func TestCreateUserRejectsUnsafeUsername(t *testing.T) {
-	srv := newTestServer(t)
-	for _, name := range []string{"", "../evil", "has space", "slash/name", "dot.name", strings.Repeat("x", 66)} {
-		err := srv.userStore.CreateUser(name, "password123")
-		require.Error(t, err, "username %q should be rejected", name)
-	}
-	require.NoError(t, srv.userStore.CreateUser("ok_name-1", "password123"))
+	require.Contains(t, foldersResp.Folders, "projects")
+	require.NotEmpty(t, srv.folderStore.ListFolders("admin"),
+		"folder assignments must stay keyed by the account name")
 }
 
 func TestHandleTranscribeBodyTooLarge(t *testing.T) {

@@ -701,20 +701,29 @@ zop web --addr 127.0.0.1:8080
 
 ### Default Login
 
-On first start, the Web UI automatically creates a default user:
+The Web UI is **single-user**: it serves one account. On first start it creates
+a default account and prints a randomly generated password once to the terminal:
 
 | Field | Value |
 |-------|-------|
 | **Username** | `admin` |
-| **Password** | `admin` |
+| **Password** | random, printed once by `zop web` |
 
-> **Important:** Change the default password or create new users via the `UserStore` JSON file at `~/.config/zop/web_users.json` in production deployments.
+> **Important:** the generated password is shown only once. If you missed it,
+stop the server, delete `~/.config/zop/web_users.json` and start `zop web`
+again: a new `admin` account with a new one-time password is created. The account is
+forced to set a new password at first login. There is no user-management API:
+the account's password is changed from the Web UI (or `/api/password`).
+
+An older `web_users.json` that holds several accounts still works: the `admin`
+account is used, the other accounts are ignored (they cannot log in) and their
+entries are left in the file untouched.
 
 ### Features
 
 - **Responsive chat interface** — Sidebar with session/folder management + main chat area
 - **Dark / Light mode** — Toggle between themes (respects `prefers-color-scheme` by default)
-- **Multi-user support** — Each user gets an isolated controller session; users are stored in `~/.config/zop/web_users.json`
+- **Single-user authentication** — One account (`admin`), bcrypt hashing, cookie sessions, a forced first-login password change, and a brute-force lockout
 - **Session folders** — Organize chat sessions into named folders via the sidebar
 - **Real-time streaming** — Responses stream in via Server-Sent Events (SSE)
 - **Agent & model selection** — Switch agents and browse available models from the header

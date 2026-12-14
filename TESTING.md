@@ -208,7 +208,9 @@ The config is [playwright-tests/playwright.config.ts](playwright-tests/playwrigh
 - `ZOP_WEB_URL` is the base URL (default `http://localhost:8080`)
 - a `setup` project logs in once (`tests/auth.setup.ts`) and stores the session
   cookie in `.auth/user.json`; the other specs reuse it, so the server keeps one
-  per-user controller instead of one per test
+  per-session controller instead of one per test. The web UI is single-user
+  (one `admin` account, see DESIGN.md §12.3), so this is also the only account
+  any spec can use.
 - screenshots are written to `playwright-tests/screenshots/`
 
 The specs log in with the fixed credentials in
@@ -216,7 +218,9 @@ The specs log in with the fixed credentials in
 (`admin` / `e2e-test-password!2025`). The instance under test must accept them:
 on a fresh server the admin password is generated and printed once, so rotate it
 to that value (the web UI does this on first login, or CI does it through
-`/api/password`).
+`/api/password`). That is the single account the web UI serves, so the
+`/api/password` bootstrap flow is the only way to provision credentials — it is
+kept exactly as-is by the single-user model.
 
 ### Running the full suite locally
 
