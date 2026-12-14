@@ -177,7 +177,15 @@
   </div>
 </div>
 
+<!-- Classic scripts, in dependency order: pure helpers, then the modules on
+     the window.Zop namespace, then the entry point that wires them. No bundler
+     and no ES modules, so the page also works from file:// and the embedded FS. -->
 <script src="app-lib.js"></script>
+<script src="app-core.js"></script>
+<script src="app-sessions.js"></script>
+<script src="app-settings.js"></script>
+<script src="app-tts.js"></script>
+<script src="app-auth.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
