@@ -21,19 +21,19 @@ import (
 	"github.com/peterwwillis/zop/internal/chat"
 	"github.com/peterwwillis/zop/internal/config"
 	zopengine "github.com/peterwwillis/zop/internal/engine"
-	"github.com/peterwwillis/zop/internal/mcp"
 	"github.com/peterwwillis/zop/internal/provider"
 	"github.com/peterwwillis/zop/internal/tool"
 	"github.com/peterwwillis/zop/internal/tts"
 	"github.com/peterwwillis/zop/internal/whisper"
 )
 
-// Execute runs the root command with the provided arguments.
+// Execute runs the root command with the provided arguments. The exit status
+// tells a usage mistake (2) from a failed run (1).
 func Execute(args []string) {
 	root := newRootCmd()
 	root.SetArgs(args)
 	if err := root.Execute(); err != nil {
-		os.Exit(1)
+		os.Exit(exitCode(err))
 	}
 }
 
@@ -75,6 +75,12 @@ The prompt can be supplied as:
 		Args:         cobra.ArbitraryArgs,
 	}
 
+	// A rejected flag is a usage error (exit 2), not a runtime failure. Cobra
+	// inherits this hook down the whole command tree.
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return asUsageError(err)
+	})
+
 	// Global flags
 	root.PersistentFlags().StringVarP(&gf.configFile, "config", "C", "", "config file (default: ~/.config/zop/config.toml)")
 	root.PersistentFlags().StringVarP(&gf.agent, "agent", "a", "default", "agent to use (defined in config)")
@@ -105,6 +111,21 @@ The prompt can be supplied as:
 	root.AddCommand(newVersionCmd())
 
 	return root
+}
+
+// noPromptGiven reports whether the command line carries no prompt source at
+// all and stdin is a terminal, i.e. the case where waiting for input can only
+// block.
+func noPromptGiven(cmd *cobra.Command) bool {
+	if cmd.Flags().Changed("prompt") {
+		return false
+	}
+	for _, name := range []string{"interactive", "voice"} {
+		if on, err := cmd.Flags().GetBool(name); err == nil && on {
+			return false
+		}
+	}
+	return isTerminal(cmd.InOrStdin())
 }
 
 func normalizeText(s string) string {
@@ -218,6 +239,17 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		}
 	}
 
+	// Nothing to do at all: no prompt source and no interactive mode, with a
+	// terminal on stdin. Answer with the help before touching the config file
+	// or the provider — bare `zop` in a terminal must not wait for input it
+	// will never get, nor need the network to say hello (ding-6611b6ff).
+	//
+	// --resume has already forced --interactive above, so a resumed session
+	// does not take this path.
+	if len(args) == 0 && noPromptGiven(cmd) {
+		return cmd.Help()
+	}
+
 	// Load config
 	cfg, err := config.Load(gf.configFile)
 	if err != nil {
@@ -266,42 +298,23 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "[zop] debug: resolved model ID: %s (original: %s)\n", modelCfg.ModelID, agent.Model)
 	}
 
-	// Initialize tools/MCP
+	// Initialize tools. The MCP servers are connected further down, and only
+	// when tools are actually enabled for this run: spawning a child process
+	// (or opening a connection) for tools that --no-tools/disable_tools/an
+	// empty allow_list discards wasted a process per server and left it
+	// running for the whole session (ding-6611b6ff).
 	registry := tool.NewRegistry()
 	policy := cfg.ToolPolicy
 	if agent.ToolPolicy != nil {
 		policy = *agent.ToolPolicy
 	}
-	pc, err := tool.NewPolicyChecker(policy)
-	if err != nil {
-		return fmt.Errorf("invalid tool policy: %w", err)
-	}
-	registry.Register(&tool.RunCommandTool{
-		Policy: pc,
-	})
 	checker, err := tool.NewPolicyChecker(policy)
 	if err != nil {
 		return fmt.Errorf("invalid tool policy: %w", err)
 	}
-	for name, mcpCfg := range cfg.MCPServers {
-		mcpClient, err := mcp.NewClient(context.Background(), mcpCfg.URL, mcpCfg.Command, mcpCfg.Args...)
-		if err != nil {
-			if gf.verbose {
-				fmt.Fprintf(cmd.ErrOrStderr(), "[zop] warning: failed to connect to MCP server %q: %v\n", name, err)
-			}
-			continue
-		}
-		wrappers, err := mcp.WrapTools(context.Background(), mcpClient, checker)
-		if err != nil {
-			if gf.verbose {
-				fmt.Fprintf(cmd.ErrOrStderr(), "[zop] warning: failed to list tools for MCP server %q: %v\n", name, err)
-			}
-			continue
-		}
-		for _, w := range wrappers {
-			registry.Register(w)
-		}
-	}
+	registry.Register(&tool.RunCommandTool{
+		Policy: checker,
+	})
 
 	out := cmd.OutOrStdout()
 	errOut := cmd.ErrOrStderr()
@@ -358,10 +371,10 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 
 	promptChanged := cmd.Flags().Changed("prompt")
 	if promptChanged && promptFlag == "" {
-		return fmt.Errorf("--prompt requires an argument")
+		return usageErrorf("--prompt requires an argument")
 	}
 	if voiceManual && !voice {
-		return fmt.Errorf("cannot use --voice-manual without --voice")
+		return usageErrorf("cannot use --voice-manual without --voice")
 	}
 	if gf.verbose && voice && voiceManual {
 		fmt.Fprintln(errOut, "[zop] voice mode: manual stop (Ctrl-D)")
@@ -400,10 +413,10 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	switch {
 	case voice:
 		if promptFlag != "" {
-			return fmt.Errorf("cannot use --voice with --prompt")
+			return usageErrorf("cannot use --voice with --prompt")
 		}
 		if len(args) > 0 {
-			return fmt.Errorf("cannot use --voice with positional prompt arguments")
+			return usageErrorf("cannot use --voice with positional prompt arguments")
 		}
 		// If we have a wake word in interactive mode, don't record an initial prompt.
 		// Let the loop handle it so we start in the "sleeping" state.
@@ -418,10 +431,16 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		initialPrompt, templateSystemPrompt = ResolvePromptTemplate(promptFlag, cfg, agent, modelCfg)
 	case len(args) > 0:
 		if !interactive {
-			return fmt.Errorf("unexpected arguments: %s; use -p to provide a prompt, or pipe input via stdin", strings.Join(args, " "))
+			return usageErrorf("unexpected arguments: %s; use -p to provide a prompt, or pipe input via stdin", strings.Join(args, " "))
 		}
 		initialPrompt = strings.Join(args, " ")
 	case !interactive:
+		if isTerminal(cmd.InOrStdin()) {
+			// Nothing to read a prompt from and stdin is a terminal: reading
+			// it would block with no prompt on screen until the user guesses
+			// Ctrl-D. Show the usage instead (ding-6611b6ff).
+			return cmd.Help()
+		}
 		data, rerr := io.ReadAll(cmd.InOrStdin())
 		if rerr != nil {
 			return fmt.Errorf("reading stdin: %w", rerr)
@@ -430,7 +449,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	}
 
 	if !interactive && initialPrompt == "" {
-		return fmt.Errorf("no prompt provided – pass -p, pipe via stdin, or use --voice")
+		return usageErrorf("no prompt provided – pass -p, pipe via stdin, or use --voice")
 	}
 
 	// Build messages
@@ -468,6 +487,11 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	}
 
 	if useTools {
+		// MCP tools share the policy checker with the built-in run_command
+		// tool, and their clients are released when the run ends.
+		closeMCP := connectMCPServers(errOut, cfg.MCPServers, registry, checker, gf.verbose)
+		defer closeMCP()
+
 		messages = append(messages, provider.Message{
 			Role:    "system",
 			Content: "You have access to tools. Use them ONLY when explicitly required by the user's request or necessary to fulfill it. If you can provide a high-quality response without tools, do so.",
@@ -772,7 +796,10 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	for {
 		line, rerr := lineReader.Prompt("> ")
 		if rerr != nil {
-			if errors.Is(rerr, liner.ErrPromptAborted) {
+			// Ctrl-C and end of input (Ctrl-D, or the end of a piped stdin)
+			// are the two normal ways to leave the loop. Both are a clean
+			// exit: the session metadata is still saved below (ding-6611b6ff).
+			if errors.Is(rerr, liner.ErrPromptAborted) || errors.Is(rerr, io.EOF) {
 				fmt.Fprintln(errOut)
 				break
 			}

@@ -354,17 +354,21 @@ The built `zop` binary is executed with every command-line option to verify beha
 | `zop --help` | Output contains expected flags and subcommands |
 | `zop config show` | Output contains config sections |
 | `zop config get agents.default` | Returns correct provider/model |
-| `zop config set agents.test.model gpt4o` | Config file is updated |
-| `zop config unset agents.test.model` | Key is removed from config |
+| `zop config set agents.test.model gpt4o` | Config file is updated (the model comes first: a new agent without a model is refused) |
+| `zop config unset agents.test.model` | **Refused** with `agent "test" has no model`; the file is unchanged |
+| `zop config unset agents.test.provider` | Optional key is removed from config |
+| `zop config set models.gpt4o.max_tokens 2048` | Works on a config that only restates `[agents.*]`: `model_id` is carried over from the defaults |
 | `zop config path` | Prints valid path |
 | `zop chat list` | Lists created sessions |
-| `zop chat show <session>` | Shows session messages |
-| `zop chat delete <session>` | Session is removed |
+| `zop chat show <session>` | Shows session messages; a missing session exits 1 |
+| `zop chat delete <session>` | Session is removed after a `y` answer; an empty stdin is an error, `--force` skips the question |
 | `zop version` | Version string is printed |
 | `zop web --addr :0` | Server starts and responds to `/api/health` |
 | `zop -p "hello"` (with mock provider) | Returns mock response |
-| `zop -i` | Interactive mode starts (tested with piped stdin) |
+| `zop -i` | Interactive mode starts (tested with piped stdin) and exits 0 at end of input |
 | `zop --resume <session>` | Resumes session with metadata restored |
+| `zop`, `zop config get`, `zop --nope` | Usage mistakes exit 2; runtime failures exit 1 |
+| `zop -T -p "hello"` with an `mcp_servers` entry | No MCP child process is spawned; with tools enabled an unreachable server warns on stderr |
 
 These tests run inside the Docker container against a temporary config directory.
 
@@ -499,15 +503,22 @@ the local full-stack passes, against the LLM in `playwright-tests/test-config.to
 
 `make test-cli` runs [scripts/test-cli.sh](scripts/test-cli.sh). It is a shell
 script, not a Go test: it builds `./cmd/zop` on the current machine, points
-`XDG_CONFIG_HOME` and `ZOP_CONFIG` at a fresh `.tmp.XXXXXXXXXX` scratch
-directory inside the repo (removed on exit), and checks output/exit codes for:
+`XDG_CONFIG_HOME` at a fresh `.tmp.XXXXXXXXXX` scratch directory inside the
+repo (removed on exit), and checks output/exit codes for:
 
 - `zop --help`, `zop version`, `zop config path`
 - `zop config show`, `zop config list`, `zop config get`, `zop config providers`
-- `zop config set` / `unset` / `remove`
-- `zop chat list`
+- `zop config set` / `unset` / `remove`, including the refusals
+  (`config set` needs the model first, `config unset` of a required field) and
+  the help text that states those rules
+- `zop chat list` / `show` / `delete`, including the exit status of a missing
+  session and of a delete that read no confirmation
 - `zop web --addr 127.0.0.1:0` starts and stays running
 - the prompt flags (`-V`, `-t`, `--wake-word`, `--stop-word`, `-d`, `-T`, `-a`, `-C`)
+- the exit status classes: usage mistakes (2), runtime failures (1), clean
+  interactive exit at end of input (0)
+- that `--no-tools` spawns no MCP server, and that an unreachable one is warned
+  about without `--verbose`
 
 Every check carries a real exit status: a command that fails fails the script,
 and behaviour the CLI refuses on purpose (for example `config unset` of a

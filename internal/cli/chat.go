@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
-	"os"
+	"io"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -25,6 +28,7 @@ func newChatListCmd(_ *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
 		Short: "List all chat sessions",
+		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mgr, err := chat.NewManager("")
 			if err != nil {
@@ -63,18 +67,27 @@ func newChatShowCmd(_ *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "show <session>",
 		Short: "Show the messages in a chat session",
-		Args:  cobra.ExactArgs(1),
+		Args:  usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mgr, err := chat.NewManager("")
 			if err != nil {
 				return err
+			}
+			// A missing session is a failure, not an empty one: `zop chat show
+			// typo` used to exit 0, so a script could not tell it read nothing.
+			exists, err := mgr.Exists(args[0])
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return fmt.Errorf("session %q does not exist", args[0])
 			}
 			msgs, err := mgr.Get(args[0])
 			if err != nil {
 				return err
 			}
 			if len(msgs) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "Session is empty or does not exist.")
+				fmt.Fprintln(cmd.OutOrStdout(), "Session is empty.")
 				return nil
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
@@ -96,20 +109,24 @@ func newChatDeleteCmd(_ *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete <session>",
 		Short: "Delete a chat session",
-		Args:  cobra.ExactArgs(1),
+		Long: `Delete a chat session and its transcript.
+
+Without --force the deletion asks for a "y" answer. The question is only
+printed when stdin is a terminal, so "echo y | zop chat delete name" works;
+reading nothing (an empty or closed stdin) is an error instead of a silent
+success. Pass --force to skip the confirmation entirely.`,
+		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mgr, err := chat.NewManager("")
 			if err != nil {
 				return err
 			}
 			if !force {
-				fmt.Fprintf(os.Stderr, "Delete session %q? [y/N] ", args[0])
-				var answer string
-				if _, err := fmt.Scanln(&answer); err != nil {
-					fmt.Fprintln(os.Stderr, "Could not read input; aborting.")
-					return nil
+				confirmed, err := confirmDeletion(cmd, args[0])
+				if err != nil {
+					return err
 				}
-				if answer != "y" && answer != "Y" {
+				if !confirmed {
 					fmt.Fprintln(cmd.OutOrStdout(), "Aborted.")
 					return nil
 				}
@@ -123,4 +140,29 @@ func newChatDeleteCmd(_ *globalFlags) *cobra.Command {
 	}
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "skip confirmation")
 	return cmd
+}
+
+// confirmDeletion asks whether the named session may be deleted. The question
+// goes to stderr and is printed only for a terminal, so a piped run does not
+// get a prompt nobody can see. The answer is read from the command's stdin
+// (not os.Stdin) so the caller controls the input.
+//
+// Reading nothing at all is an error: the old code answered "could not read
+// input; aborting" with exit status 0, which told a script the delete had
+// worked (ding-6611b6ff).
+func confirmDeletion(cmd *cobra.Command, name string) (bool, error) {
+	in := cmd.InOrStdin()
+	if isTerminal(in) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Delete session %q? [y/N] ", name)
+	}
+
+	answer, err := bufio.NewReader(in).ReadString('\n')
+	answer = strings.TrimSpace(answer)
+	if err != nil && answer == "" {
+		if errors.Is(err, io.EOF) {
+			return false, fmt.Errorf("cannot confirm deletion of %q: nothing was read from stdin; pass --force to delete without confirmation", name)
+		}
+		return false, fmt.Errorf("reading confirmation: %w", err)
+	}
+	return answer == "y" || answer == "Y", nil
 }

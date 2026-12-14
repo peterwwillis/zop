@@ -94,6 +94,32 @@ zop -iVt --wake-word "hey zop" --stop-word "goodbye"
 Whisper's native initialization logs are suppressed by default and are shown
 when `--debug` is enabled.
 
+### Prompts, terminals and exit codes
+
+With no `-p`, no positional prompt and no `--interactive`, `zop` reads the
+prompt from stdin, which is the pipe case:
+
+```sh
+zop < prompt.txt
+echo "Explain recursion" | zop
+```
+
+If stdin is a terminal there is nothing to read, so bare `zop` prints the help
+and exits 0 instead of waiting silently for Ctrl-D. An empty pipe is an error
+(the CLI was called without a prompt).
+
+The exit status distinguishes the cases a script has to tell apart:
+
+| Status | Meaning |
+|--------|---------|
+| `0` | the command did what it was asked (including `zop chat delete` answered with anything but `y`, which aborts) |
+| `1` | the run failed: provider error, missing session, invalid config, refused write |
+| `2` | the command was called wrong: unknown flag, wrong number of arguments, contradictory flags, no prompt given |
+
+Interactive mode ends on Ctrl-D (or at the end of a piped stdin) with status 0,
+and the session metadata is saved, so the printed `zop --resume <session>` line
+works for the session you just left.
+
 In interactive mode, `zop` now manages sessions automatically when `--chat` is
 not provided: it creates a unique auto-session on first run and resumes that
 same auto-session on the next interactive run. User-created sessions (via
@@ -312,6 +338,37 @@ zop config remove agents.temp
 zop config edit
 ```
 
+`config set`, `config unset` and `config remove` validate the whole config
+before they write: a change that would make the file unloadable is refused with
+the validation message and nothing is written. Two rules follow from that:
+
+- **A new entry needs its required field first.** An agent without a model, a
+  model without `model_id`, a provider without an `engine` and an MCP server
+  with neither `url` nor `command` are all invalid, so create them in two
+  steps:
+
+  ```sh
+  zop config set models.mymodel.model_id gpt-4o-mini
+  zop config set models.mymodel.max_tokens 2048
+  ```
+
+  Setting a field of an entry that only exists in the built-in defaults (for
+  example `models.gpt4o`) carries the required field over from those defaults,
+  so the single command above works on a config file that does not restate the
+  entry.
+
+- **Unsetting a required field is refused.** `zop config unset agents.default.model`,
+  `zop config unset models.gpt4o.model_id` and `zop config unset
+  providers.openai.engine` do not write anything; use `zop config remove
+  <section.name>` if the whole entry should go.
+
+`config set` accepts scalars only (strings, integers, floats, `true`/`false`).
+Lists and tables such as `tool_policy.allow_list` must be edited in the file
+with `zop config edit`.
+
+`config get`/`list` show what the config file itself holds; `config show`
+prints the resolved configuration, including the built-in defaults.
+
 ### Per-Agent Streaming
 
 Each agent can override the global streaming setting:
@@ -367,6 +424,13 @@ url = "http://localhost:8080/mcp/sse"
 
 Tools provided by these servers will be automatically registered and made available to models that support tool calling (OpenAI, Anthropic, Google Gemini) in both the CLI and Mobile UI.
 
+MCP servers are connected only when tools are enabled for the run: with
+`--no-tools`, `disable_tools` or an empty `allow_list` no server is started,
+and the connections (and child processes) are closed when the command ends. A
+server that cannot be reached is reported on stderr as
+`[zop] warning: mcp server "<name>" unavailable: ...`; add `--verbose` to also
+see the per-server tool counts and the summary line.
+
 ## Tool Call Security Policies
 
 Tool calling is **enabled by default** whenever you have an `allow_list` populated in your configuration. Models will only see tool definitions that they are permitted to use.
@@ -382,17 +446,18 @@ A policy consists of an `allow_list`, a `deny_list`, and tag-based filtering. **
 
 ### Configuration
 
-You can manage policies using the `config` CLI command or by editing `config.toml`:
+Policies are lists of tables, so they are written in `config.toml` (with
+`zop config edit`) rather than with `config set`, which only writes scalars:
 
-```sh
-# Allow a specific shell command
-zop config set tool_policy.my-allow-rule.exact '["ls", "-la"]'
-
-# Allow an MCP tool by name
-zop config set tool_policy.mcp-rule.tool "everything.list_files"
+```toml
+[tool_policy]
+allow_list = [
+    { tool = "run_command", exact = ["ls", "-la"] },
+    { tool = "everything.list_files" },
+]
 ```
 
-Add `tool_policy` to your `config.toml`:
+The full form, with tag filtering and a deny list:
 
 ```toml
 [tool_policy]

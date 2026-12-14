@@ -91,14 +91,50 @@ check_error() {
     fi
 }
 
+# check_exit_code <desc> <expected> — assert the exact exit status.
+# Usage mistakes are 2 and failed runs are 1 (ding-6611b6ff), so the two cases
+# must not be collapsed into "non-zero".
+check_exit_code() {
+    local desc="$1"; shift
+    local want="$1"
+    TOTAL=$((TOTAL + 1))
+    if [ "${RC}" -eq "${want}" ]; then
+        echo "  PASS: ${desc}"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  FAIL: ${desc} (expected exit ${want}, got ${RC})"
+        echo "  Output: ${OUTPUT}"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
+# check_path <desc> <path> <present|absent>
+check_path() {
+    local desc="$1"; shift
+    local path="$1"; shift
+    local want="$1"
+    local exists=absent
+    [ -e "${path}" ] && exists=present
+    TOTAL=$((TOTAL + 1))
+    if [ "${exists}" = "${want}" ]; then
+        echo "  PASS: ${desc}"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  FAIL: ${desc} (expected ${want}, ${path} is ${exists})"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
 # Build the binary
 echo "Building zop..."
 go build -o "${ZOP}" ./cmd/zop
 echo ""
 
+# Config and chat sessions both live under the scratch dir: nothing is
+# written to the real ~/.config or ~/.cache.
 export XDG_CONFIG_HOME="${TEMP_DIR}"
-export ZOP_CONFIG="${TEMP_DIR}/zop/config.toml"
-mkdir -p "$(dirname "${ZOP_CONFIG}")"
+export XDG_CACHE_HOME="${TEMP_DIR}/cache"
+mkdir -p "${TEMP_DIR}/zop" "${XDG_CACHE_HOME}"
 
 # ──── Basic commands ────
 
@@ -210,6 +246,40 @@ check_no_error "config remove exits 0"
 run "${ZOP}" --config "${TEST_CONFIG}" config get agents.test
 check_error "config remove deletes entry (config get agents.test now fails)"
 
+# ──── Config set on a minimal config (max_tokens) ────
+
+echo "--- Config set: defaults are carried over ---"
+
+# A config file that only restates [agents.default] leaves every built-in
+# provider/model to the embedded defaults. Setting one field of such a model
+# used to write a model with an empty model_id and be refused.
+MINIMAL_CONFIG="${TEMP_DIR}/minimal-config.toml"
+cat > "${MINIMAL_CONFIG}" <<'EOF'
+[agents.default]
+provider = "openai"
+model = "gpt4o"
+EOF
+
+run "${ZOP}" --config "${MINIMAL_CONFIG}" config set models.gpt4o.max_tokens 2048
+check_no_error "config set max_tokens works on a default model"
+run "${ZOP}" --config "${MINIMAL_CONFIG}" config get models.gpt4o
+check_no_error "config get models.gpt4o exits 0 after the set"
+check_output "model_id is seeded from the defaults" "model_id=gpt-4o"
+check_output "max_tokens is stored" "max_tokens=2048"
+
+run "${ZOP}" --config "${MINIMAL_CONFIG}" config set models.brandnew.max_tokens 1024
+check_exit_code "config set of an unknown model is refused (usage: required field first)" 1
+check_output "refusal names the missing field" "has empty model_id"
+check_output "refusal explains the required-field rule" "required field first"
+
+run "${ZOP}" config set --help
+check_no_error "config set --help exits 0"
+check_output "config set help states the required fields" "Required fields"
+check_output "config set help names models.model_id" "models.model_id"
+run "${ZOP}" config unset --help
+check_no_error "config unset --help exits 0"
+check_output "config unset help says a required field is refused" "is refused"
+
 # ──── Chat session commands ────
 
 echo "--- Chat session commands ---"
@@ -219,6 +289,122 @@ mkdir -p "${SESSIONS_DIR}"
 
 run "${ZOP}" chat list
 check_no_error "chat list succeeds"
+
+run "${ZOP}" chat show nonexistent-session
+check_exit_code "chat show of a missing session exits 1" 1
+check_output "chat show reports the missing session" "does not exist"
+
+# A confirmation that read nothing must not look like a successful delete.
+run "${ZOP}" chat delete nonexistent-session < /dev/null
+check_exit_code "chat delete with an empty stdin exits 1" 1
+check_output "chat delete explains the empty stdin" "nothing was read from stdin"
+check_output "chat delete points at --force" "--force"
+
+run "${ZOP}" chat delete nonexistent-session --force
+check_exit_code "chat delete --force of a missing session exits 1" 1
+
+# ──── Exit codes ────
+
+echo "--- Exit codes ---"
+
+# Usage mistakes (2) must be distinguishable from failed runs (1).
+run "${ZOP}" config get
+check_exit_code "config get without arguments exits 2" 2
+run "${ZOP}" --definitely-not-a-flag
+check_exit_code "an unknown flag exits 2" 2
+
+# A provider pointing at a closed port: these runs never leave the machine.
+DEAD_CONFIG="${TEMP_DIR}/dead-provider.toml"
+cat > "${DEAD_CONFIG}" <<'EOF'
+[agents.default]
+provider = "local"
+model = "test-model"
+
+[providers.local]
+engine = "openai"
+base_url = "http://127.0.0.1:9/v1"
+
+[models.test-model]
+model_id = "test-model"
+EOF
+
+run "${ZOP}" --config "${DEAD_CONFIG}" --prompt ""
+check_exit_code "--prompt without a value exits 2" 2
+run "${ZOP}" config get agents.nope
+check_exit_code "config get of a missing entry exits 1" 1
+run "${ZOP}" --config /nonexistent-dir/config.toml config show
+check_exit_code "an unreadable config exits 1" 1
+
+# ──── Prompts, terminals, interactive mode ────
+
+echo "--- Prompts and terminals ---"
+
+# An empty pipe is a call without a prompt: a usage error, not a provider one.
+set +e
+printf '' | "${ZOP}" --config "${DEAD_CONFIG}" >"${TEMP_DIR}/empty-pipe.out" 2>&1
+RC=$?
+set -e
+OUTPUT="$(cat "${TEMP_DIR}/empty-pipe.out")"
+check_exit_code "an empty piped stdin exits 2" 2
+check_output "an empty piped stdin asks for a prompt" "no prompt provided"
+
+# Interactive mode ends cleanly at end of input (Ctrl-D): it used to report a
+# read error and exit 1.
+run "${ZOP}" --config "${DEAD_CONFIG}" --interactive < /dev/null
+check_exit_code "interactive mode exits 0 at end of input" 0
+
+# Bare `zop` on a terminal must show the help instead of blocking on stdin.
+if command -v script >/dev/null 2>&1; then
+    set +e
+    OUTPUT="$(timeout 15 script -qec "${ZOP} --config ${DEAD_CONFIG}" /dev/null </dev/null 2>&1)"
+    RC=$?
+    set -e
+    check_exit_code "bare zop on a terminal exits 0" 0
+    check_output "bare zop on a terminal prints the help" "multi-provider AI assistant"
+else
+    echo "  SKIP: bare zop on a terminal (no 'script' utility)"
+fi
+
+# ──── MCP clients ────
+
+echo "--- MCP clients ---"
+
+# A config with tools enabled and one MCP server whose command records that it
+# was started. The provider is unreachable on purpose: the run fails after the
+# interesting part, and the marker file says whether the server was spawned.
+MCP_MARKER="${TEMP_DIR}/mcp.marker"
+MCP_CONFIG="${TEMP_DIR}/mcp-config.toml"
+cat > "${MCP_CONFIG}" <<EOF
+[agents.default]
+provider = "local"
+model = "test-model"
+
+[providers.local]
+engine = "openai"
+base_url = "http://127.0.0.1:9/v1"
+
+[models.test-model]
+model_id = "test-model"
+
+[tool_policy]
+allow_list = [{ tool = "run_command", exact = ["ls"] }]
+
+[mcp_servers.marker]
+command = "/bin/sh"
+args = ["-c", "echo started >> ${MCP_MARKER}"]
+EOF
+
+run "${ZOP}" --config "${MCP_CONFIG}" --no-tools --no-stream -p hello
+check_path "--no-tools spawns no MCP server" "${MCP_MARKER}" absent
+check_no_output "--no-tools reports no MCP server" "mcp server"
+
+run "${ZOP}" --config "${MCP_CONFIG}" --no-stream -p hello
+check_path "tools enabled start the MCP server" "${MCP_MARKER}" present
+check_output "an unreachable MCP server warns without --verbose" 'mcp server "marker" unavailable'
+rm -f "${MCP_MARKER}"
+
+run "${ZOP}" --config "${MCP_CONFIG}" --no-tools -v --no-stream -p hello
+check_no_output "--no-tools -v mentions no MCP connection" "mcp server"
 
 # ──── Web server start/stop ────
 

@@ -137,7 +137,7 @@ func newConfigListCmd(gf *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list [section]",
 		Short: "List configuration entries",
-		Args:  cobra.MaximumNArgs(1),
+		Args:  usageArgs(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, err := config.LoadRaw(gf.configFile)
 			if err != nil {
@@ -177,7 +177,12 @@ func newConfigGetCmd(gf *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <section.name[.field]>",
 		Short: "Get a configuration value or section",
-		Args:  cobra.ExactArgs(1),
+		Long: `Get one field or all fields of a config entry.
+
+Values are read from the config file only, so an entry that comes from the
+built-in defaults is not listed here; use "zop config show" for the resolved
+configuration including defaults.`,
+		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			section, name, field, err := parseConfigPath(args[0])
 			if err != nil {
@@ -218,29 +223,60 @@ func newConfigSetCmd(gf *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "set <section.name.field> <value>",
 		Short: "Set a configuration value",
-		Args:  cobra.ExactArgs(2),
+		Long: `Set one field of a config entry, for example:
+
+  zop config set models.gpt4o.max_tokens 2048
+
+The whole config is validated before it is written: a change that would make
+the file unloadable is refused and nothing is written.
+
+Creating a new entry needs its required field first, because an entry that
+would not load is refused:
+
+  zop config set models.mymodel.model_id gpt-4o-mini
+  zop config set models.mymodel.max_tokens 2048
+
+Required fields: agents.model, models.model_id, providers.engine,
+mcp_servers.url (or mcp_servers.command).
+
+Values are scalars: strings, integers, floats and true/false. Lists and
+tables (for example tool_policy.allow_list) must be edited in the config file
+with "zop config edit".`,
+		Args: usageArgs(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			section, name, field, err := parseConfigPath(args[0])
 			if err != nil {
 				return err
 			}
 			if field == "" {
-				return fmt.Errorf("config set requires a field path")
+				return usageErrorf("config set requires a field path")
 			}
-			return updateConfig(gf.configFile, func(raw config.RawConfig) error {
+			// An entry that only exists in the built-in defaults (e.g. models.gpt4o
+			// in a config file that does not restate it) needs its required field
+			// carried over, otherwise creating the table just to set max_tokens
+			// produced a model with an empty model_id and was refused. An invalid
+			// config is the case these commands are used to repair, so a load
+			// error only means "no seeds".
+			resolved, _ := config.Load(gf.configFile)
+
+			err = updateConfig(gf.configFile, func(raw config.RawConfig) error {
 				sectionMap, err := configSection(raw, section)
 				if err != nil {
 					return err
 				}
 				entry, ok := sectionMap[name]
 				if !ok {
-					entry = map[string]interface{}{}
+					entry = seedEntryFromDefaults(resolved, section, name)
+					if entry == nil {
+						entry = map[string]interface{}{}
+					}
 					// Persist the new entry into the aliased section table.
 					raw.EnsureSection(section)[name] = entry
 				}
 				entry[field] = parseConfigValue(args[1])
 				return nil
 			})
+			return addRequiredFieldHint(err)
 		},
 	}
 }
@@ -249,14 +285,22 @@ func newConfigUnsetCmd(gf *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "unset <section.name.field>",
 		Short: "Unset a configuration value",
-		Args:  cobra.ExactArgs(1),
+		Long: `Remove one field from a config entry, for example:
+
+  zop config unset models.gpt4o.system_prompt
+
+The result is validated before it is written: removing a field the config
+requires (agents.model, models.model_id, providers.engine, an mcp_servers
+transport) is refused and nothing is written. Use "zop config remove
+<section.name>" to delete a whole entry.`,
+		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			section, name, field, err := parseConfigPath(args[0])
 			if err != nil {
 				return err
 			}
 			if field == "" {
-				return fmt.Errorf("config unset requires a field path")
+				return usageErrorf("config unset requires a field path")
 			}
 			return updateConfig(gf.configFile, func(raw config.RawConfig) error {
 				sectionMap, err := configSection(raw, section)
@@ -281,14 +325,21 @@ func newConfigRemoveCmd(gf *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "remove <section.name>",
 		Short: "Remove a configuration entry",
-		Args:  cobra.ExactArgs(1),
+		Long: `Delete a whole config entry, for example:
+
+  zop config remove agents.temp
+
+The result is validated before it is written, so removing an entry something
+else still points at (an agent's provider, an agent's model) is refused and
+nothing is written.`,
+		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			section, name, field, err := parseConfigPath(args[0])
 			if err != nil {
 				return err
 			}
 			if field != "" {
-				return fmt.Errorf("config remove only accepts section.name")
+				return usageErrorf("config remove only accepts section.name")
 			}
 			return updateConfig(gf.configFile, func(raw config.RawConfig) error {
 				sectionMap, err := configSection(raw, section)
@@ -346,9 +397,9 @@ func newConfigPathCmd() *cobra.Command {
 
 func newConfigModelsCmd(gf *globalFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "models [provider]",
+		Use:   "models <provider>",
 		Short: "List available models from a provider",
-		Args:  cobra.RangeArgs(1, 1),
+		Args:  usageArgs(cobra.RangeArgs(1, 1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load(gf.configFile)
 			if err != nil {
@@ -398,7 +449,7 @@ func newConfigProvidersCmd(gf *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "providers",
 		Short: "List configured providers",
-		Args:  cobra.NoArgs,
+		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.Load(gf.configFile)
 			if err != nil {
@@ -508,7 +559,7 @@ func sectionEntries(raw config.RawConfig, section string) (string, []string, err
 func parseConfigPath(path string) (string, string, string, error) {
 	parts := strings.Split(path, ".")
 	if len(parts) < 2 {
-		return "", "", "", fmt.Errorf("invalid config path %q (expected section.name[.field])", path)
+		return "", "", "", usageErrorf("invalid config path %q (expected section.name[.field])", path)
 	}
 	section := strings.ToLower(parts[0])
 	name := parts[1]
@@ -533,6 +584,88 @@ func parseConfigValue(value string) interface{} {
 		return floatVal
 	}
 	return value
+}
+
+// seedEntryFromDefaults returns the fields a new config entry needs to stay
+// valid, taken from the resolved configuration (the file plus the built-in
+// defaults). It returns nil when the name is unknown to both.
+//
+// This is what lets `zop config set models.gpt4o.max_tokens 2048` work on a
+// config file that never restated the gpt4o entry: creating the table to hold
+// max_tokens used to produce a model with an empty model_id, which validation
+// then refused with a message about model_id instead of about max_tokens.
+func seedEntryFromDefaults(cfg *config.Config, section, name string) map[string]interface{} {
+	if cfg == nil {
+		return nil
+	}
+
+	switch section {
+	case "agents":
+		a, ok := cfg.Agents[name]
+		if !ok {
+			return nil
+		}
+		seeded := map[string]interface{}{}
+		if a.Model != "" {
+			seeded["model"] = a.Model
+		}
+		if a.Provider != "" {
+			seeded["provider"] = a.Provider
+		}
+		return seeded
+	case "models":
+		m, ok := cfg.Models[name]
+		if !ok || m.ModelID == "" {
+			return nil
+		}
+		return map[string]interface{}{"model_id": m.ModelID}
+	case "providers":
+		p, ok := cfg.Providers[name]
+		if !ok {
+			return nil
+		}
+		engine := p.EffectiveEngine(name)
+		if engine == "" {
+			return nil
+		}
+		return map[string]interface{}{"engine": engine}
+	case "mcp_servers":
+		s, ok := cfg.MCPServers[name]
+		if !ok {
+			return nil
+		}
+		seeded := map[string]interface{}{}
+		if s.URL != "" {
+			seeded["url"] = s.URL
+		}
+		if s.Command != "" {
+			seeded["command"] = s.Command
+		}
+		return seeded
+	}
+	return nil
+}
+
+// addRequiredFieldHint appends the "set the required field first" explanation
+// to the validation refusal it belongs to, and leaves every other error alone.
+func addRequiredFieldHint(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	required := []string{
+		"has no model",
+		"has empty model_id",
+		"has no engine",
+		"has neither url nor command",
+	}
+	for _, needle := range required {
+		if strings.Contains(msg, needle) {
+			return fmt.Errorf("%w\nhint: a new entry needs its required field first (agents: model, models: model_id, providers: engine, mcp_servers: url or command); see %q",
+				err, "zop config set --help")
+		}
+	}
+	return err
 }
 
 func sortedFieldKeys(m map[string]interface{}) []string {
