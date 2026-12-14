@@ -18,10 +18,13 @@ import (
 // openAICompatibleProvider handles OpenAI, OpenRouter, Ollama, and Azure
 // backends, all of which expose an OpenAI-compatible REST API.
 type openAICompatibleProvider struct {
-	name       string
-	client     *openai.Client // used for model listing only
-	cfg        openai.ClientConfig
-	apiKey     string
+	name string
+	// modelLister is the go-openai client, used only to list models. Chat
+	// completions go through the shared providerHTTP plumbing because the SDK
+	// types cannot express the wire contract (see openAIChatRequest).
+	modelLister *openai.Client
+	cfg         openai.ClientConfig
+	*providerHTTP
 	azure      bool   // Azure serves models as deployment paths and uses api-key auth
 	apiVersion string // sent as ?api-version=N when set
 }
@@ -34,13 +37,22 @@ func newOpenAICompatible(name string, provCfg config.ProviderConfig) (*openAICom
 	if provCfg.APIVersion != "" {
 		cfg.APIVersion = provCfg.APIVersion
 	}
-	cfg.HTTPClient = NewHTTPClient()
+	httpClient := NewHTTPClient()
+	cfg.HTTPClient = httpClient
+
+	// A bearer token is only sent when one is configured; an empty header
+	// would make every unauthenticated endpoint reject the request.
+	headers := map[string]string{}
+	if provCfg.APIKey() != "" {
+		headers["Authorization"] = "Bearer " + provCfg.APIKey()
+	}
+
 	return &openAICompatibleProvider{
-		name:       name,
-		client:     openai.NewClientWithConfig(cfg),
-		cfg:        cfg,
-		apiKey:     provCfg.APIKey(),
-		apiVersion: cfg.APIVersion,
+		name:         name,
+		modelLister:  openai.NewClientWithConfig(cfg),
+		cfg:          cfg,
+		providerHTTP: newProviderHTTP(httpClient, cfg.BaseURL, headers),
+		apiVersion:   cfg.APIVersion,
 	}, nil
 }
 
@@ -48,11 +60,19 @@ func newOpenAICompatible(name string, provCfg config.ProviderConfig) (*openAICom
 // differs from the OpenAI path only in URL shape (deployment paths), auth
 // header (api-key), and the mandatory api-version query.
 func newAzureCompatible(name string, provCfg config.ProviderConfig, clientCfg openai.ClientConfig) *openAICompatibleProvider {
+	// The SDK holds the client as an HTTPDoer; the shared plumbing needs the
+	// concrete client so connection bounds and per-call deadlines apply.
+	httpClient, ok := clientCfg.HTTPClient.(*http.Client)
+	if !ok || httpClient == nil {
+		httpClient = NewHTTPClient()
+	}
 	return &openAICompatibleProvider{
-		name:       name,
-		client:     openai.NewClientWithConfig(clientCfg),
-		cfg:        clientCfg,
-		apiKey:     provCfg.APIKey(),
+		name:        name,
+		modelLister: openai.NewClientWithConfig(clientCfg),
+		cfg:         clientCfg,
+		providerHTTP: newProviderHTTP(httpClient, clientCfg.BaseURL, map[string]string{
+			openai.AzureAPIKeyHeader: provCfg.APIKey(),
+		}),
 		azure:      true,
 		apiVersion: clientCfg.APIVersion,
 	}
@@ -113,7 +133,7 @@ func (p *openAICompatibleProvider) ListModels(ctx context.Context) ([]ModelInfo,
 		return p.listModelsOllama(ctx)
 	}
 
-	models, err := p.client.ListModels(ctx)
+	models, err := p.modelLister.ListModels(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listing models: %w", err)
 	}
@@ -149,13 +169,11 @@ func (p *openAICompatibleProvider) listModelsOllama(ctx context.Context) ([]Mode
 		baseURL = "http://localhost:11434"
 	}
 
-	url := baseURL + "/api/tags"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("ollama request: %w", err)
-	}
-
-	resp, err := p.cfg.HTTPClient.Do(httpReq)
+	// Native Ollama endpoints live on a different base than the
+	// OpenAI-compatible one, so this call gets its own plumbing instead of
+	// borrowing the provider's.
+	tagsEndpoint := newProviderHTTP(p.client, baseURL, nil)
+	resp, err := tagsEndpoint.do(ctx, call{method: http.MethodGet, path: "/api/tags"})
 	if err != nil {
 		return nil, fmt.Errorf("ollama http: %w", err)
 	}
@@ -340,61 +358,32 @@ func buildChatRequest(req CompletionRequest) openAIChatRequest {
 	return body
 }
 
-// chatURL builds the /chat/completions endpoint for the configured provider.
-// Azure addresses every model as a deployment and carries an api-version
-// query; the other engines use the plain OpenAI path.
-func (p *openAICompatibleProvider) chatURL(model string) string {
-	base := strings.TrimRight(p.cfg.BaseURL, "/")
-	if base == "" {
-		base = openai.DefaultConfig("").BaseURL
-	}
+// chatPath builds the path of the /chat/completions endpoint for the
+// configured provider. Azure addresses every model as a deployment and carries
+// an api-version query; the other engines use the plain OpenAI path.
+func (p *openAICompatibleProvider) chatPath(model string) string {
+	path := "/chat/completions"
 	if p.azure {
-		base += "/openai/deployments/" + model + "/chat/completions"
-	} else {
-		base += "/chat/completions"
+		path = "/openai/deployments/" + model + "/chat/completions"
 	}
 	if p.apiVersion != "" {
-		base += "?api-version=" + url.QueryEscape(p.apiVersion)
+		path += "?api-version=" + url.QueryEscape(p.apiVersion)
 	}
-	return base
-}
-
-// setAuth attaches the credentials the configured API type expects: Azure
-// authenticates with the api-key header, everyone else with a bearer token.
-func (p *openAICompatibleProvider) setAuth(req *http.Request) {
-	if p.azure {
-		req.Header.Set(openai.AzureAPIKeyHeader, p.apiKey)
-		return
-	}
-	if p.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+p.apiKey)
-	}
+	return path
 }
 
 // postCompletion sends the marshaled request body and returns the open reply.
-// Only a transport-level failure is returned as an error; HTTP status handling
-// belongs to the caller so streaming and non-streaming agree on messages.
+// Status handling is shared (see providerHTTP.do); the wrapped message keeps
+// this adapter's "openai completion" wording.
 func (p *openAICompatibleProvider) postCompletion(ctx context.Context, body openAIChatRequest) (*http.Response, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("openai marshal: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.chatURL(body.Model), bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("openai request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	p.setAuth(httpReq)
-
-	resp, err := p.cfg.HTTPClient.Do(httpReq)
+	resp, err := p.do(ctx, call{method: http.MethodPost, path: p.chatPath(body.Model), body: data})
 	if err != nil {
 		return nil, fmt.Errorf("openai completion: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
-		return nil, fmt.Errorf("openai completion: status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	return resp, nil
 }
@@ -429,7 +418,7 @@ func (p *openAICompatibleProvider) syncCompletion(ctx context.Context, body open
 		return CompletionResponse{}, fmt.Errorf("openai completion: unmarshal: %w", err)
 	}
 	if parsed.Error != nil {
-		return CompletionResponse{}, fmt.Errorf("openai completion: %s", parsed.Error.Message)
+		return CompletionResponse{}, fmt.Errorf("openai completion: %s", providerErrorText(raw, parsed.Error.Message))
 	}
 	if len(parsed.Choices) == 0 {
 		return CompletionResponse{}, fmt.Errorf("openai returned no choices")
@@ -496,7 +485,7 @@ func (p *openAICompatibleProvider) streamCompletion(ctx context.Context, body op
 	toolCalls := make(map[int]*ToolCall)
 	var toolOrder []int
 
-	err = scanSSE(resp.Body, func(_ string, payload []byte) error {
+	err = newEventStream(resp.Body).each(func(_ string, payload []byte) error {
 		chunks, err := decodeOpenAIStreamPayload(payload)
 		if err != nil {
 			return fmt.Errorf("openai stream unmarshal: %w", err)

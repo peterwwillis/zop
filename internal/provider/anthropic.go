@@ -1,9 +1,9 @@
 package provider
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,10 +16,11 @@ import (
 const anthropicDefaultBase = "https://api.anthropic.com"
 const anthropicAPIVersion = "2023-06-01"
 
+// anthropicProvider talks to the Anthropic Messages API. Everything that is not
+// Anthropic-specific (transport, credentials, error decoding, SSE parsing)
+// lives in providerHTTP.
 type anthropicProvider struct {
-	apiKey  string
-	baseURL string
-	client  *http.Client
+	*providerHTTP
 }
 
 func newAnthropic(provCfg config.ProviderConfig) (*anthropicProvider, error) {
@@ -27,14 +28,23 @@ func newAnthropic(provCfg config.ProviderConfig) (*anthropicProvider, error) {
 	if base == "" {
 		base = anthropicDefaultBase
 	}
-	return &anthropicProvider{
-		apiKey:  provCfg.APIKey(),
-		baseURL: base,
-		client:  NewHTTPClient(),
-	}, nil
+	return &anthropicProvider{providerHTTP: newProviderHTTP(NewHTTPClient(), base, map[string]string{
+		"x-api-key":         provCfg.APIKey(),
+		"anthropic-version": anthropicAPIVersion,
+	})}, nil
 }
 
 func (p *anthropicProvider) Name() string { return "anthropic" }
+
+// anthropicHTTPError renders a shared transport failure in this adapter's
+// wording: a status failure keeps the provider-facing "status N:" form.
+func anthropicHTTPError(err error) error {
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) {
+		return fmt.Errorf("anthropic API %w", statusErr)
+	}
+	return fmt.Errorf("anthropic http: %w", err)
+}
 
 // anthropicRequest is the JSON body for POST /v1/messages.
 //
@@ -181,25 +191,11 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 		return CompletionResponse{}, fmt.Errorf("anthropic marshal: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		p.baseURL+"/v1/messages", bytes.NewReader(data))
+	resp, err := p.do(ctx, call{method: http.MethodPost, path: "/v1/messages", body: data})
 	if err != nil {
-		return CompletionResponse{}, fmt.Errorf("anthropic request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", p.apiKey)
-	httpReq.Header.Set("anthropic-version", anthropicAPIVersion)
-
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return CompletionResponse{}, fmt.Errorf("anthropic http: %w", err)
+		return CompletionResponse{}, anthropicHTTPError(err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return CompletionResponse{}, fmt.Errorf("anthropic API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -212,7 +208,8 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 	}
 
 	if aResp.Error != nil {
-		return CompletionResponse{}, fmt.Errorf("anthropic API error (%s): %s", aResp.Error.Type, aResp.Error.Message)
+		return CompletionResponse{}, fmt.Errorf("anthropic API error (%s): %s",
+			aResp.Error.Type, providerErrorText(raw, aResp.Error.Message))
 	}
 
 	var result CompletionResponse
@@ -238,24 +235,11 @@ func (p *anthropicProvider) ListModels(ctx context.Context) ([]ModelInfo, error)
 	ctx, cancel := WithModelListTimeout(ctx)
 	defer cancel()
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		p.baseURL+"/v1/models", nil)
+	resp, err := p.do(ctx, call{method: http.MethodGet, path: "/v1/models"})
 	if err != nil {
-		return nil, fmt.Errorf("anthropic request: %w", err)
-	}
-	httpReq.Header.Set("x-api-key", p.apiKey)
-	httpReq.Header.Set("anthropic-version", anthropicAPIVersion)
-
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("anthropic http: %w", err)
+		return nil, anthropicHTTPError(err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("anthropic API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -291,33 +275,18 @@ func (p *anthropicProvider) streamCompletion(ctx context.Context, body anthropic
 		return CompletionResponse{}, fmt.Errorf("anthropic marshal: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		p.baseURL+"/v1/messages", bytes.NewReader(data))
+	stream, err := p.doStream(ctx, call{method: http.MethodPost, path: "/v1/messages", body: data})
 	if err != nil {
-		return CompletionResponse{}, fmt.Errorf("anthropic request: %w", err)
+		return CompletionResponse{}, anthropicHTTPError(err)
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", p.apiKey)
-	httpReq.Header.Set("anthropic-version", anthropicAPIVersion)
-	httpReq.Header.Set("Accept", "text/event-stream")
-
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return CompletionResponse{}, fmt.Errorf("anthropic http: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return CompletionResponse{}, fmt.Errorf("anthropic API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
+	defer stream.Close()
 
 	// Blocks are accumulated by content index; text deltas stream out as
 	// they arrive and tool_use JSON fragments are stitched back together.
 	blocks := make(map[int]*anthropicBlock)
 	var order []int
 
-	err = scanSSE(resp.Body, func(event string, payload []byte) error {
+	err = stream.each(func(event string, payload []byte) error {
 		if len(payload) == 0 {
 			return nil
 		}

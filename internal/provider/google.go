@@ -1,9 +1,9 @@
 package provider
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,10 +14,11 @@ import (
 
 const googleDefaultBase = "https://generativelanguage.googleapis.com"
 
+// googleProvider talks to the Gemini generateContent API. Transport,
+// credentials, error decoding and SSE parsing live in providerHTTP; only the
+// Google wire format stays here.
 type googleProvider struct {
-	apiKey  string
-	baseURL string
-	client  *http.Client
+	*providerHTTP
 }
 
 func newGoogle(provCfg config.ProviderConfig) (*googleProvider, error) {
@@ -25,14 +26,22 @@ func newGoogle(provCfg config.ProviderConfig) (*googleProvider, error) {
 	if base == "" {
 		base = googleDefaultBase
 	}
-	return &googleProvider{
-		apiKey:  provCfg.APIKey(),
-		baseURL: base,
-		client:  NewHTTPClient(),
-	}, nil
+	return &googleProvider{providerHTTP: newProviderHTTP(NewHTTPClient(), base, map[string]string{
+		"x-goog-api-key": provCfg.APIKey(),
+	})}, nil
 }
 
 func (p *googleProvider) Name() string { return "google" }
+
+// googleHTTPError renders a shared transport failure in this adapter's wording:
+// a status failure keeps the provider-facing "status N:" form.
+func googleHTTPError(err error) error {
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) {
+		return fmt.Errorf("google API %w", statusErr)
+	}
+	return fmt.Errorf("google http: %w", err)
+}
 
 // Google Gemini generateContent types.
 type googleRequest struct {
@@ -204,25 +213,15 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 		return CompletionResponse{}, fmt.Errorf("google marshal: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent", p.baseURL, req.Model.ModelID)
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
+	resp, err := p.do(ctx, call{
+		method: http.MethodPost,
+		path:   fmt.Sprintf("/v1beta/models/%s:generateContent", req.Model.ModelID),
+		body:   data,
+	})
 	if err != nil {
-		return CompletionResponse{}, fmt.Errorf("google request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	p.setAPIKey(httpReq)
-
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return CompletionResponse{}, fmt.Errorf("google http: %w", err)
+		return CompletionResponse{}, googleHTTPError(err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return CompletionResponse{}, fmt.Errorf("google API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -235,7 +234,8 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 	}
 
 	if gResp.Error != nil {
-		return CompletionResponse{}, fmt.Errorf("google API error (%s): %s", gResp.Error.Status, gResp.Error.Message)
+		return CompletionResponse{}, fmt.Errorf("google API error (%s): %s",
+			gResp.Error.Status, providerErrorText(raw, gResp.Error.Message))
 	}
 
 	var result CompletionResponse
@@ -267,25 +267,11 @@ func (p *googleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	ctx, cancel := WithModelListTimeout(ctx)
 	defer cancel()
 
-	url := fmt.Sprintf("%s/v1beta/models", p.baseURL)
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	resp, err := p.do(ctx, call{method: http.MethodGet, path: "/v1beta/models"})
 	if err != nil {
-		return nil, fmt.Errorf("google request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	p.setAPIKey(httpReq)
-
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("google http: %w", err)
+		return nil, googleHTTPError(err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("google API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -362,12 +348,6 @@ func googleFunctionResponseBody(content string) map[string]interface{} {
 	return map[string]interface{}{"result": content}
 }
 
-// setAPIKey attaches the API key via header rather than a URL query string,
-// so the key cannot leak into logs, proxies, or referrer headers.
-func (p *googleProvider) setAPIKey(req *http.Request) {
-	req.Header.Set("x-goog-api-key", p.apiKey)
-}
-
 // streamCompletion calls :streamGenerateContent?alt=sse and reassembles the
 // chunked responses into a CompletionResponse, invoking fn for each text
 // delta. Only the first candidate of each chunk is used.
@@ -377,28 +357,18 @@ func (p *googleProvider) streamCompletion(ctx context.Context, gReq googleReques
 		return CompletionResponse{}, fmt.Errorf("google marshal: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/v1beta/models/%s:streamGenerateContent?alt=sse", p.baseURL, modelID)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
+	stream, err := p.doStream(ctx, call{
+		method: http.MethodPost,
+		path:   fmt.Sprintf("/v1beta/models/%s:streamGenerateContent?alt=sse", modelID),
+		body:   data,
+	})
 	if err != nil {
-		return CompletionResponse{}, fmt.Errorf("google request: %w", err)
+		return CompletionResponse{}, googleHTTPError(err)
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	p.setAPIKey(httpReq)
-
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return CompletionResponse{}, fmt.Errorf("google http: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return CompletionResponse{}, fmt.Errorf("google API status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
+	defer stream.Close()
 
 	var result CompletionResponse
-	err = scanSSE(resp.Body, func(event string, payload []byte) error {
+	err = stream.each(func(event string, payload []byte) error {
 		if len(payload) == 0 {
 			return nil
 		}
