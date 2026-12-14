@@ -164,7 +164,7 @@ func (st promptState) executeTemplate(tmplStr string, input string) (string, err
 }
 
 // resolveSystemPrompt resolves the system prompt from a consistent snapshot.
-// A locked variant is used by reloadProviderLocked, which already holds c.mu.
+// A locked variant is used by code that already holds c.mu (refreshSystemPromptLocked).
 func (c *Controller) resolveSystemPrompt() (string, error) {
 	st := c.snapshotPromptState()
 	return st.systemPrompt()

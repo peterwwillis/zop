@@ -44,6 +44,11 @@ var errNotAuthenticated = errors.New("not authenticated")
 // session token wait on a build nobody will finish.
 var errBuildAbandoned = errors.New("controller build abandoned")
 
+// errServerShuttingDown is returned once Shutdown started. A server that has
+// begun shutting down must not build or publish controllers: anything built
+// after the controller map was drained would never be closed.
+var errServerShuttingDown = errors.New("server is shutting down")
+
 func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	cookie, err := r.Cookie(cookieName)
 	if err != nil {
@@ -54,6 +59,17 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 		return nil, fmt.Errorf("%w: invalid session", errNotAuthenticated)
 	}
 	username := sess.Username
+
+	s.ctrlMu.Lock()
+	shuttingDown := s.shuttingDown
+	s.ctrlMu.Unlock()
+	if shuttingDown {
+		return nil, errServerShuttingDown
+	}
+
+	// Drop controllers whose web session is gone BEFORE taking ctrlMu for this
+	// request: closing them happens outside the lock (see reapControllers).
+	s.reapControllers()
 
 	s.ctrlMu.Lock()
 	// A Server built as a struct literal (tests, embedders that do not call
@@ -67,7 +83,6 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	if s.pendingCtrls == nil {
 		s.pendingCtrls = make(map[string]*controllerBuild)
 	}
-	s.reapControllersLocked()
 	if uc, ok := s.controllers[cookie.Value]; ok && uc.ctrl != nil {
 		s.ctrlMu.Unlock()
 		return uc, nil
@@ -157,7 +172,10 @@ func (s *Server) buildControllerAsLeader(r *http.Request, token, username string
 	sessionDir := filepath.Join(filepath.Dir(s.configPath), "sessions", username)
 	var buildErr error
 	for attempt := 1; attempt <= 2; attempt++ {
-		ctrl, buildErr = zopapp.NewController(s.configPath, username, "", zopapp.WithTTS(true), zopapp.WithSessionDir(sessionDir))
+		// The request context bounds the build: when the client goes away,
+		// listing models and connecting MCP servers stops instead of finishing
+		// work nobody will use (the deferred cleanup closes the partial build).
+		ctrl, buildErr = zopapp.NewControllerContext(r.Context(), s.configPath, username, "", zopapp.WithTTS(true), zopapp.WithSessionDir(sessionDir))
 		if buildErr == nil {
 			break
 		}
@@ -187,6 +205,13 @@ func (s *Server) buildControllerAsLeader(r *http.Request, token, username string
 	}
 
 	s.ctrlMu.Lock()
+	if s.shuttingDown {
+		// Shutdown already drained (and closed) the controller map. Publishing
+		// now would hand out a controller nobody will ever close, so leave it
+		// to the deferred cleanup instead.
+		s.ctrlMu.Unlock()
+		return nil, errServerShuttingDown
+	}
 	if existing, ok := s.controllers[token]; ok && existing.ctrl != nil {
 		// Defensive: someone published for this token meanwhile. Keep theirs;
 		// the deferred cleanup closes ours.
@@ -202,18 +227,26 @@ func (s *Server) buildControllerAsLeader(r *http.Request, token, username string
 	return uc, nil
 }
 
-// reapControllersLocked closes and removes controllers whose web session is
-// gone (expired or deleted), so abandoned sessions do not leak controllers,
-// TTS engines, and MCP clients. GetSession deletes expired sessions as a side
-// effect; calling it here is safe under ctrlMu because UserStore has its own
-// mutex.
-func (s *Server) reapControllersLocked() {
+// reapControllers closes and removes controllers whose web session is gone
+// (expired or deleted), so abandoned sessions do not leak controllers, TTS
+// engines, and MCP clients. GetSession deletes expired sessions as a side
+// effect; calling it is safe because UserStore has its own mutex.
+//
+// It must be called WITHOUT ctrlMu held (it takes the lock itself), and the
+// controllers are detached under ctrlMu then CLOSED after it is released: Close
+// tears down MCP child processes and a TTS engine, which must not run while
+// every other request waits for ctrlMu (ding-c79b784d).
+func (s *Server) reapControllers() {
+	s.ctrlMu.Lock()
+	var reaped []*userController
 	for token, uc := range s.controllers {
-		if s.userStore.GetSession(token) == nil && uc.ctrl != nil {
-			_ = uc.ctrl.Close()
+		if s.userStore.GetSession(token) == nil {
+			reaped = append(reaped, uc)
 			delete(s.controllers, token)
 		}
 	}
+	s.ctrlMu.Unlock()
+	closeUserControllers(reaped)
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {

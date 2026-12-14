@@ -448,9 +448,8 @@ func TestReloadProviderClosesPreviousMCPClients(t *testing.T) {
 
 	ctrl.mu.Lock()
 	ctrl.mcpClients = []*mcp.Client{oldClient}
-	err = ctrl.reloadProviderLocked()
 	ctrl.mu.Unlock()
-	require.NoError(t, err)
+	require.NoError(t, ctrl.ReloadConfig())
 
 	// The previous provider load's clients must have been released.
 	_, err = oldClient.ListTools(context.Background())

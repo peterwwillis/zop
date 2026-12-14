@@ -25,6 +25,11 @@ const (
 	defaultWhisperModelFilename = "ggml-base.en.bin"
 )
 
+// newTTSSpeaker builds the TTS speaker. It is a variable so tests can inject a
+// double: the real constructor loads a model of hundreds of megabytes, which a
+// lifecycle test does not need (ding-c79b784d).
+var newTTSSpeaker = tts.NewSpeaker
+
 // ErrSendInProgress is returned by SendPrompt when another prompt is already
 // being processed on this controller. Session and agent mutators wrap it too:
 // they refuse to change the active session while one of its turns is
@@ -78,6 +83,9 @@ type Controller struct {
 	ttsEnabled     bool
 	mcpClients     []*mcp.Client
 	sessionDir     string // optional override for chat session storage dir
+	// closed records that Close already released the controller's resources,
+	// so a second Close is a no-op instead of a double close.
+	closed bool
 }
 
 // ControllerOption configures a Controller during creation.
@@ -100,7 +108,34 @@ func WithSessionDir(dir string) ControllerOption {
 }
 
 // NewController loads configuration and prepares a provider instance.
+//
+// Construction is bounded by defaultControllerBuildTimeout; use
+// NewControllerContext to also cancel it when the caller goes away.
 func NewController(configPath, sessionName, agentName string, opts ...ControllerOption) (*Controller, error) {
+	return NewControllerContext(context.Background(), configPath, sessionName, agentName, opts...)
+}
+
+// NewControllerContext is NewController with a caller context. Cancelling ctx
+// aborts the build (model listing, MCP connects) instead of finishing work the
+// caller no longer wants.
+//
+// On every error return the controller releases what it already built (TTS
+// speaker, session manager, MCP clients). Callers therefore must NOT close the
+// returned controller on a nil-controller error, and must close it when the
+// error is nil.
+func NewControllerContext(ctx context.Context, configPath, sessionName, agentName string, opts ...ControllerOption) (*Controller, error) {
+	return buildController(ctx, configPath, sessionName, agentName, opts...)
+}
+
+// buildController is the body of NewControllerContext. The named error return
+// feeds the deferred cleanup that releases partially built resources.
+func buildController(ctx context.Context, configPath, sessionName, agentName string, opts ...ControllerOption) (_ *Controller, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	buildCtx, cancel := context.WithTimeout(ctx, defaultControllerBuildTimeout)
+	defer cancel()
+
 	if configPath == "" {
 		configPath = config.DefaultConfigPath()
 	}
@@ -149,14 +184,17 @@ func NewController(configPath, sessionName, agentName string, opts ...Controller
 		opt(ctrl)
 	}
 
-	if ctrl.ttsEnabled {
-		speaker, err := tts.NewSpeaker(cfg.TTS)
-		if err != nil {
-			// TTS is optional; log the error and continue without voice output.
-			fmt.Fprintf(os.Stderr, "[zop] TTS initialization failed: %v\n", err)
+	defer func() {
+		if err == nil {
+			return
 		}
-		ctrl.speaker = speaker
-	}
+		// A build that fails after a resource was created must release it: the
+		// caller gets (nil, err) and can never close the half-built controller,
+		// so its TTS engine and MCP child processes would leak (ding-c79b784d).
+		_ = ctrl.Close()
+	}()
+
+	ctrl.initSpeaker()
 
 	// Derive session directory from config directory if we have a path.
 	// This ensures portability (e.g. on Android) where we want everything
@@ -174,10 +212,32 @@ func NewController(configPath, sessionName, agentName string, opts ...Controller
 	}
 	ctrl.sessionMgr = sessionMgr
 
-	if err := ctrl.reloadProviderLocked(); err != nil {
+	// The provider runtime performs network I/O; it is built before the
+	// controller is shared, so no lock is needed yet.
+	rt, err := buildRuntime(buildCtx, ctrl.cfg, ctrl.configPath, ctrl.agentName)
+	if err != nil {
+		return nil, err
+	}
+	ctrl.installRuntimeLocked(rt)
+
+	err = ctrl.loadHistoryLocked()
+	if err != nil {
 		return nil, err
 	}
 	return ctrl, nil
+}
+
+// initSpeaker builds the TTS speaker when voice output was requested. TTS is
+// optional: a failure is logged and the controller keeps running without it.
+func (c *Controller) initSpeaker() {
+	if !c.ttsEnabled {
+		return
+	}
+	speaker, err := newTTSSpeaker(c.cfg.TTS)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[zop] TTS initialization failed: %v\n", err)
+	}
+	c.speaker = speaker
 }
 
 // ConfigPath returns the active config file path.
@@ -219,55 +279,78 @@ func (c *Controller) SetProvider(p provider.Provider) {
 }
 
 // SetProviderByName switches the active provider by name and reloads the provider instance.
+//
+// The provider is built and its model list fetched BEFORE c.mu is taken: both
+// touch the network, and holding the controller lock across it stalled every
+// other request on the same controller (ding-c79b784d).
 func (c *Controller) SetProviderByName(name string) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	cfg := cloneConfigLocked(c.cfg)
+	agentName := c.agentName
+	c.mu.Unlock()
 
-	prov, err := provider.NewProvider(name, c.cfg)
+	prov, err := provider.NewProvider(name, cfg)
 	if err != nil {
 		return err
 	}
-	provCfg, err := c.cfg.GetProvider(name)
+	provCfg, err := cfg.GetProvider(name)
 	if err != nil {
 		return err
 	}
-	agent, err := c.cfg.GetAgent(c.agentName)
+	agent, err := cfg.GetAgent(agentName)
 	if err != nil {
 		return err
 	}
 
 	// Resolve model against the NEW provider's model list so the switcher
 	// does not leave a stale model config from the previous provider (M13).
-	var availableModels []string
-	if models, err := prov.ListModels(context.Background()); err == nil {
-		for _, m := range models {
-			availableModels = append(availableModels, m.ID)
-		}
-	}
-	modelCfg, err := c.cfg.ResolveModel(agent.Model, availableModels)
+	modelCfg, err := cfg.ResolveModel(agent.Model, listModelIDs(context.Background(), prov))
 	if err != nil {
 		return err
 	}
 
+	// Publish only after everything succeeded, so a failure cannot leave the
+	// controller with a new provider and a stale model.
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.prov = prov
 	c.providerConfig = provCfg
 	c.modelConfig = modelCfg
 	c.modelKey = agent.Model
 	// Record the switch in the in-memory agent record as well: the provider
-	// name readers (CurrentProviderName, Config) and every later reload resolve
-	// it from there, so a stale entry silently reverts the switch
+	// name readers (CurrentProviderName, Config) and every later reload
+	// resolve it from there, so a stale entry silently reverts the switch
 	// (ding-51daebc7).
 	agent.Provider = name
 	c.cfg.Agents[c.agentName] = agent
+	// Re-render the prompt from the updated in-memory state: templates
+	// reading .Agent or .Model must not keep pre-switch values. Rendering is
+	// pure string work - no network runs under c.mu (ding-c79b784d).
 	return c.refreshSystemPromptLocked()
 }
 
 // SetModel overrides the current model configuration.
+//
+// Listing the provider's models happens BEFORE c.mu is taken (see
+// SetProviderByName).
 func (c *Controller) SetModel(modelName string) error {
+	c.mu.Lock()
+	cfg := cloneConfigLocked(c.cfg)
+	prov := c.prov
+	c.mu.Unlock()
+
+	modelIDs := listModelIDs(context.Background(), prov)
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.modelConfig = c.resolveModelLocked(modelName)
+	modelCfg, err := cfg.ResolveModel(modelName, modelIDs)
+	if err != nil {
+		// An unresolvable name still switches: fall back to the literal model
+		// ID with generation defaults, never zero values.
+		modelCfg = config.DefaultModelConfig(modelName)
+	}
+	c.modelConfig = modelCfg
 	c.modelKey = modelName
 	// Record the switch in the in-memory agent record so a later reload or
 	// session change keeps it (ding-51daebc7).
@@ -280,26 +363,6 @@ func (c *Controller) SetModel(modelName string) error {
 	// A system prompt template can read .Model, so the switch must re-render
 	// the prompt instead of leaving the previous model's prompt in place.
 	return c.refreshSystemPromptLocked()
-}
-
-// resolveModelLocked resolves a model name against the current provider's
-// model list. When the provider cannot list models, or the name matches no
-// entry, the name is used as the literal model ID (with generation defaults,
-// not zero values). Caller must hold c.mu.
-func (c *Controller) resolveModelLocked(modelName string) config.ModelConfig {
-	availableModels, err := c.prov.ListModels(context.Background())
-	if err != nil {
-		return config.DefaultModelConfig(modelName)
-	}
-	modelIDs := make([]string, 0, len(availableModels))
-	for _, m := range availableModels {
-		modelIDs = append(modelIDs, m.ID)
-	}
-	modelCfg, err := c.cfg.ResolveModel(modelName, modelIDs)
-	if err != nil {
-		return config.DefaultModelConfig(modelName)
-	}
-	return modelCfg
 }
 
 // refreshSystemPromptLocked re-resolves and re-renders the system prompt from
@@ -477,6 +540,13 @@ func (c *Controller) Messages() []provider.Message {
 }
 
 // ReloadConfig reloads config from disk and refreshes the provider.
+//
+// Reading the config, loading the TTS engine, listing provider models, and
+// connecting MCP servers all happen BEFORE c.mu is taken: they are slow (the
+// TTS engine alone loads a model of hundreds of megabytes) and the old code
+// held the controller lock across every one of them (ding-c79b784d). The new
+// state is installed atomically afterwards; the resources it replaced are
+// closed outside the lock.
 func (c *Controller) ReloadConfig() error {
 	release, err := c.tryBeginCurrentSessionMutation("reload config")
 	if err != nil {
@@ -485,17 +555,20 @@ func (c *Controller) ReloadConfig() error {
 	defer release()
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	configPath := c.configPath
+	oldAgent := c.agentName
+	ttsEnabled := c.ttsEnabled
+	c.mu.Unlock()
 
-	cfg, err := config.Load(c.configPath)
+	cfg, err := config.Load(configPath)
 	if err != nil {
 		return err
 	}
 
 	// Build the new speaker BEFORE closing the old one so a failure leaves
 	// the working speaker installed (M13).
-	speaker, spErr := tts.NewSpeaker(cfg.TTS)
-	if spErr != nil && c.ttsEnabled {
+	speaker, spErr := newTTSSpeaker(cfg.TTS)
+	if spErr != nil && ttsEnabled {
 		return fmt.Errorf("re-initializing TTS speaker: %w", spErr)
 	}
 	if spErr != nil {
@@ -503,23 +576,42 @@ func (c *Controller) ReloadConfig() error {
 		fmt.Fprintf(os.Stderr, "[zop] TTS initialization failed: %v\n", spErr)
 	}
 
-	oldAgent := c.agentName
-	c.cfg = cfg
-	if _, ok := c.cfg.Agents[c.agentName]; !ok {
-		c.agentName = defaultAgentName(c.cfg)
-		if c.agentName != oldAgent {
-			c.stripAgentSuffixLocked(oldAgent)
-		}
+	// Resolve the agent the new config leaves us on before building the
+	// runtime: building for a removed agent cannot work.
+	newAgent := oldAgent
+	if _, ok := cfg.Agents[newAgent]; !ok {
+		newAgent = defaultAgentName(cfg)
 	}
 
-	// Swap in the new speaker only after everything above succeeded.
+	rt, err := buildRuntime(context.Background(), cfg, configPath, newAgent)
+	if err != nil {
+		// Nothing was installed: the fresh speaker has no owner, so release it
+		// instead of leaking a loaded engine.
+		if speaker != nil {
+			_ = speaker.Close()
+		}
+		return err
+	}
+
+	c.mu.Lock()
 	oldSpeaker := c.speaker
+	oldClients := c.installRuntimeLocked(rt)
+	c.cfg = cfg
+	c.agentName = newAgent
+	if newAgent != oldAgent {
+		c.stripAgentSuffixLocked(oldAgent)
+	}
 	c.speaker = speaker
+	err = c.loadHistoryLocked()
+	c.mu.Unlock()
+
+	// Resources replaced by this reload are closed OUTSIDE the lock: closing an
+	// MCP client tears down a child process and a speaker close can block.
 	if oldSpeaker != nil {
 		_ = oldSpeaker.Close()
 	}
-
-	return c.reloadProviderLocked()
+	closeMCPClients(oldClients)
+	return err
 }
 
 // SetAgent updates the active agent and refreshes the provider.
@@ -537,18 +629,35 @@ func (c *Controller) SetAgent(name string) error {
 	defer release()
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	if _, ok := c.cfg.Agents[name]; !ok {
+		c.mu.Unlock()
 		return fmt.Errorf("agent %q not found in config", name)
 	}
 	if c.agentName == name {
+		c.mu.Unlock()
 		return nil
 	}
 	oldAgent := c.agentName
+	cfg := cloneConfigLocked(c.cfg)
+	configPath := c.configPath
+	c.mu.Unlock()
+
+	// Build the new agent's runtime outside the lock: it lists models and
+	// connects MCP servers over the network (ding-c79b784d).
+	rt, err := buildRuntime(context.Background(), cfg, configPath, name)
+	if err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	oldClients := c.installRuntimeLocked(rt)
 	c.agentName = name
 	c.stripAgentSuffixLocked(oldAgent)
-	return c.reloadProviderLocked()
+	err = c.loadHistoryLocked()
+	c.mu.Unlock()
+
+	closeMCPClients(oldClients)
+	return err
 }
 
 // stripAgentSuffixLocked removes the given agent's suffix from sessionBase so
@@ -1054,109 +1163,42 @@ func (c *Controller) WaitSpeaker() error {
 	return nil
 }
 
-// Close releases controller resources: MCP clients, TTS speaker, and any
-// other held state. It closes everything even if some resources fail.
+// Close releases controller resources: MCP clients, TTS speaker, and any other
+// held state. It is idempotent and closes everything even if some resources
+// fail.
+//
+// The resource handles are detached under c.mu and closed AFTER the lock is
+// released: closing an MCP client tears down a child process, and a speaker
+// close can block, so neither may run while other callers wait for controller
+// state (ding-c79b784d).
 func (c *Controller) Close() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	clients := c.mcpClients
+	c.mcpClients = nil
+	speaker := c.speaker
+	c.speaker = nil
+	c.mu.Unlock()
 
 	var firstErr error
-	for _, client := range c.mcpClients {
+	for _, client := range clients {
+		if client == nil {
+			continue
+		}
 		if err := client.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	c.mcpClients = nil
-
-	if c.speaker != nil {
-		if err := c.speaker.Close(); err != nil && firstErr == nil {
+	if speaker != nil {
+		if err := speaker.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		c.speaker = nil
 	}
 	return firstErr
-}
-
-func (c *Controller) reloadProviderLocked() error {
-	// Release MCP clients from a previous provider load so repeated reloads
-	// do not leak stdio child processes / connections.
-	for _, client := range c.mcpClients {
-		_ = client.Close()
-	}
-	c.mcpClients = nil
-
-	agent, err := c.cfg.GetAgent(c.agentName)
-	if err != nil {
-		return err
-	}
-	prov, err := provider.New(c.agentName, c.cfg)
-	if err != nil {
-		return err
-	}
-
-	// Get available models from provider for regex matching
-	var availableModels []string
-	if models, err := prov.ListModels(context.Background()); err == nil {
-		for _, m := range models {
-			availableModels = append(availableModels, m.ID)
-		}
-	}
-
-	// Resolve model with regex matching
-	modelCfg, err := c.cfg.ResolveModel(agent.Model, availableModels)
-	if err != nil {
-		return err
-	}
-	provCfg, err := c.cfg.GetProvider(agent.Provider)
-
-	c.modelConfig = modelCfg
-	c.modelKey = agent.Model
-	c.providerConfig = provCfg
-	c.prov = prov
-	if err := c.refreshSystemPromptLocked(); err != nil {
-		return err
-	}
-
-	// Reload tools/MCP
-	c.toolRegistry = tool.NewRegistry()
-	policy := c.cfg.ToolPolicy
-	if agent.ToolPolicy != nil {
-		policy = *agent.ToolPolicy
-	}
-	c.toolsEnabled = !agent.DisableTools && !c.cfg.DisableTools && len(policy.AllowList) > 0
-
-	pc, err := tool.NewPolicyChecker(policy)
-	if err != nil {
-		return fmt.Errorf("invalid tool policy: %w", err)
-	}
-	c.toolRegistry.Register(&tool.RunCommandTool{
-		Policy: pc,
-	})
-	checker, err := tool.NewPolicyChecker(policy)
-	if err != nil {
-		return fmt.Errorf("invalid tool policy: %w", err)
-	}
-	for name, mcpCfg := range c.cfg.MCPServers {
-		mcpClient, err := mcp.NewClient(context.Background(), mcpCfg.URL, mcpCfg.Command, mcpCfg.Args...)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to connect to MCP server %q: %v\n", name, err)
-			continue
-		}
-		wrappers, err := mcp.WrapTools(context.Background(), mcpClient, checker)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to list tools for MCP server %q: %v\n", name, err)
-			// The client connected but yielded no tools; close it so it does
-			// not leak until the next reload or shutdown.
-			_ = mcpClient.Close()
-			continue
-		}
-		c.mcpClients = append(c.mcpClients, mcpClient)
-		for _, w := range wrappers {
-			c.toolRegistry.Register(w)
-		}
-	}
-
-	return c.loadHistoryLocked()
 }
 
 // loadHistoryLocked restores the transcript of the current session.

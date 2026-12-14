@@ -30,7 +30,7 @@ func newAnthropic(provCfg config.ProviderConfig) (*anthropicProvider, error) {
 	return &anthropicProvider{
 		apiKey:  provCfg.APIKey(),
 		baseURL: base,
-		client:  &http.Client{},
+		client:  NewHTTPClient(),
 	}, nil
 }
 
@@ -235,6 +235,9 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 }
 
 func (p *anthropicProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	ctx, cancel := WithModelListTimeout(ctx)
+	defer cancel()
+
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		p.baseURL+"/v1/models", nil)
 	if err != nil {
@@ -321,7 +324,7 @@ func (p *anthropicProvider) streamCompletion(ctx context.Context, body anthropic
 		switch event {
 		case "content_block_start":
 			var ev struct {
-				Index        int           `json:"index"`
+				Index        int            `json:"index"`
 				ContentBlock anthropicBlock `json:"content_block"`
 			}
 			if err := json.Unmarshal(payload, &ev); err != nil {

@@ -41,10 +41,14 @@ type Server struct {
 	controllers         map[string]*userController
 	pendingCtrls        map[string]*controllerBuild
 	ctrlMu              sync.Mutex
-	httpSrv             *http.Server
-	modelCache          map[string]modelCacheEntry
-	logManager          *LogManager
-	handler             http.Handler
+	// shuttingDown is set by Shutdown before the HTTP server is drained. Once
+	// set, no new controller is built or published: one published after the
+	// controller map was drained would never be closed.
+	shuttingDown bool
+	httpSrv      *http.Server
+	modelCache   map[string]modelCacheEntry
+	logManager   *LogManager
+	handler      http.Handler
 	// trustProxy makes clientKey honour X-Forwarded-For. Read once from
 	// ZOP_TRUST_PROXY when the server is created; off by default because the
 	// header is attacker-controlled unless a reverse proxy rewrites it.
@@ -149,27 +153,48 @@ func (s *Server) ListenAndServe() error {
 
 // Shutdown gracefully shuts down the HTTP server and releases every
 // per-session controller.
+//
+// Order matters (ding-c79b784d): the controllers stay open until the HTTP
+// server has drained, because a request that is still running (a streaming
+// chat turn, a TTS stream) holds a controller and would otherwise find its
+// speaker and MCP clients closed underneath it. Only after the drain are the
+// controllers detached and closed, outside ctrlMu.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.ctrlMu.Lock()
 	httpSrv := s.httpSrv
-	s.closeControllersLocked()
+	s.shuttingDown = true
 	s.ctrlMu.Unlock()
 
 	var err error
 	if httpSrv != nil {
 		err = httpSrv.Shutdown(ctx)
 	}
+
+	closeUserControllers(s.takeControllers())
 	return err
 }
 
-// closeControllers closes and forgets all per-session controllers; the caller
-// must hold ctrlMu.
-func (s *Server) closeControllersLocked() {
+// takeControllers detaches and returns every cached controller, so the caller
+// can close them without holding ctrlMu.
+func (s *Server) takeControllers() []*userController {
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
+	taken := make([]*userController, 0, len(s.controllers))
 	for token, uc := range s.controllers {
-		if uc.ctrl != nil {
+		taken = append(taken, uc)
+		delete(s.controllers, token)
+	}
+	return taken
+}
+
+// closeUserControllers closes controllers that are no longer reachable from the
+// server's maps. It must be called WITHOUT ctrlMu held: Close releases MCP child
+// processes and TTS engines and can block.
+func closeUserControllers(ucs []*userController) {
+	for _, uc := range ucs {
+		if uc != nil && uc.ctrl != nil {
 			_ = uc.ctrl.Close()
 		}
-		delete(s.controllers, token)
 	}
 }
 

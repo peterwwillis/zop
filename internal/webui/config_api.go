@@ -250,14 +250,17 @@ func (s *Server) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 
 	// Drop ALL cached controllers so every session rebuilds from the updated
 	// configuration; stale controllers would keep serving (and persisting
-	// changes from) the previous config.
+	// changes from) the previous config. Detach them under ctrlMu, close them
+	// after releasing it: Close tears down MCP child processes and a TTS engine
+	// (ding-c79b784d).
+	dropped := s.takeControllers()
 	s.ctrlMu.Lock()
-	s.closeControllersLocked()
 	// A provider change (base_url, api_key_env, ...) invalidates cached model
 	// lists; without this the /api/providers/{name}/models pickers keep
 	// serving the old list for up to the cache TTL.
 	s.modelCache = make(map[string]modelCacheEntry)
 	s.ctrlMu.Unlock()
+	closeUserControllers(dropped)
 
 	writeJSON(w, map[string]string{"status": "ok"})
 }

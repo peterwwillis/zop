@@ -28,7 +28,7 @@ func newGoogle(provCfg config.ProviderConfig) (*googleProvider, error) {
 	return &googleProvider{
 		apiKey:  provCfg.APIKey(),
 		baseURL: base,
-		client:  &http.Client{},
+		client:  NewHTTPClient(),
 	}, nil
 }
 
@@ -264,6 +264,9 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 }
 
 func (p *googleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	ctx, cancel := WithModelListTimeout(ctx)
+	defer cancel()
+
 	url := fmt.Sprintf("%s/v1beta/models", p.baseURL)
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

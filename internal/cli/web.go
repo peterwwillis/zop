@@ -1,14 +1,23 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"log"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	zopapp "github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/webui"
 )
+
+// webShutdownTimeout bounds the graceful shutdown of the web server.
+const webShutdownTimeout = 15 * time.Second
 
 func newWebCmd(gf *globalFlags) *cobra.Command {
 	var addr, logFile string
@@ -45,7 +54,35 @@ func newWebCmd(gf *globalFlags) *cobra.Command {
 			// On a fresh install the generated admin password is shown once, on
 			// the operator's terminal only.
 			server.PrintGeneratedPasswordNotice(operatorStderr)
-			return server.ListenAndServe()
+
+			// Serve until the operator stops us, then shut down in order: the
+			// HTTP server drains first (in-flight turns keep their controllers),
+			// and only then are the per-session controllers, this controller,
+			// and the log manager released by the deferred calls above. Without
+			// this the session controllers were never closed at all.
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			serveErr := make(chan error, 1)
+			go func() { serveErr <- server.ListenAndServe() }()
+
+			select {
+			case err := <-serveErr:
+				return err
+			case <-ctx.Done():
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), webShutdownTimeout)
+				defer cancel()
+				// A shutdown error means in-flight work outlived the grace
+				// period; the listener is closed either way, so report it and
+				// exit normally rather than making Ctrl-C look like a crash.
+				if shutdownErr := server.Shutdown(shutdownCtx); shutdownErr != nil {
+					log.Printf("[zop] web server shutdown: %v", shutdownErr)
+				}
+				if err := <-serveErr; err != nil && !errors.Is(err, context.Canceled) {
+					return err
+				}
+				return nil
+			}
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "address to listen on (use 0.0.0.0:8080 to expose to the network)")

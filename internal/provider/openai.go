@@ -34,7 +34,7 @@ func newOpenAICompatible(name string, provCfg config.ProviderConfig) (*openAICom
 	if provCfg.APIVersion != "" {
 		cfg.APIVersion = provCfg.APIVersion
 	}
-	cfg.HTTPClient = &http.Client{}
+	cfg.HTTPClient = NewHTTPClient()
 	return &openAICompatibleProvider{
 		name:       name,
 		client:     openai.NewClientWithConfig(cfg),
@@ -99,6 +99,11 @@ type ollamaTagsResponse struct {
 }
 
 func (p *openAICompatibleProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	// Bound the metadata call: an unreachable endpoint must not park the
+	// caller forever (ding-c79b784d).
+	ctx, cancel := WithModelListTimeout(ctx)
+	defer cancel()
+
 	// Ollama uses /api/tags instead of /v1/models. Detect it by provider
 	// name, the well-known port on any host (localhost, 127.0.0.1, docker
 	// hostnames, LAN IPs), or an "ollama" hostname.

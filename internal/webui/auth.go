@@ -548,16 +548,16 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if err == nil && cookie.Value != "" {
 		s.userStore.DeleteSession(cookie.Value)
 		s.ctrlMu.Lock()
-		if uc, ok := s.controllers[cookie.Value]; ok && uc.ctrl != nil {
-			_ = uc.ctrl.Close()
-		}
+		uc := s.controllers[cookie.Value]
 		delete(s.controllers, cookie.Value)
 		// Forget any in-flight controller build for this token so later
 		// requests cannot join a build nobody will use. The session is
 		// already gone, so a build that still finishes publishes a controller
-		// for a dead token and reapControllersLocked drops it on next use.
+		// for a dead token and reapControllers drops it on next use.
 		delete(s.pendingCtrls, cookie.Value)
 		s.ctrlMu.Unlock()
+		// Closed outside ctrlMu: Close tears down MCP child processes.
+		closeUserControllers([]*userController{uc})
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,

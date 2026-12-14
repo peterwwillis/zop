@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 
 	openai "github.com/sashabaranov/go-openai"
@@ -185,7 +184,7 @@ func newAzureEngine(providerName string, provCfg config.ProviderConfig) (Provide
 	if provCfg.APIVersion != "" {
 		clientCfg.APIVersion = provCfg.APIVersion
 	}
-	clientCfg.HTTPClient = &http.Client{}
+	clientCfg.HTTPClient = NewHTTPClient()
 	return &azureProvider{openAICompatibleProvider: newAzureCompatible(providerName, provCfg, clientCfg)}, nil
 }
 
