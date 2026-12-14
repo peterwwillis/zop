@@ -77,18 +77,49 @@ test('renderMarkdown joins single newlines with <br>', () => {
 
 test('renderMarkdown keeps fenced code verbatim and escaped', () => {
   // The fenced block is a single placeholder: no <br>, no <strong>, and the
-  // fence markers themselves are removed. (The content keeps the newline that
-  // preceded the closing fence.)
+  // fence markers themselves are removed. The newline that preceded the
+  // closing fence belongs to the fence and is trimmed, so no blank line is
+  // rendered at the end of the block.
   assert.equal(
     renderMarkdown('```js\nconst a = 1 < 2 && 3 > 2;\n```'),
-    '<pre><code>const a = 1 &lt; 2 &amp;&amp; 3 &gt; 2;\n</code></pre>'
+    '<pre><code>const a = 1 &lt; 2 &amp;&amp; 3 &gt; 2;</code></pre>'
   );
-  assert.equal(renderMarkdown('```\n# not a heading\n```'), '<pre><code># not a heading\n</code></pre>');
+  assert.equal(renderMarkdown('```\n# not a heading\n```'), '<pre><code># not a heading</code></pre>');
+});
+
+test('renderMarkdown trims exactly one trailing newline from a fenced block', () => {
+  // One newline is the fence separator; a second one is an intentional blank
+  // line in the code and must survive.
+  assert.equal(renderMarkdown('```\na\n\n```'), '<pre><code>a\n</code></pre>');
+  assert.equal(renderMarkdown('```\na\n```'), '<pre><code>a</code></pre>');
+  // An unclosed fence ending in a newline is trimmed the same way.
+  assert.equal(renderMarkdown('```\na\n'), '<pre><code>a</code></pre>');
+  // A one-line block has no separator to trim.
+  assert.equal(renderMarkdown('```\na```'), '<pre><code>a</code></pre>');
 });
 
 test('renderMarkdown escapes inline code content', () => {
   assert.equal(renderMarkdown('`<b>`'), '<code>&lt;b&gt;</code>');
   assert.equal(renderMarkdown('`a & b`'), '<code>a &amp; b</code>');
+});
+
+test('renderMarkdown leaves inline code unformatted', () => {
+  // Regression: the emphasis passes ran after the <code> wrapper was built,
+  // so the source `a *b* c` rendered <em> inside the code span.
+  assert.equal(renderMarkdown('a `b *c* d` e'), 'a <code>b *c* d</code> e');
+  assert.equal(renderMarkdown('`**x**`'), '<code>**x**</code>');
+  assert.equal(renderMarkdown('`__x__`'), '<code>__x__</code>');
+  assert.equal(renderMarkdown('`_x_`'), '<code>_x_</code>');
+  // Headings, list bullets and quotes inside inline code stay literal text.
+  assert.equal(renderMarkdown('`# not a heading`'), '<code># not a heading</code>');
+  assert.equal(renderMarkdown('run `-v -x` now'), 'run <code>-v -x</code> now');
+});
+
+test('renderMarkdown does not build links or emphasis across code spans', () => {
+  const link = renderMarkdown('`[x](https://example.com)`');
+  assert.equal(link, '<code>[x](https://example.com)</code>');
+  // Code on both sides of real emphasis still formats the emphasis.
+  assert.equal(renderMarkdown('`a *b*` and *c*'), '<code>a *b*</code> and <em>c</em>');
 });
 
 test('renderMarkdown escapes raw HTML from assistant output', () => {
@@ -213,6 +244,24 @@ test('createSSEParser does not dispatch empty events', () => {
   assert.deepEqual(events, []);
 });
 
+test('createSSEParser drops a partial final line before flush (documented contract)', () => {
+  // push() only processes complete lines. A stream that stops mid-line leaves
+  // that line in the buffer, so flush() dispatches the event accumulated so
+  // far without it. The Go server always ends an event with a blank line
+  // (sseWriter.WriteEvent), so a real stream never ends mid-line; this test
+  // pins the behaviour on purpose instead of leaving it implicit.
+  const { events, parser } = collect();
+  parser.push('event: chunk\ndata: tail');
+  parser.flush();
+  assert.deepEqual(events, [['chunk', '']]);
+
+  // Same line with the closing newline: parsed, nothing is lost.
+  const withNewline = collect();
+  withNewline.parser.push('event: chunk\ndata: tail\n');
+  withNewline.parser.flush();
+  assert.deepEqual(withNewline.events, [['chunk', 'tail']]);
+});
+
 test('createSSEParser flush dispatches a complete last line with no blank line', () => {
   const { events, parser } = collect();
   parser.push('event: chunk\ndata: tail\n');
@@ -303,6 +352,18 @@ test('performSessionMove unfiles for a blank or "none" choice', async () => {
     assert.deepEqual(f.calls.map(c => c.url), ['/api/sessions/chat1/move'], 'choice ' + JSON.stringify(choice));
     assert.deepEqual(f.calls.map(c => c.body), [{ folder: '' }], 'choice ' + JSON.stringify(choice));
   }
+});
+
+test('performSessionMove accepts the bracketed option the prompt displays', async () => {
+  // The prompt offers "[work] [none] [new]"; typing "[work]" verbatim must
+  // move into "work", not create a folder named "[work]" (ding-57ccaa3a d).
+  const bracketed = fakeFetch([okResponse(), okResponse()]);
+  await performSessionMove('chat1', '[work]', { fetch: bracketed.impl, describeError });
+  assert.deepEqual(bracketed.calls.map(c => c.body), [{ name: 'work' }, { folder: 'work' }]);
+
+  const none = fakeFetch([okResponse()]);
+  await performSessionMove('chat1', ' [none] ', { fetch: none.impl, describeError });
+  assert.deepEqual(none.calls.map(c => c.body), [{ folder: '' }]);
 });
 
 test('performSessionMove falls back to the step description without a server message', async () => {
@@ -398,6 +459,20 @@ test('app-lib.js exports window.ZopLib in a browser-shaped context', () => {
     assert.equal(typeof sandbox.ZopLib[name], 'function', name + ' missing from window.ZopLib');
   }
   assert.ok(!('ZopLib' in globalThis), 'loading in the browser context must not leak into the test global');
+});
+
+test('index.html gives every icon-only button an accessible name', () => {
+  // Icon-only buttons (+, ⚙, 🎤, 🔈, ■, ×) carry only a title attribute,
+  // which screen readers do not announce reliably. Every button must have
+  // either visible text or an aria-label.
+  const here = fileURLToPath(new URL('.', import.meta.url));
+  const html = readFileSync(here + '../static/index.html', 'utf8');
+  const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+  assert.ok(buttons.length > 5, 'found only ' + buttons.length + ' buttons');
+  const unnamed = buttons
+    .filter(([, attrs, inner]) => !/aria-label=/.test(attrs) && !/[A-Za-z]/.test(inner.replace(/<[^>]*>/g, '')))
+    .map(([, attrs]) => attrs.trim());
+  assert.deepEqual(unnamed, [], 'icon-only buttons need an aria-label: ' + JSON.stringify(unnamed));
 });
 
 test('index.html loads app-lib.js before app.js', () => {

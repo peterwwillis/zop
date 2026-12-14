@@ -28,6 +28,7 @@
   }
 
   const mdRenderBlock = '\u0000MDZOPBLOCK';
+  const mdInlineCode = '\u0000MDZOPCODE';
 
   // renderMarkdown converts assistant markdown to safe HTML. All non-code
   // text is HTML-escaped first; link targets are restricted to http(s).
@@ -35,9 +36,21 @@
     // Pull fenced code blocks out first so their contents are never
     // formatted, then restore them verbatim (escaped) at the end.
     const blocks = [];
+    const codeSpans = [];
     text = String(text).replace(/```\w*\n?[\s\S]*?(?:```|$)/g, m => {
-      blocks.push('<pre><code>' + escapeHtml(m.replace(/^```\w*\n?/, '').replace(/```$/, '')) + '</code></pre>');
+      // Exactly one trailing newline belongs to the fence: keeping it left a
+      // blank line at the end of every block.
+      blocks.push('<pre><code>' + escapeHtml(m.replace(/^```\w*\n?/, '').replace(/```$/, '').replace(/\n$/, '')) + '</code></pre>');
       return mdRenderBlock + (blocks.length - 1) + '\u0000';
+    });
+
+    // Inline code spans become placeholders BEFORE escaping so the emphasis
+    // and link passes below cannot reach inside them: without this, the
+    // source `a *b* c` rendered <em>b</em> inside the <code>. Inline code is
+    // escaped here and restored verbatim, the same way fenced blocks are.
+    text = text.replace(/`([^`\n]+)`/g, (m, code) => {
+      codeSpans.push('<code>' + escapeHtml(code) + '</code>');
+      return mdInlineCode + (codeSpans.length - 1) + '\u0000';
     });
 
     let html = escapeHtml(text)
@@ -50,7 +63,6 @@
       .replace(/^&gt;\s?(.+)$/gm, '<blockquote>$1</blockquote>')
       .replace(/^\s*[-*+]\s+(.+)$/gm, '<li>$1</li>')
       .replace(/^\s*\d+\.\s+(.+)$/gm, '<li>$1</li>')
-      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
       .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
       .replace(/(^|[^*\w])\*([^*\n]+)\*/g, '$1<em>$2</em>')
@@ -81,7 +93,9 @@
       .replace(/<ul><br>/g, '<ul>')
       .replace(/<br><\/ul>/g, '</ul>');
 
-    // Restore code block placeholders last (their content contains newlines).
+    // Restore the code placeholders last: their content is verbatim and the
+    // block content contains newlines that must not become <br>.
+    html = html.replace(new RegExp(mdInlineCode + '(\\d+)\\u0000', 'g'), (_, i) => codeSpans[+i]);
     html = html.replace(new RegExp(mdRenderBlock + '(\\d+)\\u0000', 'g'), (_, i) => blocks[+i]);
     return html;
   }
@@ -129,6 +143,15 @@
   // join with "\n", `event:` sets the name, `:` lines are comments keepalives.
   // push() takes decoded chunks of any size; flush() dispatches whatever is
   // buffered once the stream ends.
+  //
+  // Contract, deliberately fixed here rather than changed: push() only acts on
+  // COMPLETE lines, so a stream that stops mid-line (no closing "\n") leaves
+  // that last line unparsed and flush() dispatches only the event accumulated
+  // so far - the partial line is dropped. The Go server always terminates an
+  // event with a blank line (sseWriter.WriteEvent writes "event:"/"data:"
+  // lines and then a bare "\n"), so a real stream never ends mid-line and the
+  // drop cannot lose data. jsdoc: "createSSEParser drops a partial final line"
+  // is pinned by a test in jstests/app-lib.test.mjs.
   function createSSEParser(onEvent) {
     let buffer = '';
     let eventName = '';
@@ -180,7 +203,13 @@
   async function performSessionMove(session, folderChoice, deps) {
     const doFetch = (deps && deps.fetch) || fetch;
     const describeError = (deps && deps.describeError) || ((res, fallback) => fallback);
-    const name = String(folderChoice === null || folderChoice === undefined ? '' : folderChoice).trim();
+    // The prompt lists the folders as "[work] [none] [new]"; accept the
+    // bracketed form verbatim so typing what the prompt shows does not create
+    // a folder literally named "[work]" (ding-57ccaa3a d).
+    const name = String(folderChoice === null || folderChoice === undefined ? '' : folderChoice)
+      .trim()
+      .replace(/^\[(.*)\]$/, '$1')
+      .trim();
     const moveURL = '/api/sessions/' + encodeURIComponent(session) + '/move';
     const unfiled = name === '' || name.toLowerCase() === 'none';
     const requests = unfiled

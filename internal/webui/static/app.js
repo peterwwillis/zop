@@ -5,7 +5,6 @@
   // unit tested with node --test; see internal/webui/jstests/.
   const lib = window.ZopLib;
   const escapeHtml = lib.escapeHtml;
-  const renderMarkdown = lib.renderMarkdown;
   const splitTextForSpeech = lib.splitTextForSpeech;
   const populateSelect = lib.populateSelect;
 
@@ -27,13 +26,13 @@
   const messageInput = document.getElementById('message-input');
   const sendBtn = document.getElementById('send-btn');
   const messagesEl = document.getElementById('messages');
-const agentSelect = document.getElementById('agent-select');
-const modelSelect = document.getElementById('model-select');
-const providerSelect = document.getElementById('provider-select');
-const modeToggle = document.getElementById('mode-toggle');
-const agentControls = document.getElementById('agent-controls');
-const manualControls = document.getElementById('manual-controls');
-const manualControlsModel = document.getElementById('manual-controls-model');
+  const agentSelect = document.getElementById('agent-select');
+  const modelSelect = document.getElementById('model-select');
+  const providerSelect = document.getElementById('provider-select');
+  const modeToggle = document.getElementById('mode-toggle');
+  const agentControls = document.getElementById('agent-controls');
+  const manualControls = document.getElementById('manual-controls');
+  const manualControlsModel = document.getElementById('manual-controls-model');
   const chatTitle = document.getElementById('chat-title');
   const toolsBtn = document.getElementById('tools-btn');
   const toolsDropdown = document.getElementById('tools-dropdown');
@@ -55,7 +54,6 @@ const manualControlsModel = document.getElementById('manual-controls-model');
   let isSending = false;
   let currentSettings = {};
   let fullConfig = {};
-  let activeRec = null;
   let logPollInterval = null;
   let ttsAutoEnabled = false;
   let currentAbortCtrl = null;
@@ -350,11 +348,17 @@ const manualControlsModel = document.getElementById('manual-controls-model');
       return;
     }
     try {
-      await fetch('/api/sessions/' + encodeURIComponent(name) + '/switch', {
+      const res = await fetch('/api/sessions/' + encodeURIComponent(name) + '/switch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name })
       });
+      // A refused switch (e.g. the server rejects it mid-stream) must not look
+      // successful: keep the current title and messages and say why.
+      if (!res.ok) {
+        setStatus('Error switching session: ' + await apiError(res), 'error');
+        return;
+      }
       chatTitle.value = name;
       loadMessages();
       loadSessions();
@@ -419,13 +423,21 @@ const manualControlsModel = document.getElementById('manual-controls-model');
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled })
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        // The checkbox already shows the new state, so a silent return would
+        // claim tools were toggled when the server refused. Put it back.
+        setStatus('Error updating tools: ' + await apiError(res), 'error');
+        toolsDropdownToggle.checked = !enabled;
+        if (toolsToggleInSettings) toolsToggleInSettings.checked = !enabled;
+        return;
+      }
       const data = await res.json();
       currentSettings.tools_enabled = data.tools_enabled;
       toolsDropdownToggle.checked = !!data.tools_enabled;
       if (toolsToggleInSettings) toolsToggleInSettings.checked = !!data.tools_enabled;
     } catch (e) {
       console.error('setToolsEnabled', e);
+      setStatus('Error updating tools: ' + e.message, 'error');
     }
   }
 
