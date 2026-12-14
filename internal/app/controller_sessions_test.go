@@ -117,7 +117,11 @@ func TestRenameSessionMovesTranscriptAndSidecar(t *testing.T) {
 
 	src := ctrl.ResolveSessionName("with-meta")
 	require.NoError(t, ctrl.sessionMgr.Save(src, []provider.Message{{Role: "user", Content: "hello"}}))
-	require.NoError(t, ctrl.sessionMgr.SaveMetadata(src, chat.SessionMetadata{Agent: ctrl.ActiveAgent()}))
+	// Metadata sidecars are not part of the transcript seam (the controller
+	// never writes them), so write one with a manager of the test's own.
+	store, err := chat.NewManager(dir)
+	require.NoError(t, err)
+	require.NoError(t, store.SaveMetadata(src, chat.SessionMetadata{Agent: ctrl.ActiveAgent()}))
 	require.FileExists(t, filepath.Join(dir, src+".meta.json"))
 
 	require.NoError(t, ctrl.RenameSession("with-meta", "renamed-meta"))

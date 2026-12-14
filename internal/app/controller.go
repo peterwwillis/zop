@@ -75,14 +75,17 @@ type Controller struct {
 	prov           provider.Provider
 	systemPrompt   string
 	messages       []provider.Message
-	sessionMgr     *chat.Manager
-	sessionBase    string
-	speaker        tts.Speaker
-	toolRegistry   *tool.Registry
-	toolsEnabled   bool
-	ttsEnabled     bool
-	mcpClients     []*mcp.Client
-	sessionDir     string // optional override for chat session storage dir
+	// sessionMgr persists transcripts (the transcriptStore seam); the real
+	// implementation is chat.Manager. sessionBase is the REQUESTED session
+	// name, which sessionNamer resolves to the stored, agent-suffixed name.
+	sessionMgr   transcriptStore
+	sessionBase  string
+	speaker      tts.Speaker
+	toolRegistry *tool.Registry
+	toolsEnabled bool
+	ttsEnabled   bool
+	mcpClients   []*mcp.Client
+	sessionDir   string // optional override for chat session storage dir
 	// closed records that Close already released the controller's resources,
 	// so a second Close is a no-op instead of a double close.
 	closed bool
@@ -139,10 +142,6 @@ func buildController(ctx context.Context, configPath, sessionName, agentName str
 	if configPath == "" {
 		configPath = config.DefaultConfigPath()
 	}
-	if sessionName == "" {
-		sessionName = defaultSessionName
-	}
-
 	// For portability (e.g. on Android), set model paths relative to cache directory
 	// if they are not already overridden by environment variables.
 	if configPath != "" {
@@ -171,6 +170,8 @@ func buildController(ctx context.Context, configPath, sessionName, agentName str
 		agentName = defaultAgentName(cfg)
 	}
 
+	// An empty session name stays empty here: the sessionNamer turns it into
+	// the default session name, so "no name requested" has one owner.
 	ctrl := &Controller{
 		cfg:          cfg,
 		configPath:   configPath,
@@ -665,11 +666,8 @@ func (c *Controller) SetAgent(name string) error {
 // of compounding suffixes ("chat-default" + agent "coder" must become
 // "chat-coder", not "chat-default-coder"). It must be called with c.mu held.
 func (c *Controller) stripAgentSuffixLocked(agent string) {
-	if agent == "" || c.sessionBase == "" {
-		return
-	}
-	if base, ok := strings.CutSuffix(c.sessionBase, "-"+agent); ok && base != "" {
-		c.sessionBase = base
+	if namer, changed := c.namerLocked().dropAgentSuffix(agent); changed {
+		c.sessionBase = namer.base
 	}
 }
 
@@ -792,17 +790,7 @@ func (c *Controller) ResolveSessionName(name string) string {
 }
 
 func (c *Controller) resolveSessionNameLocked(name string) string {
-	suffixed := c.sessionNameLocked()
-	if name == c.sessionBase || name == suffixed {
-		return suffixed
-	}
-	if c.agentName != "" && !strings.HasSuffix(name, "-"+c.agentName) {
-		candidate := name + "-" + c.agentName
-		if chat.ValidateName(candidate) == nil {
-			return candidate
-		}
-	}
-	return name
+	return c.namerLocked().resolve(name)
 }
 
 // RenameSession renames a session file from old to new.
@@ -1026,6 +1014,9 @@ func (c *Controller) SendPromptWithStatus(ctx context.Context, prompt string, st
 	// transcript is adopted ONLY while the controller still points at that same
 	// session; after a switch the live state belongs to the new session and
 	// must not be replaced by this turn's history.
+	//
+	// The write goes through the snapshotted transcriptStore seam, so a test can
+	// drive the send path with a fake store instead of a filesystem.
 	commit := func(messages []provider.Message) error {
 		if sessionMgr != nil && sessionName != "" {
 			// Strip the system-role messages: the file must never carry a
@@ -1224,23 +1215,16 @@ func (c *Controller) loadHistoryLocked() error {
 	return nil
 }
 
+// namerLocked returns the session-naming rules for the current base name and
+// agent. Caller must hold c.mu.
+func (c *Controller) namerLocked() sessionNamer {
+	return newSessionNamer(c.sessionBase, c.agentName)
+}
+
+// sessionNameLocked returns the stored (agent-suffixed) name of the current
+// session. Caller must hold c.mu.
 func (c *Controller) sessionNameLocked() string {
-	base := c.sessionBase
-	if base == "" || chat.ValidateName(base) != nil {
-		base = defaultSessionName
-	}
-	if c.agentName == "" {
-		return base
-	}
-	suffix := "-" + c.agentName
-	if strings.HasSuffix(base, suffix) {
-		return base
-	}
-	candidate := base + suffix
-	if chat.ValidateName(candidate) != nil {
-		return base
-	}
-	return candidate
+	return c.namerLocked().stored()
 }
 
 func defaultAgentName(cfg *config.Config) string {
