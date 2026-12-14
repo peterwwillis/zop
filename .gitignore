@@ -1,4 +1,13 @@
 zop-*
+# Root-level binaries built in place: scripts/test-cli.sh (./zop),
+# scripts/build-test-image.sh / build.sh (./zop-test), tts-diagnostic.sh
+# (./zop-linux-amd64).
+/zop
+/zop-test
+
+# fyne-cross build output: APKs plus the intermediate per-arch trees (~54 MB).
+# Produced by `make android-apk`; rebuild it instead of committing it.
+fyne-cross/
 
 internal/whisper/whisper.cpp
 internal/tts/_lib
