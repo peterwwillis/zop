@@ -73,7 +73,8 @@ Variables the scripts read:
 | `ZOP_WEB_PORT` | `test-all.sh`, `test-e2e.sh` | Host port for the `zop web` under test |
 | `ZOP_TEST_LLM_URL`, `ZOP_TEST_MODEL` | `test-all.sh`, `test-integration.sh` | LLM endpoint/model for the integration pass |
 | `PLAYWRIGHT_WS_URI` | `test-all.sh`, `test-e2e.sh`, `playwright.config.ts` | Playwright browser server (`ws://host:port/path`) |
-| `PLAYWRIGHT_CONTAINER_NAME` | `test-all.sh`, `test-e2e.sh` | Container name to check for (`playwright`) |
+| `PLAYWRIGHT_CONTAINER_NAME` | `test-all.sh`, `test-e2e.sh` | Container name to check for (`playwright`; `start-playwright.sh` starts it as `zop-playwright`) |
+| `PLAYWRIGHT_DIR` | `start-playwright.sh` | Directory to start the browser server from (default: this checkout) |
 | `ZOP_E2E_DOCKER_CONTEXT`, `ZOP_E2E_NETWORK`, `ZOP_E2E_PLAYWRIGHT_WS`, `ZOP_E2E_WEB_PORT`, `ZOP_E2E_LLM_URL`, `ZOP_E2E_MODEL` | `test-playwright.sh` | Its own docker-compose style setup |
 
 `BUILD_TAGS` (default `whisper tts`) and `TEST_ARGS` are forwarded to the
@@ -220,7 +221,13 @@ to that value (the web UI does this on first login, or CI does it through
 ### Running the full suite locally
 
 ```bash
-bash scripts/start-playwright.sh      # starts the browser server from PLAYWRIGHT_DIR
+# Starts the browser server from docker-compose.test.yml (service zop-playwright)
+bash scripts/start-playwright.sh
+
+# The endpoint and container name the next two lines need:
+export PLAYWRIGHT_WS_URI=ws://localhost:9222/ws
+export PLAYWRIGHT_CONTAINER_NAME=zop-playwright
+
 make test-e2e                         # or: make test-playwright, which manages its own volumes
 ```
 
@@ -280,9 +287,14 @@ part of the Docker test image passes, because they need no C++ libraries.
 
 ---
 
-`scripts/start-playwright.sh` does `cd "${PLAYWRIGHT_DIR}"` and then runs
-`make up` (or `docker compose up -d`), so `PLAYWRIGHT_DIR` must name a directory
-that starts the Playwright browser server.
+`scripts/start-playwright.sh` runs
+`docker compose -f docker-compose.test.yml up -d zop-playwright`, i.e. it starts
+only the browser service of the test compose file (not the `zop-test` service).
+The compose file publishes the server's `/ws` path on host port 9222 and names
+the container `zop-playwright`, so `PLAYWRIGHT_WS_URI=ws://localhost:9222/ws` and
+`PLAYWRIGHT_CONTAINER_NAME=zop-playwright` match it. `PLAYWRIGHT_DIR` is only
+needed for a directory other than this checkout that starts a server itself
+through a compose file or a `make up` target.
 
 `scripts/test-e2e.sh` starts `zop web` in a container on `ZOP_DOCKER_NETWORK`,
 waits for `/api/health`, and runs `/playwright/run.sh` with the WebSocket URI
