@@ -253,18 +253,13 @@ func (c *Controller) SetProviderByName(name string) error {
 	c.providerConfig = provCfg
 	c.modelConfig = modelCfg
 	c.modelKey = agent.Model
-	c.systemPrompt = ""
-	tmplStr, err := c.resolveSystemPromptLocked()
-	if err != nil {
-		return err
-	}
-	if tmplStr != "" {
-		c.systemPrompt, err = c.executeTemplateLocked(tmplStr, "")
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	// Record the switch in the in-memory agent record as well: the provider
+	// name readers (CurrentProviderName, Config) and every later reload resolve
+	// it from there, so a stale entry silently reverts the switch
+	// (ding-51daebc7).
+	agent.Provider = name
+	c.cfg.Agents[c.agentName] = agent
+	return c.refreshSystemPromptLocked()
 }
 
 // SetModel overrides the current model configuration.
@@ -272,29 +267,55 @@ func (c *Controller) SetModel(modelName string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.modelConfig = c.resolveModelLocked(modelName)
+	c.modelKey = modelName
+	// Record the switch in the in-memory agent record so a later reload or
+	// session change keeps it (ding-51daebc7).
+	if c.cfg != nil {
+		if agent, err := c.cfg.GetAgent(c.agentName); err == nil {
+			agent.Model = modelName
+			c.cfg.Agents[c.agentName] = agent
+		}
+	}
+	// A system prompt template can read .Model, so the switch must re-render
+	// the prompt instead of leaving the previous model's prompt in place.
+	return c.refreshSystemPromptLocked()
+}
+
+// resolveModelLocked resolves a model name against the current provider's
+// model list. When the provider cannot list models, or the name matches no
+// entry, the name is used as the literal model ID (with generation defaults,
+// not zero values). Caller must hold c.mu.
+func (c *Controller) resolveModelLocked(modelName string) config.ModelConfig {
 	availableModels, err := c.prov.ListModels(context.Background())
 	if err != nil {
-		// If we can't list models, just use the name as the model ID
-		// (with generation defaults, not zero values).
-		c.modelConfig = config.DefaultModelConfig(modelName)
-		c.modelKey = modelName
-		return nil
+		return config.DefaultModelConfig(modelName)
 	}
-	var modelIDs []string
+	modelIDs := make([]string, 0, len(availableModels))
 	for _, m := range availableModels {
 		modelIDs = append(modelIDs, m.ID)
 	}
 	modelCfg, err := c.cfg.ResolveModel(modelName, modelIDs)
 	if err != nil {
-		// Fall back to using the model name as the literal model ID
-		// (with generation defaults, not zero values).
-		c.modelConfig = config.DefaultModelConfig(modelName)
-		c.modelKey = modelName
+		return config.DefaultModelConfig(modelName)
+	}
+	return modelCfg
+}
+
+// refreshSystemPromptLocked re-resolves and re-renders the system prompt from
+// the current agent and model state, so prompt templates that read .Agent or
+// .Model cannot keep showing pre-switch values. Caller must hold c.mu.
+func (c *Controller) refreshSystemPromptLocked() error {
+	c.systemPrompt = ""
+	tmplStr, err := c.resolveSystemPromptLocked()
+	if err != nil {
+		return err
+	}
+	if tmplStr == "" {
 		return nil
 	}
-	c.modelConfig = modelCfg
-	c.modelKey = modelName
-	return nil
+	c.systemPrompt, err = c.executeTemplateLocked(tmplStr, "")
+	return err
 }
 
 // CurrentModelName returns the current model ID.
@@ -1086,17 +1107,8 @@ func (c *Controller) reloadProviderLocked() error {
 	c.modelKey = agent.Model
 	c.providerConfig = provCfg
 	c.prov = prov
-	c.systemPrompt = ""
-
-	tmplStr, err := c.resolveSystemPromptLocked()
-	if err != nil {
+	if err := c.refreshSystemPromptLocked(); err != nil {
 		return err
-	}
-	if tmplStr != "" {
-		c.systemPrompt, err = c.executeTemplateLocked(tmplStr, "")
-		if err != nil {
-			return err
-		}
 	}
 
 	// Reload tools/MCP
