@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -18,7 +20,78 @@ type TemplateData struct {
 	Config *config.Config
 	Agent  config.AgentConfig
 	Model  config.ModelConfig
-	Env    map[string]string
+	// Env holds only the environment variables the config explicitly allows
+	// (config.PromptTemplatesConfig.AllowedEnv). Build it with TemplateEnv so
+	// a template cannot read the rest of the process environment.
+	Env map[string]string
+}
+
+// TemplateEnv returns the environment a prompt template may see: one entry per
+// variable named in the config's allowlist, and nothing else. A template that
+// reads any other variable renders the empty string (see executeTemplate, which
+// also warns about it).
+func TemplateEnv(cfg *config.Config) map[string]string {
+	if cfg == nil {
+		return map[string]string{}
+	}
+	allowed := cfg.PromptTemplates.AllowedEnv
+	env := make(map[string]string, len(allowed))
+	for _, name := range allowed {
+		env[name] = os.Getenv(name)
+	}
+	return env
+}
+
+// templateEnvRefs returns the environment variable names a template refers to
+// literally, either as {{.Env.NAME}} or as {{index .Env "NAME"}}. Names built
+// at render time (for example with printf) cannot be seen here; they still
+// render empty because Env only ever holds allowed entries.
+func templateEnvRefs(tmplStr string) []string {
+	var names []string
+	seen := make(map[string]struct{})
+	for _, match := range templateEnvRefPattern.FindAllStringSubmatch(tmplStr, -1) {
+		name := match[1]
+		if name == "" {
+			name = match[2]
+		}
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	return names
+}
+
+// templateEnvRefPattern matches both forms a template can read Env with:
+// field access ({{.Env.HOME}}) and index ({{index .Env "HOME"}}).
+var templateEnvRefPattern = regexp.MustCompile(`\.Env\.([A-Za-z_][A-Za-z0-9_]*)|index\s+\.Env\s+"([^"]+)"`)
+
+// blockedEnvWarned holds the variables already reported, so a system prompt
+// rendered on every turn warns once instead of on every turn.
+var blockedEnvWarned sync.Map
+
+// warnBlockedTemplateEnv reports a blocked reference. It is a variable so a
+// test can capture the warning instead of writing to stderr.
+var warnBlockedTemplateEnv = func(name string) {
+	fmt.Fprintf(os.Stderr, "[zop] warning: prompt template reads env var %q, which is not listed in [prompt_templates] allowed_env; it renders empty\n", name)
+}
+
+// warnBlockedEnvRefs logs one warning per blocked variable a template refers
+// to. A variable that is allowed, or not referenced at all, warns nothing.
+func warnBlockedEnvRefs(cfg *config.Config, tmplStr string) {
+	for _, name := range templateEnvRefs(tmplStr) {
+		if cfg.TemplateEnvAllowed(name) {
+			continue
+		}
+		if _, reported := blockedEnvWarned.LoadOrStore(name, struct{}{}); reported {
+			continue
+		}
+		warnBlockedTemplateEnv(name)
+	}
 }
 
 // promptState is an immutable snapshot of controller state needed for
@@ -142,16 +215,14 @@ func (st promptState) executeTemplate(tmplStr string, input string) (string, err
 		Config: st.cfg,
 		Agent:  agent,
 		Model:  st.modelCfg,
-		Env:    make(map[string]string),
+		Env:    TemplateEnv(st.cfg),
 	}
 
-	for _, env := range os.Environ() {
-		if i := strings.IndexByte(env, '='); i >= 0 {
-			data.Env[env[:i]] = env[i+1:]
-		}
-	}
+	warnBlockedEnvRefs(st.cfg, tmplStr)
 
-	tmpl, err := template.New("prompt").Funcs(TemplateFuncs()).Parse(tmplStr)
+	// missingkey=zero makes a variable outside the allowlist render as the
+	// empty string instead of Go's "<no value>" placeholder.
+	tmpl, err := template.New("prompt").Option("missingkey=zero").Funcs(TemplateFuncs()).Parse(tmplStr)
 	if err != nil {
 		return "", fmt.Errorf("parsing template: %w", err)
 	}

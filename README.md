@@ -219,7 +219,22 @@ The `engine` field supports:
 | `.Config` | Full config object |
 | `.Agent` | Agent configuration |
 | `.Model` | Model configuration |
-| `.Env` | Map of environment variables |
+| `.Env` | Map of the environment variables listed in `[prompt_templates] allowed_env` |
+
+**Environment access:**
+
+Templates must not be able to read the process environment: a template can come
+from an agent or a prompt file, and anything it renders is sent to the model.
+`.Env` therefore holds only the variables named in the config, and any other
+name renders as the empty string:
+
+```toml
+[prompt_templates]
+allowed_env = ["SHELL"]   # {{.Env.SHELL}} now works; every other name renders empty
+```
+
+The list is empty by default. A template that needs a value must declare it,
+and reading a variable that is not listed logs one warning per variable.
 
 **Template Functions:**
 | Function | Description |

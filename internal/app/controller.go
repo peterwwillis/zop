@@ -440,6 +440,12 @@ func cloneConfigLocked(cfg *config.Config) *config.Config {
 	for k, v := range cfg.MCPServers {
 		out.MCPServers[k] = v
 	}
+	// The template env allowlist is a slice, so the snapshot needs its own
+	// copy: templates render from the snapshot and must not observe a config
+	// swap half way through a turn.
+	if allowed := cfg.PromptTemplates.AllowedEnv; allowed != nil {
+		out.PromptTemplates.AllowedEnv = append([]string(nil), allowed...)
+	}
 	return &out
 }
 

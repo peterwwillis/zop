@@ -177,6 +177,33 @@ type TemplateConfig struct {
 	Aliases          []string `toml:"aliases"`
 }
 
+// PromptTemplatesConfig holds settings for prompt template rendering.
+//
+// Prompt templates run with the text an agent or user supplies, so a template
+// is untrusted input: it must not be able to read the process environment and
+// paste a credential into a prompt. Templates therefore see an .Env map that
+// contains only the variables named in AllowedEnv. The list is empty by
+// default, so a template that needs a value must declare it here.
+type PromptTemplatesConfig struct {
+	// AllowedEnv names the environment variables prompt templates may read
+	// through {{.Env.NAME}}. Everything else renders as the empty string.
+	AllowedEnv []string `toml:"allowed_env"`
+}
+
+// TemplateEnvAllowed reports whether prompt templates may read the named
+// environment variable. A nil config allows nothing.
+func (c *Config) TemplateEnvAllowed(name string) bool {
+	if c == nil || name == "" {
+		return false
+	}
+	for _, allowed := range c.PromptTemplates.AllowedEnv {
+		if allowed == name {
+			return true
+		}
+	}
+	return false
+}
+
 // TTSConfig holds settings for text-to-speech output.
 type TTSConfig struct {
 	ModelURL   string `toml:"model_url"`
@@ -201,14 +228,16 @@ func (t TTSConfig) SanitizeMarkdownEnabled() bool {
 
 // Config is the top-level configuration structure.
 type Config struct {
-	Agents       map[string]AgentConfig     `toml:"agents"`
-	Providers    map[string]ProviderConfig  `toml:"providers"`
-	Models       map[string]ModelConfig     `toml:"models"`
-	Templates    map[string]TemplateConfig  `toml:"templates"`
-	MCPServers   map[string]MCPServerConfig `toml:"mcp_servers"`
-	ToolPolicy   ToolPolicy                 `toml:"tool_policy"`
-	DisableTools bool                       `toml:"disable_tools"`
-	TTS          TTSConfig                  `toml:"tts"`
+	Agents     map[string]AgentConfig     `toml:"agents"`
+	Providers  map[string]ProviderConfig  `toml:"providers"`
+	Models     map[string]ModelConfig     `toml:"models"`
+	Templates  map[string]TemplateConfig  `toml:"templates"`
+	MCPServers map[string]MCPServerConfig `toml:"mcp_servers"`
+	ToolPolicy ToolPolicy                 `toml:"tool_policy"`
+
+	PromptTemplates PromptTemplatesConfig `toml:"prompt_templates"`
+	DisableTools    bool                  `toml:"disable_tools"`
+	TTS             TTSConfig             `toml:"tts"`
 }
 
 // ToolPolicy defines allowlist and denylist for tool calls.
@@ -346,6 +375,9 @@ func decodeConfigWithDefaults(data []byte) (*Config, error) {
 	if _, ok := raw["tts"]; ok {
 		cfg.TTS = TTSConfig{}
 	}
+	if _, ok := raw["prompt_templates"]; ok {
+		cfg.PromptTemplates = PromptTemplatesConfig{}
+	}
 	if _, ok := raw["disable_tools"]; ok {
 		cfg.DisableTools = false
 	}
@@ -416,6 +448,24 @@ func ValidateRaw(raw RawConfig) error {
 	return cfg.Validate()
 }
 
+// isEnvVarName reports whether name looks like an environment variable name.
+// The allowlist holds exact names, so an entry that cannot be an environment
+// variable is a typo that would silently expose nothing.
+func isEnvVarName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z'):
+		case r >= '0' && r <= '9' && i > 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // Validate cross-checks structural references in the config so obvious
 // misconfigurations surface at load time instead of as late runtime errors.
 // Every message names the offending entry and key.
@@ -461,6 +511,11 @@ func (c *Config) Validate() error {
 	for name, s := range c.MCPServers {
 		if s.URL == "" && s.Command == "" {
 			errs = append(errs, fmt.Sprintf("mcp server %q has neither url nor command", name))
+		}
+	}
+	for _, allowed := range c.PromptTemplates.AllowedEnv {
+		if !isEnvVarName(allowed) {
+			errs = append(errs, fmt.Sprintf("prompt_templates.allowed_env entry %q is not an environment variable name", allowed))
 		}
 	}
 	if len(errs) > 0 {

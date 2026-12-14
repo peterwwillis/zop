@@ -34,7 +34,19 @@ model    = "llama3"
 # Templates – reusable Go templates for system/user prompts
 # Data available: .Input, .Config, .Agent, .Model, .Env
 # Functions available: now, date, time, upper, lower, trim, indent
+#
+# .Env is an allowlist, not the whole environment: a template may only read
+# variables listed in [prompt_templates] allowed_env below.
 # ─────────────────────────────────────────────
+
+# Environment variables prompt templates may read through {{.Env.NAME}}.
+# Empty by default, so a template cannot read API keys or tokens. A template
+# that needs a value must name the variable here, for example the shipped
+# "shell" template needs: allowed_env = ["SHELL"]
+# Readable variables render their value; any other name renders as the
+# empty string and logs one warning.
+[prompt_templates]
+allowed_env = []
 
 [templates.expert]
 system_prompt = "You are an expert in your field. The current date is {{date}}."
