@@ -19,6 +19,7 @@ const {
   formatAssistantText,
   splitTextForSpeech,
   createSSEParser,
+  performSessionMove,
   populateSelect
 } = lib;
 
@@ -236,6 +237,88 @@ test('createSSEParser keeps the SSE contract used by Go sse_contract_test.go', (
   assert.deepEqual(events[0], ['chunk', 'hello world']);
 });
 
+// ── performSessionMove ────────────────────────────────────────────────────
+
+// fakeFetch records every call and replays scripted responses in order. An
+// unexpected extra request throws, so a wrong call count cannot pass silently.
+function fakeFetch(responses) {
+  const calls = [];
+  const impl = async (url, init) => {
+    calls.push({ url, init, body: init && init.body ? JSON.parse(init.body) : null });
+    const next = responses.shift();
+    if (!next) throw new Error('unexpected extra request: ' + url);
+    return next;
+  };
+  return { impl, calls };
+}
+
+const okResponse = () => ({ ok: true, status: 200, json: async () => ({ status: 'ok' }) });
+const failResponse = (status, error) => ({ ok: false, status, json: async () => ({ error }) });
+
+// Mirrors app.js apiError(): prefer the server message, fall back to the
+// caller's description of the failed step.
+const describeError = async (res, fallback) => {
+  const data = await res.json().catch(() => ({}));
+  return data.error || fallback;
+};
+
+test('performSessionMove rejects when the server refuses the move', async () => {
+  // Regression for ding-a300b7dd: the response check used to be started
+  // without `await`, so this promise resolved (UI says success) and the error
+  // escaped as an unhandled rejection.
+  const f = fakeFetch([failResponse(500, 'disk on fire')]);
+  await assert.rejects(
+    () => performSessionMove('chat1', 'none', { fetch: f.impl, describeError }),
+    /disk on fire/
+  );
+  assert.equal(f.calls.length, 1, 'exactly one request is sent before failing');
+});
+
+test('performSessionMove stops at a failed folder creation', async () => {
+  const f = fakeFetch([failResponse(400, 'folder name required')]);
+  await assert.rejects(
+    () => performSessionMove('chat1', 'work', { fetch: f.impl, describeError }),
+    /folder name required/
+  );
+  // The move must not be attempted when the folder could not be created.
+  assert.deepEqual(f.calls.map(c => c.url), ['/api/folders']);
+});
+
+test('performSessionMove creates the folder then moves the session', async () => {
+  const f = fakeFetch([okResponse(), okResponse()]);
+  await performSessionMove('chat 1', 'work', { fetch: f.impl, describeError });
+  assert.deepEqual(f.calls.map(c => c.url), [
+    '/api/folders',
+    '/api/sessions/chat%201/move'
+  ]);
+  assert.deepEqual(f.calls.map(c => c.body), [{ name: 'work' }, { folder: 'work' }]);
+  assert.equal(f.calls[0].init.method, 'POST');
+  assert.equal(f.calls[0].init.headers['Content-Type'], 'application/json');
+});
+
+test('performSessionMove unfiles for a blank or "none" choice', async () => {
+  for (const choice of ['none', '  ', 'NONE', '', null, undefined]) {
+    const f = fakeFetch([okResponse()]);
+    await performSessionMove('chat1', choice, { fetch: f.impl, describeError });
+    assert.deepEqual(f.calls.map(c => c.url), ['/api/sessions/chat1/move'], 'choice ' + JSON.stringify(choice));
+    assert.deepEqual(f.calls.map(c => c.body), [{ folder: '' }], 'choice ' + JSON.stringify(choice));
+  }
+});
+
+test('performSessionMove falls back to the step description without a server message', async () => {
+  const f = fakeFetch([{ ok: false, status: 503, json: async () => ({}) }]);
+  await assert.rejects(
+    () => performSessionMove('chat1', 'none', { fetch: f.impl, describeError }),
+    /Move failed \(503\)/
+  );
+  // Without an injected describeError the plain status message is used.
+  const g = fakeFetch([failResponse(503, 'ignored')]);
+  await assert.rejects(
+    () => performSessionMove('chat1', 'none', { fetch: g.impl }),
+    /Move failed \(503\)/
+  );
+});
+
 // ── populateSelect ────────────────────────────────────────────────────────
 
 test('populateSelect fills options and selects the requested item', () => {
@@ -311,7 +394,7 @@ test('app-lib.js exports window.ZopLib in a browser-shaped context', () => {
   vm.runInNewContext(src, sandbox);
   assert.equal(typeof sandbox.ZopLib, 'object');
   for (const name of ['escapeHtml', 'renderMarkdown', 'formatAssistantText',
-    'splitTextForSpeech', 'createSSEParser', 'populateSelect']) {
+    'splitTextForSpeech', 'createSSEParser', 'performSessionMove', 'populateSelect']) {
     assert.equal(typeof sandbox.ZopLib[name], 'function', name + ' missing from window.ZopLib');
   }
   assert.ok(!('ZopLib' in globalThis), 'loading in the browser context must not leak into the test global');

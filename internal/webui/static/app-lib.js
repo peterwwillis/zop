@@ -165,6 +165,42 @@
     };
   }
 
+  // performSessionMove files a session into a folder. A named folder is
+  // created first (the /api/folders POST is idempotent) so filing into a name
+  // the user typed always works; a blank choice or the "none" keyword only
+  // moves the session, which unfiles it.
+  //
+  // fetch and describeError are injected to keep this pure and testable.
+  // EVERY response is awaited and checked here and the first failure rejects
+  // with the server's message. This matters: `checkRes(await fetch(...))`
+  // without the `await` resolves the caller's promise, so the UI reports
+  // success and the rejection surfaces only as an unhandled promise
+  // rejection (ding-a300b7dd). The jstests/ "failed move" cases fail if that
+  // await ever goes missing again.
+  async function performSessionMove(session, folderChoice, deps) {
+    const doFetch = (deps && deps.fetch) || fetch;
+    const describeError = (deps && deps.describeError) || ((res, fallback) => fallback);
+    const name = String(folderChoice === null || folderChoice === undefined ? '' : folderChoice).trim();
+    const moveURL = '/api/sessions/' + encodeURIComponent(session) + '/move';
+    const unfiled = name === '' || name.toLowerCase() === 'none';
+    const requests = unfiled
+      ? [{ url: moveURL, what: 'Move', body: { folder: '' } }]
+      : [
+          { url: '/api/folders', what: 'Create folder', body: { name } },
+          { url: moveURL, what: 'Move', body: { folder: name } }
+        ];
+    for (const req of requests) {
+      const res = await doFetch(req.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body)
+      });
+      if (!res.ok) {
+        throw new Error(await describeError(res, req.what + ' failed (' + res.status + ')'));
+      }
+    }
+  }
+
   // populateSelect fills a <select> and restores the selection: an explicit
   // selection wins, otherwise the previous value is kept if still present.
   function populateSelect(select, items, selected) {
@@ -186,6 +222,7 @@
     formatAssistantText,
     splitTextForSpeech,
     createSSEParser,
+    performSessionMove,
     populateSelect
   };
 });

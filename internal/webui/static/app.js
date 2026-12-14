@@ -288,29 +288,12 @@ const manualControlsModel = document.getElementById('manual-controls-model');
     const options = folders.map(f => `[${f}]`).join(' ') + ' [none] [new]';
     const choice = prompt('Move "' + session + '" to folder: ' + options);
     if (!choice) return;
-    const folder = choice.trim();
     try {
-      const checkRes = async (res, what) => {
-        if (!res.ok) throw new Error(what + ' failed (' + res.status + ')');
-      };
-      if (folder === 'none' || folder === '') {
-        checkRes(await fetch('/api/sessions/' + encodeURIComponent(session) + '/move', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ folder: '' })
-        }), 'Move');
-      } else {
-        checkRes(await fetch('/api/folders', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: folder })
-        }), 'Create folder');
-        checkRes(await fetch('/api/sessions/' + encodeURIComponent(session) + '/move', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ folder })
-        }), 'Move');
-      }
+      setStatus('Moving session...', 'busy');
+      // Every response is awaited inside the helper, so a refused move lands
+      // in this catch block instead of an unhandled rejection (ding-a300b7dd).
+      await lib.performSessionMove(session, choice, { fetch: fetch, describeError: apiError });
+      setStatus('Ready', 'idle');
       loadSessions();
     } catch (e) {
       console.error('move session', e);
