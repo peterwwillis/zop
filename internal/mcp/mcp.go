@@ -45,11 +45,35 @@ func NewClient(ctx context.Context, url string, command string, args ...string) 
 		return nil, fmt.Errorf("either url or command must be provided for MCP client")
 	}
 
-	if err := c.Start(ctx); err != nil {
-		return nil, fmt.Errorf("starting mcp client: %w", err)
+	// From here on the client owns an open connection and possibly a child
+	// process, so a failure must release it before returning.
+	if err := startSession(ctx, c); err != nil {
+		return nil, err
 	}
 
-	// Initialize the client
+	return &Client{
+		mcpClient:  c,
+		serverInfo: info,
+	}, nil
+}
+
+// mcpSession is the part of *client.Client that NewClient drives. It is an
+// interface so the failure paths can be tested with a fake that records Close.
+type mcpSession interface {
+	Start(ctx context.Context) error
+	Initialize(ctx context.Context, req mcp.InitializeRequest) (*mcp.InitializeResult, error)
+	Close() error
+}
+
+// startSession starts s and runs the MCP handshake. Every error return closes
+// s: a failed Start or Initialize still leaves a live subprocess or an open
+// connection behind, and the caller gets no client to close it with.
+func startSession(ctx context.Context, s mcpSession) error {
+	if err := s.Start(ctx); err != nil {
+		s.Close()
+		return fmt.Errorf("starting mcp client: %w", err)
+	}
+
 	initReq := mcp.InitializeRequest{
 		Params: mcp.InitializeParams{
 			ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
@@ -60,15 +84,11 @@ func NewClient(ctx context.Context, url string, command string, args ...string) 
 			},
 		},
 	}
-	if _, err := c.Initialize(ctx, initReq); err != nil {
-		c.Close()
-		return nil, fmt.Errorf("initializing mcp client: %w", err)
+	if _, err := s.Initialize(ctx, initReq); err != nil {
+		s.Close()
+		return fmt.Errorf("initializing mcp client: %w", err)
 	}
-
-	return &Client{
-		mcpClient:  c,
-		serverInfo: info,
-	}, nil
+	return nil
 }
 
 // ListTools returns the list of tools available on the MCP server.
@@ -133,8 +153,8 @@ type ToolWrapper struct {
 	authorizer Authorizer
 }
 
-func (w *ToolWrapper) Name() string { return w.name }
-func (w *ToolWrapper) Description() string { return w.desc }
+func (w *ToolWrapper) Name() string            { return w.name }
+func (w *ToolWrapper) Description() string     { return w.desc }
 func (w *ToolWrapper) Parameters() interface{} { return w.params }
 func (w *ToolWrapper) Execute(ctx context.Context, args string) (string, error) {
 	if w.authorizer != nil {
