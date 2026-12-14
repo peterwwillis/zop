@@ -9,12 +9,25 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ZOP_BIN="${PROJECT_DIR}/zop-linux-amd64"
 ZOP_PORT="${ZOP_PORT:-1337}"
 ZOP_HOST="localhost:${ZOP_PORT}"
-COOKIE_JAR="$(mktemp)"
-TMP_OUT="$(mktemp)"
+# Scratch dir inside the repo (gitignored .tmp*), never /tmp.
+TMPD="$(mktemp -d "${PROJECT_DIR}/.tmp.XXXXXXXXXX")"
+COOKIE_JAR="${TMPD}/cookies.txt"
+TMP_OUT="${TMPD}/tts.out"
 
 cleanup() {
+  # Teardown only: neither step is a diagnostic result.
   kill "${ZOP_PID:-}" 2>/dev/null || true
-  rm -f "${COOKIE_JAR}" "${TMP_OUT}"
+  rm -rf "${TMPD}"
+}
+
+# Run the binary. USE_GO_RUN=1 falls back to `go run` when the build fails;
+# a quoted command string can never be executed, so the two forms stay separate.
+zop_cmd() {
+  if [ -n "${USE_GO_RUN:-}" ]; then
+    go run -tags "whisper tts" "${PROJECT_DIR}/cmd/zop" "$@"
+  else
+    "${ZOP_BIN}" "$@"
+  fi
 }
 trap cleanup EXIT
 
@@ -24,22 +37,32 @@ echo ""
 # 1. Build the binary if not present
 if [ ! -x "${ZOP_BIN}" ]; then
   echo "[1/9] Building zop binary..."
-  (cd "${PROJECT_DIR}" && go build -tags "whisper tts" -o "${ZOP_BIN}" ./cmd/zop) || {
-    echo "Falling back to 'go run'"
-    ZOP_BIN="go run -tags 'whisper tts' ${PROJECT_DIR}/cmd/zop"
-  }
+  if ! (cd "${PROJECT_DIR}" && go build -tags "whisper tts" -o "${ZOP_BIN}" ./cmd/zop); then
+    echo "  build failed; falling back to 'go run'"
+    USE_GO_RUN=1
+  fi
 else
   echo "[1/9] Binary: ${ZOP_BIN}"
 fi
 
 # 2. Verify TTS is compiled in
 echo "[2/9] Checking TTS support..."
-TTS_INFO=$("${ZOP_BIN}" web --help 2>&1 || true)
+# A binary without the web command cannot be diagnosed: keep the exit status
+# instead of swallowing it with `|| true`.
+set +e
+TTS_INFO="$(zop_cmd web --help 2>&1)"
+TTS_RC=$?
+set -e
+if [ "${TTS_RC}" -ne 0 ]; then
+  echo "  FAIL: 'zop web --help' exited ${TTS_RC}; this binary cannot serve the web UI"
+  printf '%s\n' "${TTS_INFO}"
+  exit 1
+fi
 echo "  Binary supports web command"
 
 # 3. Start web server in background
 echo "[3/9] Starting web server on ${ZOP_HOST}..."
-"${ZOP_BIN}" web --addr ":${ZOP_PORT}" &
+zop_cmd web --addr ":${ZOP_PORT}" &
 ZOP_PID=$!
 sleep 2
 

@@ -324,6 +324,11 @@ docker run -d --name zop-playwright --network host \
 
 If the Playwright browser server is not reachable, the test script exits with an error.
 
+The same browser server is available as a compose service (`docker compose -f
+docker-compose.test.yml up -d zop-playwright`), which publishes it on
+`ws://localhost:9222/ws` (host 9222 → container 3000; `launch-server` has no
+`--port` flag, so the port comes from the JSON `--config`).
+
 Screenshots are captured automatically during E2E tests (configured in `playwright.config.ts` via `screenshot: 'on'`). They are written to `playwright-tests/screenshots/` inside the test container, which maps to the same path on the host since the project directory is volume-mounted.
 
 ---
@@ -482,8 +487,8 @@ the local full-stack passes, against the LLM in `playwright-tests/test-config.to
 
 `make test-cli` runs [scripts/test-cli.sh](scripts/test-cli.sh). It is a shell
 script, not a Go test: it builds `./cmd/zop` on the current machine, points
-`XDG_CONFIG_HOME` and `ZOP_CONFIG` at a fresh `mktemp -d` directory, and checks
-output/exit codes for:
+`XDG_CONFIG_HOME` and `ZOP_CONFIG` at a fresh `.tmp.XXXXXXXXXX` scratch
+directory inside the repo (removed on exit), and checks output/exit codes for:
 
 - `zop --help`, `zop version`, `zop config path`
 - `zop config show`, `zop config list`, `zop config get`, `zop config providers`
@@ -491,6 +496,10 @@ output/exit codes for:
 - `zop chat list`
 - `zop web --addr 127.0.0.1:0` starts and stays running
 - the prompt flags (`-V`, `-t`, `--wake-word`, `--stop-word`, `-d`, `-T`, `-a`, `-C`)
+
+Every check carries a real exit status: a command that fails fails the script,
+and behaviour the CLI refuses on purpose (for example `config unset` of a
+required field) is asserted as a refusal instead of being swallowed.
 
 It does not use Docker, so it needs a working Go toolchain and no voice
 libraries (the untagged build compiles the voice packages to their stubs).

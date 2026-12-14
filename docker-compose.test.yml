@@ -1,7 +1,9 @@
 services:
   zop-test:
     build:
-      context: ..
+      # Relative to THIS file's directory (compose resolves build.context from
+      # the compose file, not the shell's cwd), so "." is the repo root.
+      context: .
       dockerfile: Dockerfile
       target: test
     container_name: zop-test
@@ -21,16 +23,26 @@ services:
     image: mcr.microsoft.com/playwright:v1.58.2-noble
     container_name: zop-playwright
     ports:
-      - "9222:9222"
+      # Host 9222 -> container 3000. The browser server always listens on 3000:
+      # launch-server has no --port flag, so the port comes from its JSON config.
+      - "9222:3000"
     networks:
       - zop-test
+    # `playwright launch-server` takes ALL its options from a JSON --config file.
+    # The old invocation (`launch-server chromium --port=9222 --ws-path=/ws`)
+    # does not exist in Playwright 1.58.2 and died immediately with
+    # "required option '--browser <browserName>' not specified". Same working
+    # form as the webui-e2e job in .github/workflows/test.yml: JSON config with
+    # port+wsPath, browser chosen with --browser, version pinned via npx because
+    # the image only ships the browsers built for exactly that version.
+    # Result: ws://localhost:9222/ws
     command:
-      - npx
-      - playwright
-      - launch-server
-      - chromium
-      - --port=9222
-      - --ws-path=/ws
+      - bash
+      - -c
+      - |
+        set -eu
+        printf '{"port":3000,"wsPath":"/ws"}' > /tmp/launch.json
+        exec npx -y playwright@1.58.2 launch-server --browser chromium --config /tmp/launch.json
 
 networks:
   zop-test:

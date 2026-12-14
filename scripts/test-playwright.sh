@@ -28,6 +28,7 @@ DOCKER="docker --context ${ZOP_E2E_DOCKER_CONTEXT}"
 
 cleanup() {
   echo "Stopping zop-e2e container..."
+  # Teardown only: the container may already be gone, and that is not a result.
   $DOCKER stop zop-e2e 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -85,8 +86,10 @@ if ! $DOCKER run --rm -v zop-e2e-cache:/c --entrypoint sh zop-e2e \
     bzcat "${ARCHIVE}" | $DOCKER run --rm -i -v zop-e2e-cache:/c --entrypoint sh zop-e2e \
       -c 'mkdir -p /c/tts && tar xf - -C /c/tts'
   else
-    echo "WARNING: TTS model archive not found at ${ARCHIVE}"
-    echo "         (fetch it from ${ZOP_TTS_MODEL_URL:-https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-low.tar.bz2}); TTS specs may fail"
+    # An intentional, announced skip: the suite still runs and reports a real
+    # exit code, only the specs that need a TTS model can fail.
+    echo "[SKIP] TTS model archive not found at ${ARCHIVE}"
+    echo "       fetch it from ${ZOP_TTS_MODEL_URL:-https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-low.tar.bz2} and re-run if the TTS specs matter"
   fi
 fi
 $DOCKER compose -f "${PROJECT_DIR}/playwright-tests/docker-compose.playwright.yml" build
