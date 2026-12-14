@@ -435,6 +435,11 @@
       currentSettings.tools_enabled = data.tools_enabled;
       toolsDropdownToggle.checked = !!data.tools_enabled;
       if (toolsToggleInSettings) toolsToggleInSettings.checked = !!data.tools_enabled;
+      // Keep the settings editor's "Disable tools globally" checkbox in step:
+      // saving the config form posts that checkbox, so a stale value would
+      // write the previous setting back and undo the toggle.
+      const disableCb = document.getElementById('disable-tools-config');
+      if (disableCb) disableCb.checked = !data.tools_enabled;
     } catch (e) {
       console.error('setToolsEnabled', e);
       setStatus('Error updating tools: ' + e.message, 'error');

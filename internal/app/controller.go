@@ -615,6 +615,12 @@ func (c *Controller) SetToolsEnabled(enabled bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.toolsEnabled = enabled
+	// Keep the in-memory config in step, or a config read/save round-trip
+	// reports the previous value and a controller rebuild reverts the switch
+	// (ding-b23101f9). Persisting it to disk is the caller's job.
+	if c.cfg != nil {
+		c.cfg.DisableTools = !enabled
+	}
 }
 
 // ListSessions returns all available session names.
