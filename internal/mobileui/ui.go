@@ -224,8 +224,11 @@ func NewWindow(app fyne.App, controller *zopapp.Controller) fyne.Window {
 		})
 	}
 
+	// The toggle writes disable_tools to the config file, so the choice survives
+	// a UI rebuild. A failed write is shown as a warning in the transcript: the
+	// switch still works for this session, so it must not block the UI.
 	toolsToggle := widget.NewCheck("Tools", func(b bool) {
-		controller.SetToolsEnabled(b)
+		appendWarning(applyToolsToggle(controller, b))
 	})
 	toolsToggle.SetChecked(controller.ToolsEnabled())
 
