@@ -17,38 +17,12 @@ import (
 	"github.com/peterwwillis/zop/internal/provider"
 )
 
-// userController wraps a zopapp.Controller for a web session.
-type userController struct {
-	ctrl *zopapp.Controller
-}
-
-// controllerBuild tracks an in-flight controller construction so concurrent
-// requests for the same session token wait for ONE build instead of each
-// constructing a duplicate. NewController loads a full TTS engine (~hundreds
-// of MB); the SPA boot fires five parallel initial requests, and the old
-// build-then-dedupe approach ran five sherpa loads at once — OOM-killing the
-// server on memory-constrained hosts.
-type controllerBuild struct {
-	done chan struct{}
-	err  error
-}
-
 // errNotAuthenticated marks requests with no valid session cookie. Handlers
 // map it to 401 (not 500) via writeUserErr.
 var errNotAuthenticated = errors.New("not authenticated")
 
-// errBuildAbandoned is what a follower of an in-flight controller build sees
-// when the leader gave up without building one: its client disconnected during
-// the retry backoff, or the build panicked. Followers must never inherit a
-// dead build — a stale pendingCtrls entry makes every later request for that
-// session token wait on a build nobody will finish.
-var errBuildAbandoned = errors.New("controller build abandoned")
-
-// errServerShuttingDown is returned once Shutdown started. A server that has
-// begun shutting down must not build or publish controllers: anything built
-// after the controller map was drained would never be closed.
-var errServerShuttingDown = errors.New("server is shutting down")
-
+// getUserController returns the controller for the request's session, building
+// it when no live one exists.
 func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	cookie, err := r.Cookie(cookieName)
 	if err != nil {
@@ -60,41 +34,19 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 	}
 	username := sess.Username
 
-	s.ctrlMu.Lock()
-	shuttingDown := s.shuttingDown
-	s.ctrlMu.Unlock()
-	if shuttingDown {
+	if s.ctrls.isShuttingDown() {
 		return nil, errServerShuttingDown
 	}
 
-	// Drop controllers whose web session is gone BEFORE taking ctrlMu for this
-	// request: closing them happens outside the lock (see reapControllers).
+	// Drop controllers whose web session is gone BEFORE taking the registry
+	// lock for this request: closing them happens outside the lock (see
+	// reapControllers).
 	s.reapControllers()
 
-	s.ctrlMu.Lock()
-	// A Server built as a struct literal (tests, embedders that do not call
-	// NewServer) has nil maps. Writing pendingCtrls/controllers then panics
-	// with "assignment to entry in nil map", which recoverMiddleware turns
-	// into a bare 500 with only a log line to show for it (ding-9adcd13a).
-	// Initialise them here, the way modelCache already is.
-	if s.controllers == nil {
-		s.controllers = make(map[string]*userController)
-	}
-	if s.pendingCtrls == nil {
-		s.pendingCtrls = make(map[string]*controllerBuild)
-	}
-	if uc, ok := s.controllers[cookie.Value]; ok && uc.ctrl != nil {
-		s.ctrlMu.Unlock()
+	uc, build, isLeader := s.ctrls.getOrStartBuild(cookie.Value)
+	if uc != nil {
 		return uc, nil
 	}
-	build := s.pendingCtrls[cookie.Value]
-	isLeader := false
-	if build == nil {
-		build = &controllerBuild{done: make(chan struct{})}
-		s.pendingCtrls[cookie.Value] = build
-		isLeader = true
-	}
-	s.ctrlMu.Unlock()
 
 	if !isLeader {
 		// Wait for the single in-flight build instead of constructing a
@@ -107,18 +59,15 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 		if build.err != nil {
 			return nil, build.err
 		}
-		s.ctrlMu.Lock()
-		uc, ok := s.controllers[cookie.Value]
-		s.ctrlMu.Unlock()
-		if ok && uc.ctrl != nil {
+		if uc, ok := s.ctrls.live(cookie.Value); ok {
 			return uc, nil
 		}
 		return nil, fmt.Errorf("controller unavailable")
 	}
 
-	// Leader: build the controller OUTSIDE ctrlMu; NewController performs
-	// network I/O (provider ListModels, MCP connects) which would otherwise
-	// stall every other HTTP request waiting on the lock.
+	// Leader: build the controller OUTSIDE the registry lock; NewController
+	// performs network I/O (provider ListModels, MCP connects) which would
+	// otherwise stall every other HTTP request waiting on the lock.
 	return s.buildControllerAsLeader(r, cookie.Value, username, build)
 }
 
@@ -127,38 +76,24 @@ func (s *Server) getUserController(r *http.Request) (*userController, error) {
 //
 // Every exit from this function — success, build failure, client disconnect
 // during the retry backoff, or a panic — runs the same deferred cleanup. It
-// clears pendingCtrls[token], records the outcome in build.err so followers do
-// not hang, and closes build.done. The defer is the ONLY closer of
-// build.done, so it runs exactly once on every path.
+// clears the pending build for token, records the outcome in build.err so
+// followers do not hang, and closes build.done. The defer is the ONLY closer
+// of build.done, so it runs exactly once on every path.
 func (s *Server) buildControllerAsLeader(r *http.Request, token, username string, build *controllerBuild) (uc *userController, err error) {
 	// The controller this call constructs. It is released by the deferred
-	// cleanup unless it was published to s.controllers (ownership transfer).
+	// cleanup unless it was published to the registry (ownership transfer).
 	var ctrl *zopapp.Controller
 
 	defer func() {
-		var surplus *zopapp.Controller
-		s.ctrlMu.Lock()
-		delete(s.pendingCtrls, token)
-		if ctrl != nil && (uc == nil || uc.ctrl != ctrl) {
-			// Built but never published here (a failure below the build, or
-			// another leader published first): close it rather than leak its
-			// TTS engine and MCP clients.
-			surplus = ctrl
-		}
-		if _, published := s.controllers[token]; !published {
-			// Nothing will serve this token, so followers must not wait on it.
-			// Give them the real failure when there is one, otherwise report
-			// that the build was abandoned (leader client left, or panic).
-			if err != nil {
-				build.err = err
-			} else {
-				build.err = errBuildAbandoned
-			}
-		}
-		s.ctrlMu.Unlock()
-
+		// endBuild clears the pending entry and records the outcome for the
+		// followers; a controller built but not published comes back as
+		// surplus (a failure below the build, or another leader published
+		// first) and is closed rather than leaking its TTS engine and MCP
+		// clients.
+		surplus := s.ctrls.endBuild(token, build, ctrl, uc, err)
 		if surplus != nil {
-			// Closed outside ctrlMu: Close() tears down MCP child processes.
+			// Closed outside the registry lock: Close() tears down MCP child
+			// processes.
 			_ = surplus.Close()
 		}
 		// Closing done is the happens-before edge that publishes build.err to
@@ -204,26 +139,14 @@ func (s *Server) buildControllerAsLeader(r *http.Request, token, username string
 		}
 	}
 
-	s.ctrlMu.Lock()
-	if s.shuttingDown {
-		// Shutdown already drained (and closed) the controller map. Publishing
-		// now would hand out a controller nobody will ever close, so leave it
-		// to the deferred cleanup instead.
-		s.ctrlMu.Unlock()
-		return nil, errServerShuttingDown
-	}
-	if existing, ok := s.controllers[token]; ok && existing.ctrl != nil {
-		// Defensive: someone published for this token meanwhile. Keep theirs;
-		// the deferred cleanup closes ours.
-		s.ctrlMu.Unlock()
-		return existing, nil
-	}
 	// Publish and return the same *userController: re-reading the map after
-	// unlocking would race with logout/ config-save closing the entry and could
-	// return (nil, nil).
-	uc = &userController{ctrl: ctrl}
-	s.controllers[token] = uc
-	s.ctrlMu.Unlock()
+	// unlocking would race with logout/config-save closing the entry and could
+	// return (nil, nil). A shutdown or another leader publishing first leaves
+	// the deferred cleanup to close ours.
+	uc, err = s.ctrls.publish(token, &userController{ctrl: ctrl})
+	if err != nil {
+		return nil, err
+	}
 	return uc, nil
 }
 
@@ -232,21 +155,14 @@ func (s *Server) buildControllerAsLeader(r *http.Request, token, username string
 // engines, and MCP clients. GetSession deletes expired sessions as a side
 // effect; calling it is safe because UserStore has its own mutex.
 //
-// It must be called WITHOUT ctrlMu held (it takes the lock itself), and the
-// controllers are detached under ctrlMu then CLOSED after it is released: Close
-// tears down MCP child processes and a TTS engine, which must not run while
-// every other request waits for ctrlMu (ding-c79b784d).
+// It must be called WITHOUT the registry lock held (the registry takes it) and
+// the detached controllers are CLOSED after the lock is released: Close tears
+// down MCP child processes and a TTS engine, which must not run while every
+// other request waits on the lock (ding-c79b784d).
 func (s *Server) reapControllers() {
-	s.ctrlMu.Lock()
-	var reaped []*userController
-	for token, uc := range s.controllers {
-		if s.userStore.GetSession(token) == nil {
-			reaped = append(reaped, uc)
-			delete(s.controllers, token)
-		}
-	}
-	s.ctrlMu.Unlock()
-	closeUserControllers(reaped)
+	closeUserControllers(s.ctrls.reap(func(token string) bool {
+		return s.userStore.GetSession(token) != nil
+	}))
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
@@ -510,12 +426,12 @@ func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProviderModelsGet(w http.ResponseWriter, r *http.Request, uc *userController, name string) {
 	// Check cache first
-	s.ctrlMu.Lock()
+	s.modelCacheMu.Lock()
 	if s.modelCache == nil {
 		s.modelCache = make(map[string]modelCacheEntry)
 	}
 	entry, ok := s.modelCache[name]
-	s.ctrlMu.Unlock()
+	s.modelCacheMu.Unlock()
 	if ok && time.Since(entry.time) < 5*time.Minute {
 		writeJSON(w, map[string]interface{}{"models": entry.models})
 		return
@@ -537,9 +453,9 @@ func (s *Server) handleProviderModelsGet(w http.ResponseWriter, r *http.Request,
 	}
 
 	// Update cache
-	s.ctrlMu.Lock()
+	s.modelCacheMu.Lock()
 	s.modelCache[name] = modelCacheEntry{models: models, time: time.Now()}
-	s.ctrlMu.Unlock()
+	s.modelCacheMu.Unlock()
 
 	writeJSON(w, map[string]interface{}{"models": models})
 }
@@ -581,12 +497,12 @@ func (s *Server) handleProviderModelsDiscover(w http.ResponseWriter, r *http.Req
 	}
 
 	// Update cache
-	s.ctrlMu.Lock()
+	s.modelCacheMu.Lock()
 	if s.modelCache == nil {
 		s.modelCache = make(map[string]modelCacheEntry)
 	}
 	s.modelCache[name] = modelCacheEntry{models: models, time: time.Now()}
-	s.ctrlMu.Unlock()
+	s.modelCacheMu.Unlock()
 
 	writeJSON(w, map[string]interface{}{
 		"models":     models,

@@ -26,11 +26,13 @@ func newAuthOnlyServer(t *testing.T) (*Server, *UserStore) {
 	store, err := NewUserStore(filepath.Join(t.TempDir(), "users.json"))
 	require.NoError(t, err)
 	srv := &Server{
-		addr:         "127.0.0.1:0",
-		userStore:    store,
-		controllers:  make(map[string]*userController),
-		pendingCtrls: make(map[string]*controllerBuild),
-		modelCache:   make(map[string]modelCacheEntry),
+		addr:      "127.0.0.1:0",
+		userStore: store,
+		ctrls: controllerRegistry{
+			controllers: make(map[string]*userController),
+			pending:     make(map[string]*controllerBuild),
+		},
+		modelCache: make(map[string]modelCacheEntry),
 	}
 	srv.setupRoutes()
 	return srv, store
@@ -364,9 +366,9 @@ func TestLogoutRequiresPOST(t *testing.T) {
 
 	// An in-flight controller build for the token must be forgotten, so a
 	// leader build for a dead token is not joined by anyone.
-	srv.ctrlMu.Lock()
-	srv.pendingCtrls[cookie.Value] = &controllerBuild{done: make(chan struct{})}
-	srv.ctrlMu.Unlock()
+	srv.ctrls.mu.Lock()
+	srv.ctrls.pending[cookie.Value] = &controllerBuild{done: make(chan struct{})}
+	srv.ctrls.mu.Unlock()
 
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/logout", nil)
@@ -375,9 +377,9 @@ func TestLogoutRequiresPOST(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Nil(t, store.GetSession(cookie.Value), "POST /api/logout must end the session")
 
-	srv.ctrlMu.Lock()
-	_, pending := srv.pendingCtrls[cookie.Value]
-	srv.ctrlMu.Unlock()
+	srv.ctrls.mu.Lock()
+	_, pending := srv.ctrls.pending[cookie.Value]
+	srv.ctrls.mu.Unlock()
 	require.False(t, pending, "logout must clear pendingCtrls for the token")
 }
 

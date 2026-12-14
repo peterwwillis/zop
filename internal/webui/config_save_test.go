@@ -236,12 +236,12 @@ func TestHandleConfigSaveClearsModelCache(t *testing.T) {
 	srv := newTestServer(t)
 	cookie := login(t, srv)
 
-	srv.ctrlMu.Lock()
+	srv.modelCacheMu.Lock()
 	srv.modelCache["openai"] = modelCacheEntry{
 		models: []provider.ModelInfo{{ID: "stale-model"}},
 		time:   time.Now(),
 	}
-	srv.ctrlMu.Unlock()
+	srv.modelCacheMu.Unlock()
 
 	payload := map[string]interface{}{
 		"agents": map[string]interface{}{
@@ -259,7 +259,7 @@ func TestHandleConfigSaveClearsModelCache(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code, "save failed: %s", rec.Body.String())
 
-	srv.ctrlMu.Lock()
-	defer srv.ctrlMu.Unlock()
+	srv.modelCacheMu.Lock()
+	defer srv.modelCacheMu.Unlock()
 	assert.Empty(t, srv.modelCache, "provider config change must invalidate cached model lists")
 }

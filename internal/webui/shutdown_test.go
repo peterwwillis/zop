@@ -28,17 +28,17 @@ func TestShutdownReleasesControllersAndRefusesNewBuilds(t *testing.T) {
 	_, err := srv.getUserController(controllerRequest(cookie.Value))
 	require.NoError(t, err)
 
-	srv.ctrlMu.Lock()
-	require.Len(t, srv.controllers, 1, "the session should own one controller")
-	srv.ctrlMu.Unlock()
+	srv.ctrls.mu.Lock()
+	require.Len(t, srv.ctrls.controllers, 1, "the session should own one controller")
+	srv.ctrls.mu.Unlock()
 
 	// No HTTP server was started by newTestServer, so this exercises the
 	// controller-release half of Shutdown.
 	require.NoError(t, srv.Shutdown(context.Background()))
 
-	srv.ctrlMu.Lock()
-	remaining := len(srv.controllers)
-	srv.ctrlMu.Unlock()
+	srv.ctrls.mu.Lock()
+	remaining := len(srv.ctrls.controllers)
+	srv.ctrls.mu.Unlock()
 	require.Zero(t, remaining, "Shutdown must release every per-session controller")
 
 	_, err = srv.getUserController(controllerRequest(cookie.Value))

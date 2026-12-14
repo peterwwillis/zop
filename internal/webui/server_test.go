@@ -880,10 +880,10 @@ func TestGetUserControllerSingleFlight(t *testing.T) {
 		require.NoError(t, <-results)
 	}
 
-	srv.ctrlMu.Lock()
-	defer srv.ctrlMu.Unlock()
-	require.Len(t, srv.controllers, 1, "exactly one controller should exist")
-	require.Empty(t, srv.pendingCtrls, "no builds should remain pending")
+	srv.ctrls.mu.Lock()
+	defer srv.ctrls.mu.Unlock()
+	require.Len(t, srv.ctrls.controllers, 1, "exactly one controller should exist")
+	require.Empty(t, srv.ctrls.pending, "no builds should remain pending")
 }
 
 // A Server built as a struct literal — which is how several tests construct a
@@ -939,11 +939,11 @@ func TestGetUserControllerOnServerLiteralDoesNotPanicOnNilMaps(t *testing.T) {
 	logsContain(t, logs, "creating controller",
 		"the real build error must be logged server-side")
 
-	srv.ctrlMu.Lock()
-	defer srv.ctrlMu.Unlock()
-	require.NotNil(t, srv.controllers, "controllers map must be initialised by the handler")
-	require.NotNil(t, srv.pendingCtrls, "pendingCtrls map must be initialised by the handler")
-	require.Empty(t, srv.pendingCtrls, "a failed build must not stay pending")
+	srv.ctrls.mu.Lock()
+	defer srv.ctrls.mu.Unlock()
+	require.NotNil(t, srv.ctrls.controllers, "controllers map must be initialised by the handler")
+	require.NotNil(t, srv.ctrls.pending, "pendingCtrls map must be initialised by the handler")
+	require.Empty(t, srv.ctrls.pending, "a failed build must not stay pending")
 }
 
 func TestExpiredSessionEvictsController(t *testing.T) {
@@ -961,9 +961,9 @@ func TestExpiredSessionEvictsController(t *testing.T) {
 	reqB.AddCookie(cookieB)
 	_, err = srv.getUserController(reqB)
 	require.NoError(t, err)
-	srv.ctrlMu.Lock()
-	require.Len(t, srv.controllers, 2)
-	srv.ctrlMu.Unlock()
+	srv.ctrls.mu.Lock()
+	require.Len(t, srv.ctrls.controllers, 2)
+	srv.ctrls.mu.Unlock()
 
 	// Expire session B behind the store's back to simulate timeout.
 	srv.userStore.mu.Lock()
@@ -976,10 +976,10 @@ func TestExpiredSessionEvictsController(t *testing.T) {
 	_, err = srv.getUserController(reqA)
 	require.NoError(t, err)
 
-	srv.ctrlMu.Lock()
-	defer srv.ctrlMu.Unlock()
-	require.Len(t, srv.controllers, 1)
-	_, stillThere := srv.controllers[cookieB.Value]
+	srv.ctrls.mu.Lock()
+	defer srv.ctrls.mu.Unlock()
+	require.Len(t, srv.ctrls.controllers, 1)
+	_, stillThere := srv.ctrls.controllers[cookieB.Value]
 	require.False(t, stillThere, "expired session's controller should be evicted")
 }
 
@@ -991,16 +991,16 @@ func TestShutdownClosesControllers(t *testing.T) {
 	req.AddCookie(cookie)
 	_, err := srv.getUserController(req)
 	require.NoError(t, err)
-	srv.ctrlMu.Lock()
-	require.Len(t, srv.controllers, 1)
-	srv.ctrlMu.Unlock()
+	srv.ctrls.mu.Lock()
+	require.Len(t, srv.ctrls.controllers, 1)
+	srv.ctrls.mu.Unlock()
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
 	// Wait until the http.Server is installed before shutting down.
 	require.Eventually(t, func() bool {
-		srv.ctrlMu.Lock()
-		defer srv.ctrlMu.Unlock()
+		srv.ctrls.mu.Lock()
+		defer srv.ctrls.mu.Unlock()
 		return srv.httpSrv != nil
 	}, 5*time.Second, 10*time.Millisecond)
 
@@ -1017,9 +1017,9 @@ func TestShutdownClosesControllers(t *testing.T) {
 	}
 
 	// All per-session controllers are released.
-	srv.ctrlMu.Lock()
-	defer srv.ctrlMu.Unlock()
-	require.Empty(t, srv.controllers)
+	srv.ctrls.mu.Lock()
+	defer srv.ctrls.mu.Unlock()
+	require.Empty(t, srv.ctrls.controllers)
 }
 
 // ── Abandoned / failed controller builds (ding-790fba9a) ─
@@ -1063,9 +1063,9 @@ func TestAbandonedControllerBuildDoesNotBrickSession(t *testing.T) {
 	// Wait for the leader to register its build, remember it, then abandon it.
 	var abandoned *controllerBuild
 	require.Eventually(t, func() bool {
-		srv.ctrlMu.Lock()
-		defer srv.ctrlMu.Unlock()
-		for _, b := range srv.pendingCtrls {
+		srv.ctrls.mu.Lock()
+		defer srv.ctrls.mu.Unlock()
+		for _, b := range srv.ctrls.pending {
 			abandoned = b
 		}
 		return abandoned != nil
@@ -1088,9 +1088,9 @@ func TestAbandonedControllerBuildDoesNotBrickSession(t *testing.T) {
 	}
 	require.Error(t, abandoned.err, "followers of an abandoned build must get an error, not a hang")
 
-	srv.ctrlMu.Lock()
-	pending := len(srv.pendingCtrls)
-	srv.ctrlMu.Unlock()
+	srv.ctrls.mu.Lock()
+	pending := len(srv.ctrls.pending)
+	srv.ctrls.mu.Unlock()
 	require.Zero(t, pending, "abandoned build must be cleared from pendingCtrls")
 
 	restoreConfig()
@@ -1139,10 +1139,10 @@ func TestControllerBuildFailureReachesFollowers(t *testing.T) {
 		}
 	}
 
-	srv.ctrlMu.Lock()
-	pending := len(srv.pendingCtrls)
-	controllers := len(srv.controllers)
-	srv.ctrlMu.Unlock()
+	srv.ctrls.mu.Lock()
+	pending := len(srv.ctrls.pending)
+	controllers := len(srv.ctrls.controllers)
+	srv.ctrls.mu.Unlock()
 	require.Zero(t, pending, "no build may stay pending after a failure")
 	require.Zero(t, controllers, "a failed build must not publish a controller")
 }
@@ -1393,9 +1393,9 @@ func sessionController(t *testing.T, srv *Server, cookie *http.Cookie) *zopapp.C
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	srv.ctrlMu.Lock()
-	defer srv.ctrlMu.Unlock()
-	uc := srv.controllers[cookie.Value]
+	srv.ctrls.mu.Lock()
+	defer srv.ctrls.mu.Unlock()
+	uc := srv.ctrls.controllers[cookie.Value]
 	require.NotNil(t, uc, "no controller was built for the session cookie")
 	return uc.ctrl
 }
@@ -1405,10 +1405,10 @@ func sessionController(t *testing.T, srv *Server, cookie *http.Cookie) *zopapp.C
 // config save, restart, or relogin takes.
 func forgetController(t *testing.T, srv *Server, cookie *http.Cookie) {
 	t.Helper()
-	srv.ctrlMu.Lock()
-	uc := srv.controllers[cookie.Value]
-	delete(srv.controllers, cookie.Value)
-	srv.ctrlMu.Unlock()
+	srv.ctrls.mu.Lock()
+	uc := srv.ctrls.controllers[cookie.Value]
+	delete(srv.ctrls.controllers, cookie.Value)
+	srv.ctrls.mu.Unlock()
 	if uc != nil && uc.ctrl != nil {
 		require.NoError(t, uc.ctrl.Close())
 	}

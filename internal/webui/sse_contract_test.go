@@ -95,9 +95,9 @@ func controllerForCookie(t *testing.T, srv *Server, cookie *http.Cookie) interfa
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	srv.ctrlMu.Lock()
-	defer srv.ctrlMu.Unlock()
-	uc := srv.controllers[cookie.Value]
+	srv.ctrls.mu.Lock()
+	defer srv.ctrls.mu.Unlock()
+	uc := srv.ctrls.controllers[cookie.Value]
 	require.NotNil(t, uc, "no controller was built for the session cookie")
 	return uc.ctrl
 }
