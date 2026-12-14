@@ -398,3 +398,73 @@ model = "gpt4o"
 	_, err = cfg.GetProvider("openai")
 	assert.NoError(t, err, "built-in provider must still be inherited")
 }
+
+// configList runs the list subcommand against path and returns its output.
+func configList(t *testing.T, path string, args ...string) (string, error) {
+	t.Helper()
+	return runConfigSub(t, path, newConfigListCmd(&globalFlags{configFile: path}), args...)
+}
+
+// TestConfigListOnDefaultConfig is the regression for `zop config list`
+// exiting 1 on a valid default config. The default config has no entries under
+// [mcp_servers] or [tool_policy]; the walk used to abort on the first empty
+// section after printing all the others, so the command reported a failure for
+// a config nothing was wrong with.
+func TestConfigListOnDefaultConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	_, err := config.EnsureConfigFile(path)
+	require.NoError(t, err)
+
+	out, err := configList(t, path)
+
+	require.NoError(t, err, "config list must succeed on a default config")
+	assert.Contains(t, out, "agents.default")
+	assert.Contains(t, out, "providers.openai")
+	assert.NotContains(t, out, "mcp_servers.", "an empty section must print nothing")
+	assert.NotContains(t, out, "tool_policy.", "an empty section must print nothing")
+}
+
+// TestConfigListEmptySection covers the per-section form: listing a section
+// that exists but has no entries prints nothing and succeeds.
+func TestConfigListEmptySection(t *testing.T) {
+	path := writeCLIConfig(t, cliConfigFixture)
+	// An empty section is what a config gets when the last entry of a section
+	// is removed, so it must be a normal, listable state.
+	raw := loadRawForTest(t, path)
+	delete(raw["mcp_servers"].(map[string]interface{}), "everything")
+	require.NoError(t, config.WriteRaw(path, raw))
+
+	for _, section := range []string{"mcp_servers", "tool_policy"} {
+		out, err := configList(t, path, section)
+		require.NoError(t, err, "config list %s must succeed on an empty section", section)
+		assert.Empty(t, strings.TrimSpace(out), "config list %s prints nothing", section)
+	}
+}
+
+// TestConfigListUnknownSection keeps the typo guard: a name that is not a
+// config section at all is still an error.
+func TestConfigListUnknownSection(t *testing.T) {
+	path := writeCLIConfig(t, cliConfigFixture)
+
+	_, err := configList(t, path, "not_a_section")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unknown config section "not_a_section"`)
+}
+
+// TestConfigSetCreatesEntryInEmptySection covers the mutation commands on an
+// empty section: adding the first entry must work instead of failing with
+// "has no named entries".
+func TestConfigSetCreatesEntryInEmptySection(t *testing.T) {
+	path := writeCLIConfig(t, cliConfigFixture)
+	raw := loadRawForTest(t, path)
+	delete(raw["mcp_servers"].(map[string]interface{}), "everything")
+	require.NoError(t, config.WriteRaw(path, raw))
+
+	require.NoError(t, configSet(t, path, "mcp_servers.first.command", "npx"))
+
+	raw = loadRawForTest(t, path)
+	mcp, ok := raw.SectionTable("mcp_servers")
+	require.True(t, ok)
+	assert.Equal(t, "npx", mcp["first"]["command"])
+}

@@ -473,16 +473,27 @@ func dropEmptySections(raw config.RawConfig) {
 	}
 }
 
+// configSection returns the named section's entries. The returned entry maps
+// alias the underlying config (see config.RawConfig.SectionTable).
+//
+// A section that exists but holds no entries is valid, not an error: a config
+// where the last entry of a section was removed, and a default config whose
+// sections are all commented out, both land in that state. It yields an empty
+// result so `config list` prints nothing for it instead of failing.
 func configSection(raw config.RawConfig, section string) (map[string]map[string]interface{}, error) {
 	section = strings.ToLower(section)
-	entries, ok := raw.SectionTable(section)
-	if !ok {
-		if _, exists := raw[section]; !exists {
-			return nil, fmt.Errorf("unknown config section %q", section)
-		}
-		return nil, fmt.Errorf("section %q has no named entries", section)
+	if entries, ok := raw.SectionTable(section); ok {
+		return entries, nil
 	}
-	return entries, nil
+
+	value, exists := raw[section]
+	if !exists {
+		return nil, fmt.Errorf("unknown config section %q", section)
+	}
+	if _, isTable := value.(map[string]interface{}); !isTable {
+		return nil, fmt.Errorf("config key %q is not a section of named entries", section)
+	}
+	return map[string]map[string]interface{}{}, nil
 }
 
 func sectionEntries(raw config.RawConfig, section string) (string, []string, error) {

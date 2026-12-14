@@ -134,13 +134,9 @@ check_output "config show contains Templates" "Templates"
 echo "--- Config list ---"
 
 run "${ZOP}" config list
-# KNOWN CLI behaviour (Go side, out of scope here): the bare walk also reports
-# empty sections, so on a default config it exits 1 because mcp_servers has no
-# entries — even though every section did print. The content is asserted and the
-# non-zero status is printed out loud instead of being swallowed.
-if [ "${RC}" -ne 0 ]; then
-    echo "  NOTE: 'config list' exited ${RC}: $(printf '%s' "${OUTPUT}" | tail -1)"
-fi
+# A default config has empty sections (mcp_servers, tool_policy): they printed
+# nothing and used to abort the walk with exit 1 (ding-6b377f1a).
+check_no_error "config list exits 0 on a default config"
 check_output "config list outputs entries" "agents\."
 check_output "config list outputs providers" "providers\."
 
