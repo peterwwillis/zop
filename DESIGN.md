@@ -222,8 +222,9 @@ command = "npx"                # Stdio transport
 args = ["-y", "@modelcontextprotocol/server-filesystem"]
 
 [tool_policy]
-allow_list = []              # Allowed commands
-deny_list = []               # Denied commands
+allow_all = false            # true = allow every tool (deny_list still wins)
+allow_list = []              # Allowed calls; empty without allow_all = nothing allowed
+deny_list = []               # Denied commands (checked first, always wins)
 allow_tags = []              # Tags to allow
 deny_tags = []               # Tags to deny
 
@@ -925,7 +926,7 @@ A comprehensive in-browser config editor replaces hand-editing `config.toml`.
 - `templates` — system_prompt, prompt, aliases
 - `mcp_servers` — url, command, args
 - `tts` — model_url, provider, chunk_size, speed, etc.
-- `tool_policy` — allow_list, deny_list, allow_tags, deny_tags
+- `tool_policy` — allow_all, allow_list, deny_list, allow_tags, deny_tags
 - `disable_tools` — global boolean
 
 **POST /api/config/save** writes the config back to disk:

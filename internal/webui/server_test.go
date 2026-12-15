@@ -1320,13 +1320,24 @@ func TestHandleConfigFullEmptyListsAreArrays(t *testing.T) {
 		"empty policy lists must serialize as [] not null: %s", policy)
 
 	// Check each policy list serializes as a JSON array (empty -> [], not null).
+	// The shipped default config fills allow_list, so only its array shape is
+	// asserted here; the other lists are empty and must be [] not null.
 	var lists map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw["tool_policy"], &lists))
-	for _, key := range []string{"allow_list", "deny_list", "allow_tags", "deny_tags"} {
+	v, ok := lists["allow_list"]
+	require.True(t, ok, "allow_list missing from tool_policy")
+	assert.True(t, strings.HasPrefix(string(v), "["),
+		"allow_list must serialize as a JSON array: %s", v)
+	for _, key := range []string{"deny_list", "allow_tags", "deny_tags"} {
 		v, ok := lists[key]
 		require.True(t, ok, "%s missing from tool_policy", key)
 		assert.Equal(t, "[]", string(v), "%s must serialize as [] not null", key)
 	}
+	// allow_all must be in the payload: the settings editor sends back what it
+	// received, so a missing key would silently reset the switch on Save.
+	v, ok = lists["allow_all"]
+	require.True(t, ok, "allow_all missing from tool_policy")
+	assert.Equal(t, "false", string(v))
 }
 
 // requestIsTLS must treat X-Forwarded-Proto: https as TLS so the session

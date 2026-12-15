@@ -433,7 +433,7 @@ see the per-server tool counts and the summary line.
 
 ## Tool Call Security Policies
 
-Tool calling is **enabled by default** whenever you have an `allow_list` populated in your configuration. Models will only see tool definitions that they are permitted to use.
+The shipped `config.toml` carries a conservative `allow_list` of read-only shell commands (`ls`, `cat`, `grep`, `git status`, `go test`, ...), so tool calling works out of the box. Models only see tool definitions they are permitted to use.
 
 ### Disabling Tool Calling
 If you wish to prevent models from using tools entirely:
@@ -442,7 +442,17 @@ If you wish to prevent models from using tools entirely:
 
 `zop` provides a flexible security policy system for tool calls, allowing you to control which commands the `run_command` tool is allowed to execute. Policies can be defined globally or overridden per-agent.
 
-A policy consists of an `allow_list`, a `deny_list`, and tag-based filtering. **By default, no tools are allowed to run.** You must populate the `allow_list` to grant permission for specific tools or commands.
+A policy consists of an `allow_list`, a `deny_list`, an `allow_all` switch, and tag-based filtering. Which calls may run depends on three states, highest precedence first:
+
+| State | `allow_list` | `allow_all` | Result |
+|-------|--------------|-------------|--------|
+| 1 | anything | `true` | Every tool is allowed. `deny_list` still blocks. Tag filters have no effect. |
+| 2 | not empty | `false` | Only the calls matched by an allow entry are allowed. |
+| 3 | empty or absent | `false` | Nothing is allowed. |
+
+An empty `allow_list` therefore denies every tool call, exactly as before. To allow everything, set `allow_all = true` instead of writing a catch-all regex. `disable_tools = true` (global or per agent) and `--no-tools` turn tools off whatever the policy grants.
+
+MCP tools are never granted by the shipped default list: name each one in the `allow_list` (or set `allow_all = true`).
 
 ### Configuration
 
@@ -461,6 +471,9 @@ The full form, with tag filtering and a deny list:
 
 ```toml
 [tool_policy]
+# Allow every tool; leave false to let allow_list decide. deny_list still wins.
+allow_all = false
+
 # Global tags filtering
 deny_tags = ["dangerous", "network"]
 allow_tags = ["safe"]
@@ -483,7 +496,8 @@ deny_list = [
     { tool = "run_command", regex = ".*;.*" }
 ]
 
-# Per-agent overrides
+# Per-agent overrides: this section replaces the global policy wholesale,
+# allow_all included.
 [agents.restricted]
 provider = "openai"
 model = "gpt4o"

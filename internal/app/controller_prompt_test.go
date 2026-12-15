@@ -49,8 +49,21 @@ func allowRunCommand(t *testing.T, path string) {
 	}))
 }
 
+// disableTools persists the global disable_tools switch, so a test controller
+// runs without tools even though the shipped default config grants a set of
+// read-only commands.
+func disableTools(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, config.UpdateRaw(path, func(raw config.RawConfig) error {
+		raw["disable_tools"] = true
+		return nil
+	}))
+}
+
 // newPromptTestController builds a controller over a fresh config + sessions
-// dir. The caller closes it.
+// dir. withTools false turns tools off explicitly: the shipped default policy
+// allows tools, and an enabled tool set adds a system notice to the prompt.
+// The caller closes the controller.
 func newPromptTestController(t *testing.T, systemPrompt string, withTools bool) (*Controller, string, string) {
 	t.Helper()
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -62,6 +75,8 @@ func newPromptTestController(t *testing.T, systemPrompt string, withTools bool) 
 	setAgentSystemPrompt(t, configPath, systemPrompt)
 	if withTools {
 		allowRunCommand(t, configPath)
+	} else {
+		disableTools(t, configPath)
 	}
 
 	sessionDir := filepath.Join(t.TempDir(), "sessions")

@@ -240,12 +240,34 @@ type Config struct {
 	TTS             TTSConfig             `toml:"tts"`
 }
 
-// ToolPolicy defines allowlist and denylist for tool calls.
+// ToolPolicy defines the allow list, the deny list and the global switch that
+// decides which tool calls may run.
+//
+// The policy has exactly three states. In order of precedence:
+//
+//  1. AllowAll is true: every tool call is allowed. DenyList is still
+//     consulted first, so an explicit deny always blocks, and tag filters have
+//     no effect because they only annotate list entries.
+//  2. AllowAll is false and AllowList is not empty: only the calls matched by
+//     an allow entry (and not matched by a deny entry) are allowed.
+//  3. AllowAll is false and AllowList is empty or absent: nothing is allowed.
+//
+// The shipped default.toml sets AllowAll to false and carries a conservative
+// AllowList, so tools work out of the box without falling open.
 type ToolPolicy struct {
 	AllowList []ToolEntry `toml:"allow_list"`
 	DenyList  []ToolEntry `toml:"deny_list"`
 	AllowTags []string    `toml:"allow_tags"`
 	DenyTags  []string    `toml:"deny_tags"`
+	AllowAll  bool        `toml:"allow_all"`
+}
+
+// ToolsAllowed reports whether the policy permits any tool call at all. It is
+// the single source of truth for "are tools on": an explicit AllowAll or at
+// least one AllowList entry. An empty AllowList without AllowAll allows
+// nothing, which is the historical safe default kept from the older releases.
+func (p ToolPolicy) ToolsAllowed() bool {
+	return p.AllowAll || len(p.AllowList) > 0
 }
 
 // ToolEntry represents a pattern to match a tool call.

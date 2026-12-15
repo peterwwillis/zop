@@ -150,6 +150,9 @@ func toolPolicyMap(p config.ToolPolicy) map[string]interface{} {
 		// Non-nil empty slices so empty lists serialize as [] not null.
 		"allow_tags": orEmptySlice(p.AllowTags),
 		"deny_tags":  orEmptySlice(p.DenyTags),
+		// The settings editor sends back what it received, so allow_all has to
+		// be in this shape or a Save would silently reset it to false.
+		"allow_all": p.AllowAll,
 	}
 }
 

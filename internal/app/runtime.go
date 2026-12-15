@@ -120,7 +120,8 @@ func buildTools(ctx context.Context, cfg *config.Config, agent config.AgentConfi
 	if agent.ToolPolicy != nil {
 		policy = *agent.ToolPolicy
 	}
-	toolsEnabled := !agent.DisableTools && !cfg.DisableTools && len(policy.AllowList) > 0
+	// The per-agent policy replaces the global one wholesale, allow_all included.
+	toolsEnabled := !agent.DisableTools && !cfg.DisableTools && policy.ToolsAllowed()
 
 	registry := tool.NewRegistry()
 	pc, err := tool.NewPolicyChecker(policy)

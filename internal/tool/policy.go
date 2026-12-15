@@ -108,8 +108,14 @@ func (pc *PolicyChecker) lookup(pattern string) *regexp.Regexp {
 // IsAllowed checks if a tool call is allowed by the policy.
 // toolName is the name of the tool being called.
 // args is the JSON-encoded arguments string.
+//
+// Precedence: deny entries always block; then allow_all allows everything;
+// otherwise the allow list (filtered by tags) decides, and an empty allow list
+// allows nothing.
 func (pc *PolicyChecker) IsAllowed(toolName string, args string) bool {
-	if len(pc.policy.AllowList) == 0 {
+	// A policy that grants nothing denies every call before any matching runs:
+	// an empty allow list without allow_all means "no tools".
+	if !pc.policy.ToolsAllowed() {
 		return false
 	}
 
@@ -126,7 +132,11 @@ func (pc *PolicyChecker) IsAllowed(toolName string, args string) bool {
 	// that carries a denied tag never grants access, but it must not stop the
 	// scan: a later entry without denied tags can still grant the same call,
 	// so the decision is made after every entry has been considered.
-	allowed := false
+	//
+	// allow_all starts the decision at "allowed", so it wins over any allow
+	// list the same policy carries. It cannot override a deny: the deny check
+	// above already returned false.
+	allowed := pc.policy.AllowAll
 	for _, entry := range pc.policy.AllowList {
 		if !pc.matchesAllow(entry, toolName, args) {
 			continue

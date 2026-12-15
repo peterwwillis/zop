@@ -479,9 +479,9 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	}
 
 	useTools := !gf.noTools && !agent.DisableTools && !cfg.DisableTools
-	if useTools && len(policy.AllowList) == 0 {
+	if useTools && !policy.ToolsAllowed() {
 		if gf.verbose {
-			fmt.Fprintln(errOut, "[zop] tools enabled but allow_list is empty; disabling tools for this request")
+			fmt.Fprintln(errOut, "[zop] tools enabled but the tool policy allows nothing (empty allow_list and allow_all = false); disabling tools for this request")
 		}
 		useTools = false
 	}

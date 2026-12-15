@@ -210,6 +210,84 @@ model_id    = "mistral"
 max_tokens  = 4096
 temperature = 0.8
 top_p       = 0.95
+
+# ─────────────────────────────────────────────
+# Tool policy – which tool calls the model may make
+# ─────────────────────────────────────────────
+# Three states decide whether tools can run at all, highest precedence first:
+#   1. allow_all = true           → every tool is allowed (deny_list still wins)
+#   2. allow_list has entries     → only the listed calls are allowed
+#   3. allow_list empty or absent → nothing is allowed
+# disable_tools = true (global or per agent) and `zop --no-tools` switch tools
+# off whatever the policy says. A per-agent [agents.<name>.tool_policy] section
+# replaces this whole policy for that agent, allow_all included.
+
+[tool_policy]
+allow_all = false
+
+# Deny rules are checked first and win, even when allow_all = true.
+deny_list = []
+
+# Tag filtering applies to the allow_list and deny_list entries below.
+# allow_tags = ["read"]
+# deny_tags  = ["network"]
+
+# Conservative read-only set so a fresh install can use the run_command tool.
+# Each entry names the tool and constrains its command words; replace these
+# with your own rules to tighten or widen the set. Delete the entries (or set
+# allow_list = []) to allow nothing.
+
+# Directory and file metadata inspection.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^(ls|pwd|stat|file|du|df|tree)$"]
+tags        = ["read", "fs"]
+
+# Reading file contents.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^(cat|head|tail|nl|wc)$"]
+tags        = ["read", "fs"]
+
+# Search and compare. find, sed and awk are left out on purpose: options such
+# as find -exec, sed's e command and awk's system() run other programs.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^(grep|rg|diff)$"]
+tags        = ["read", "fs"]
+
+# Text and data helpers that print to stdout.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^(echo|printf|sort|uniq|cut|tr|jq|seq)$"]
+tags        = ["read", "text"]
+
+# System information.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^(date|whoami|id|uname|hostname|which|type|env|printenv|ps)$"]
+tags        = ["read", "system"]
+
+# Read-only git inspection: only these subcommands, none of them changes
+# repository state.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^git$", "^(status|log|diff|show|rev-parse|describe|blame)$"]
+tags        = ["read", "git"]
+
+# Go toolchain for building, testing and inspecting code. `go run`, `go mod`
+# and `go generate` are left out because they execute or rewrite files.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^go$", "^(build|test|vet|fmt|version|env|doc|list)$"]
+tags        = ["dev"]
+
+# MCP tools are not allowed by default: each one must be named explicitly, for
+# example:
+#
+#   [[tool_policy.allow_list]]
+#   tool = "everything.read_file"
+#   tags = ["read"]
 # ─────────────────────────────────────────────
 # Voice Output (TTS)
 # ─────────────────────────────────────────────
