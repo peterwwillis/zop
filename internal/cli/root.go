@@ -915,18 +915,16 @@ func ResolvePromptTemplate(prompt string, cfg *config.Config, agent config.Agent
 			return prompt, ""
 		}
 
-		// Execute the template with the input
+		// Execute the template with the input. Env is built from the config
+		// allowlist (same contract as the app templates), not from os.Environ:
+		// a CLI prompt template could otherwise read every secret in the
+		// environment (ding-0472908c).
 		data := app.TemplateData{
 			Input:  input,
 			Config: cfg,
 			Agent:  agent,
 			Model:  modelCfg,
-			Env:    make(map[string]string),
-		}
-		for _, env := range os.Environ() {
-			if i := strings.IndexByte(env, '='); i >= 0 {
-				data.Env[env[:i]] = env[i+1:]
-			}
+			Env:    app.TemplateEnv(cfg),
 		}
 
 		if t.Prompt != "" {
@@ -977,7 +975,10 @@ func isContextOverflowError(err error) bool {
 // app.FuncMap, reporting parse/execute errors as warnings instead of
 // silently dropping the template (M11).
 func renderTemplate(name, tmplStr string, data app.TemplateData) (string, bool) {
-	tmpl, err := template.New(name).Funcs(app.TemplateFuncs()).Parse(tmplStr)
+	// Option("missingkey=zero") matches the app-side renderer: an environment
+	// variable outside the config allowlist renders as an empty string, not
+	// Go's default "<no value>" (ding-0472908c).
+	tmpl, err := template.New(name).Funcs(app.TemplateFuncs()).Option("missingkey=zero").Parse(tmplStr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[zop] warning: parsing %s template: %v\n", name, err)
 		return "", false

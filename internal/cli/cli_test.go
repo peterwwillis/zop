@@ -477,11 +477,42 @@ func TestResolvePromptTemplate(t *testing.T) {
 					SystemPrompt: "You are a shell expert on {{.Env.OS}}.",
 				},
 			},
+			PromptTemplates: config.PromptTemplatesConfig{AllowedEnv: []string{"OS"}},
 		}
 		t.Setenv("OS", "linux")
 		result, systemPrompt := cli.ResolvePromptTemplate("@shell ls", cfgWithSystem, agent, modelCfg)
 		assert.Equal(t, "Execute: ls", result)
 		assert.Equal(t, "You are a shell expert on linux.", systemPrompt)
+	})
+
+	// A CLI prompt template may only read variables the config allowlists,
+	// same contract as the app templates (ding-0472908c): anything else
+	// renders empty, so a template cannot exfiltrate environment secrets.
+	t.Run("env variables outside the allowlist render empty", func(t *testing.T) {
+		cfgWithSystem := &config.Config{
+			Templates: map[string]config.TemplateConfig{
+				"shell": {
+					SystemPrompt: "key={{.Env.OPENAI_API_KEY}} os={{.Env.OS}}",
+				},
+			},
+			PromptTemplates: config.PromptTemplatesConfig{AllowedEnv: []string{"OS"}},
+		}
+		t.Setenv("OPENAI_API_KEY", "sk-secret")
+		t.Setenv("OS", "linux")
+		_, systemPrompt := cli.ResolvePromptTemplate("@shell ls", cfgWithSystem, agent, modelCfg)
+		assert.Equal(t, "key= os=linux", systemPrompt)
+	})
+
+	// A config without an allowed_env list exposes nothing at all.
+	t.Run("no allowlist means no environment at all", func(t *testing.T) {
+		cfgWithSystem := &config.Config{
+			Templates: map[string]config.TemplateConfig{
+				"shell": {SystemPrompt: "key={{.Env.OPENAI_API_KEY}}"},
+			},
+		}
+		t.Setenv("OPENAI_API_KEY", "sk-secret")
+		_, systemPrompt := cli.ResolvePromptTemplate("@shell ls", cfgWithSystem, agent, modelCfg)
+		assert.Equal(t, "key=", systemPrompt)
 	})
 }
 
