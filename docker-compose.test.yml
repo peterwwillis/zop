@@ -22,6 +22,11 @@ services:
   zop-playwright:
     image: mcr.microsoft.com/playwright:v1.58.2-noble
     container_name: zop-playwright
+    # The browser inside this container resolves the web UI under test and the
+    # mock LLM by name on the zop-test network; a `zop web` started on the HOST
+    # (the quickest local loop) is reached as host.docker.internal:8080.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       # Host 9222 -> container 3000. The browser server always listens on 3000:
       # launch-server has no --port flag, so the port comes from its JSON config.
@@ -43,6 +48,26 @@ services:
         set -eu
         printf '{"port":3000,"wsPath":"/ws"}' > /tmp/launch.json
         exec npx -y playwright@1.58.2 launch-server --browser chromium --config /tmp/launch.json
+
+  # Mock OpenAI-compatible LLM for the Playwright suite (playwright-tests/
+  # mock-llm). Optional: the local full-stack passes use the real llama-swap
+  # from test-config.toml. Start it when no model is available:
+  #   docker compose -f docker-compose.test.yml up -d zop-mock-llm
+  # and point the provider base_url at http://zop-mock-llm:18080/v1
+  # (playwright-tests/mock-llm/render-config.sh writes such a config).
+  zop-mock-llm:
+    # Same image as the browser server: it ships node and is already pulled for
+    # zop-playwright, so a mock run costs no extra download.
+    image: mcr.microsoft.com/playwright:v1.58.2-noble
+    container_name: zop-mock-llm
+    entrypoint: ["node", "/mock-llm/server.js"]
+    volumes:
+      - ./playwright-tests/mock-llm:/mock-llm:ro
+    environment:
+      - MOCK_LLM_HOST=0.0.0.0
+      - MOCK_LLM_PORT=18080
+    networks:
+      - zop-test
 
 networks:
   zop-test:

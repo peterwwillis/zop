@@ -73,7 +73,7 @@ Variables the scripts read:
 | `ZOP_WEB_PORT` | `test-all.sh`, `test-e2e.sh` | Host port for the `zop web` under test |
 | `ZOP_TEST_LLM_URL`, `ZOP_TEST_MODEL` | `test-all.sh`, `test-integration.sh` | LLM endpoint/model for the integration pass |
 | `PLAYWRIGHT_WS_URI` | `test-all.sh`, `test-e2e.sh`, `playwright.config.ts` | Playwright browser server (`ws://host:port/path`) |
-| `PLAYWRIGHT_CONTAINER_NAME` | `test-all.sh`, `test-e2e.sh` | Container name to check for (`playwright`; `start-playwright.sh` starts it as `zop-playwright`) |
+| `PLAYWRIGHT_CONTAINER_NAME` | `test-all.sh`, `test-e2e.sh` | Container name to check for (default `zop-playwright`, the compose service name `start-playwright.sh` starts; a container named `playwright` is still accepted) |
 | `PLAYWRIGHT_DIR` | `start-playwright.sh` | Directory to start the browser server from (default: this checkout) |
 | `ZOP_E2E_DOCKER_CONTEXT`, `ZOP_E2E_NETWORK`, `ZOP_E2E_PLAYWRIGHT_WS`, `ZOP_E2E_WEB_PORT`, `ZOP_E2E_LLM_URL`, `ZOP_E2E_MODEL` | `test-playwright.sh` | Its own docker-compose style setup |
 
@@ -156,34 +156,38 @@ files (`whisper` in `internal/whisper`, `tts` in `internal/tts` and
 `!tts` and so must also build with voice on). Everything else is covered by the
 untagged pass.
 
-### Job `webui-e2e` — Playwright, no LLM
+### Job `webui-e2e` — Playwright, mock LLM
 
-1. `CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/zop-e2e" ./cmd/zop`
+1. runs the JS unit tests (`make test-js`, node --test)
+2. `CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/zop-e2e" ./cmd/zop`
    (untagged: the voice packages compile to their stubs, no C++ trees needed)
-2. starts `zop web` on `127.0.0.1:8080` with
-   `playwright-tests/test-config.toml`, `ZOP_TEST_API_KEY=na`, and `HOME`/
-   `XDG_CONFIG_HOME` pointed at a scratch directory, then polls
-   `/api/health`
-3. provisions the credentials the specs use: reads the generated admin password
+3. starts the mock LLM on `127.0.0.1:18080`
+   (`node playwright-tests/mock-llm/server.js`) and polls `/health`
+4. renders a config whose provider points at the mock
+   (`playwright-tests/mock-llm/render-config.sh`), so the checked-in
+   `test-config.toml` still points at the local llama-swap
+5. starts `zop web` on `127.0.0.1:8080` with that config,
+   `ZOP_TEST_API_KEY=na`, and `HOME`/`XDG_CONFIG_HOME` pointed at a scratch
+   directory, then polls `/api/health`
+6. provisions the credentials the specs use: reads the generated admin password
    from the captured log, logs in with it, rotates it to the fixed e2e password
    through `/api/password`
-4. starts a pinned `mcr.microsoft.com/playwright` browser server
+7. starts a pinned `mcr.microsoft.com/playwright` browser server
    (`playwright launch-server --browser chromium`, ws path `/ws`)
-5. runs only the specs that need no model, from `playwright-tests/`:
+8. runs the **whole** suite from `playwright-tests/` except the voice specs:
 
    ```
-   npx playwright test \
-     tests/login.spec.ts \
-     tests/logout.spec.ts \
-     tests/theme.spec.ts \
-     tests/web-fixes.spec.ts \
-     --grep-invert "chat title with spaces"
+   npx playwright test --grep-invert "TTS"
    ```
 
-6. uploads `playwright-tests/screenshots/` and stops both services
+   Only `tts.spec.ts` and `tts-debug.spec.ts` are excluded: they need a
+   `-tags tts` build, `ffmpeg` and a real voice model, none of which this
+   cgo-free job has. Everything else (chat, sessions, folders,
+   session-persistence, …) runs against the mock LLM.
 
-Everything else in `playwright-tests/tests/` needs a live LLM and stays in the
-local passes.
+9. uploads `playwright-tests/screenshots/`, the `playwright-tests/test-results/`
+   traces, and the `zop web` + mock LLM logs on failure, then stops the
+   services
 
 ### Job `release-dry-run-*`
 
@@ -205,7 +209,8 @@ The config is [playwright-tests/playwright.config.ts](playwright-tests/playwrigh
 
 - `PLAYWRIGHT_WS_URI` is **required** — the config exits with an error when it
   is unset, it does not launch a local browser
-- `ZOP_WEB_URL` is the base URL (default `http://localhost:8080`)
+- `ZOP_WEB_URL` is the base URL (default `http://localhost:8080`); it must be
+  reachable from the browser container, not only from your shell
 - a `setup` project logs in once (`tests/auth.setup.ts`) and stores the session
   cookie in `.auth/user.json`; the other specs reuse it, so the server keeps one
   per-session controller instead of one per test. The web UI is single-user
@@ -221,6 +226,52 @@ to that value (the web UI does this on first login, or CI does it through
 `/api/password`). That is the single account the web UI serves, so the
 `/api/password` bootstrap flow is the only way to provision credentials — it is
 kept exactly as-is by the single-user model.
+
+### The mock LLM endpoint
+
+Most specs send a prompt, and the chat SSE stream only completes if a provider
+answers. [playwright-tests/mock-llm/server.js](playwright-tests/mock-llm/server.js)
+is a dependency-free mock of the two OpenAI-compatible calls the web UI makes:
+
+| Route | Answer |
+|-------|--------|
+| `GET /v1/models` | one model entry, so provider model discovery has something to show |
+| `POST /v1/chat/completions` | a fixed reply streamed as `chat.completion.chunk` SSE events, then `data: [DONE]` |
+
+It needs no model, no GPU and answers in milliseconds:
+
+```bash
+node playwright-tests/mock-llm/server.js       # http://127.0.0.1:18080/v1
+```
+
+Environment: `MOCK_LLM_PORT` (18080), `MOCK_LLM_HOST` (127.0.0.1),
+`MOCK_LLM_MODEL` (the model id in `test-config.toml`), `MOCK_LLM_REPLY`,
+`MOCK_LLM_DELAY_MS` (10) and `MOCK_LLM_LOG=1` for one log line per request.
+
+To point the server under test at the mock, do **not** edit
+`test-config.toml` — that file keeps pointing at the real llama-swap for the
+local full-stack passes. Render a copy instead:
+
+```bash
+MOCK_LLM_URL=http://127.0.0.1:18080/v1 \
+  bash playwright-tests/mock-llm/render-config.sh /some/scratch/config.toml
+```
+
+`render-config.sh` rewrites only the `base_url` of `[providers.llamaswap]` and
+fails if it finds anything other than exactly one such line.
+
+### Which specs need what
+
+| Spec | Needs |
+|------|-------|
+| `login`, `logout`, `theme`, `mode-toggle`, `agent-switch`, `tools`, `stt`, `settings`, `config-roundtrip`, `responsive`, `log-viewer` | web server only (no model: they never send a prompt) |
+| `chat`, `session-persistence`, `sessions`, `folders` | a completed turn (SSE stream) — mock LLM |
+| `web-fixes` | one test sends a prompt (mock LLM); the rest mock `/api/chat/send` or only read config |
+| `tts`, `tts-debug` | a `-tags tts` build, `ffmpeg` and a real voice model — **excluded** from the no-voice CI job |
+
+Every voice-dependent test carries `TTS` in its title, so the no-voice run
+excludes that whole surface with `--grep-invert "TTS"`. Keep that convention
+when adding voice tests.
 
 ### Running the full suite locally
 
@@ -302,12 +353,16 @@ through a compose file or a `make up` target.
 
 `scripts/test-e2e.sh` starts `zop web` in a container on `ZOP_DOCKER_NETWORK`,
 waits for `/api/health`, and runs `/playwright/run.sh` with the WebSocket URI
-rewritten for container-to-host access. The full suite needs a live LLM, which
-is why CI runs only the no-LLM subset.
+rewritten for container-to-host access. It looks for the browser container under
+the compose name `zop-playwright` (override with `PLAYWRIGHT_CONTAINER_NAME`; a
+container named `playwright` from an older setup is still accepted). It runs
+whatever the server it started can answer, so give it a config whose provider
+resolves — the real llama-swap or the mock LLM.
 
-### Running the no-LLM subset locally
+### Running the suite locally against the mock LLM
 
-Start `zop web` yourself, then run the same four specs CI runs.
+Start `zop web` yourself with a mock-LLM config, then run the same specs CI
+runs.
 
 **Caution: set `XDG_CONFIG_HOME` first.** `zop web` keeps the user store in
 `os.UserConfigDir()/zop/web_users.json`, i.e. under `$XDG_CONFIG_HOME` (or
@@ -323,8 +378,15 @@ export XDG_CONFIG_HOME="${HOME}/.config"
 mkdir -p "${XDG_CONFIG_HOME}"
 
 CGO_ENABLED=0 go build -o "${HOME}/zop-e2e" ./cmd/zop
+
+# Mock OpenAI-compatible endpoint (see "The mock LLM endpoint" above), and a
+# config whose provider points at it instead of the local llama-swap.
+node playwright-tests/mock-llm/server.js &
+MOCK_LLM_URL=http://127.0.0.1:18080/v1 \
+  bash playwright-tests/mock-llm/render-config.sh "${HOME}/config.toml"
+
 ZOP_TEST_API_KEY=na "${HOME}/zop-e2e" \
-  --config "$PWD/playwright-tests/test-config.toml" \
+  --config "${HOME}/config.toml" \
   web --addr 127.0.0.1:8080 &
 ```
 
@@ -343,7 +405,14 @@ If the Playwright browser server is not reachable, the test script exits with an
 The same browser server is available as a compose service (`docker compose -f
 docker-compose.test.yml up -d zop-playwright`), which publishes it on
 `ws://localhost:9222/ws` (host 9222 → container 3000; `launch-server` has no
-`--port` flag, so the port comes from the JSON `--config`).
+`--port` flag, so the port comes from the JSON `--config`). That service also
+resolves `host.docker.internal`, so a `zop web` started on the host is reachable
+as `host.docker.internal:8080`.
+
+The mock LLM is a compose service too (`docker compose -f docker-compose.test.yml
+up -d zop-mock-llm`, reachable as `http://zop-mock-llm:18080/v1` from the
+`zop-test` network). It is optional: without it the suites use the real LLM in
+`playwright-tests/test-config.toml`.
 
 Screenshots are captured automatically during E2E tests (configured in `playwright.config.ts` via `screenshot: 'on'`). They are written to `playwright-tests/screenshots/` inside the test container, which maps to the same path on the host since the project directory is volume-mounted.
 
@@ -436,7 +505,7 @@ runner (no Docker):
 | Job | What it runs |
 |-----|--------------|
 | `test` | `go vet` + `go build` + `go test -race -coverprofile=coverage.out ./...` (untagged), then the `whisper tts` tagged build/vet/test for the packages with tag-gated tests (`internal/whisper`, `internal/tts`, `internal/webui`), then `go test -tags fyne ./internal/mobileui/` and a headless `go build -tags 'fyne ci' ./cmd/zop-mobile/` |
-| `webui-e2e` | Runs the JS unit tests (`make test-js`, node --test), then builds a cgo-free `zop`, starts it with a no-model config, provisions the known admin password, and runs the Playwright specs that need no LLM (`login`, `logout`, `theme`, `web-fixes`) against a browser server |
+| `webui-e2e` | Runs the JS unit tests (`make test-js`, node --test), then builds a cgo-free `zop`, starts the mock LLM (`playwright-tests/mock-llm`) and `zop web` with a rendered mock-LLM config, provisions the known admin password, and runs the full Playwright suite except the voice (`TTS`) specs against a browser server |
 
 The Docker-based passes in this document (`make test-unit`, `make test-all`, …)
 are the **local** path only: they need a Docker context, a Playwright browser
@@ -490,18 +559,19 @@ and run the specs:
 cd playwright-tests
 npm install --no-audit --no-fund --no-save "@playwright/test@1.58.2"
 PLAYWRIGHT_WS_URI=ws://127.0.0.1:3000/ws ZOP_WEB_URL=http://127.0.0.1:8080 \
-  npx playwright test \
-    tests/login.spec.ts \
-    tests/logout.spec.ts \
-    tests/theme.spec.ts \
-    tests/web-fixes.spec.ts \
-    --grep-invert "chat title with spaces"
+  npx playwright test --grep-invert "TTS"
 ```
 
-Specs that need a model (`chat`, `sessions`, `folders`, `settings`,
-`config-roundtrip`, `tts`, `tts-debug`, `stt`, `tools`, `agent-switch`,
-`mode-toggle`, `responsive`, `log-viewer`, `session-persistence`) only run in
-the local full-stack passes, against the LLM in `playwright-tests/test-config.toml`.
+That is the whole suite except the voice (TTS) specs, which need a `-tags tts`
+build with `ffmpeg` and a real voice model. To exercise those too, run against a
+voice build and drop the `--grep-invert`.
+
+Two habits keep the suite reliable when it shares one server and one session:
+
+- wait for the turn to finish before acting on the transcript (`sendPrompt`,
+  `persistSession` in `fixtures.ts`), because "New chat" is refused mid-stream
+- a session only appears in the sidebar once its transcript file exists, so
+  `persistSession` is required before asserting on a session row
 
 ## CLI functional tests
 

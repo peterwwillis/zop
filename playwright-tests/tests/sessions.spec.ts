@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { commitTitle, sessionActionButtons } from '../fixtures';
+import { commitTitle, persistSession, sessionActionButtons } from '../fixtures';
 
 test.beforeEach(async ({ page }) => {
   // Auth comes from the shared storageState (see auth.setup.ts); logging in
@@ -12,6 +12,9 @@ test.beforeEach(async ({ page }) => {
 test('create and switch session', async ({ page }) => {
   const resp = await commitTitle(page, 'my-test-session');
   expect(resp.status()).toBe(200);
+  // A switched-to session has no transcript file yet, so the sidebar only
+  // lists it after one completed turn.
+  await persistSession(page);
 
   await expect(page.locator('.chat-item:has-text("my-test-session")')).toBeVisible();
 
@@ -23,6 +26,7 @@ test('rename session via chat title', async ({ page }) => {
   await page.screenshot({ path: './screenshots/rename-session--after-login.png', fullPage: true });
   const created = await commitTitle(page, 'old-name');
   expect(created.status()).toBe(200);
+  await persistSession(page);
 
   await expect(page.locator('.chat-item:has-text("old-name")')).toBeVisible();
 
@@ -38,6 +42,7 @@ test('rename session via chat title', async ({ page }) => {
 test('delete session via confirm dialog', async ({ page }) => {
   const created = await commitTitle(page, 'session-to-delete');
   expect(created.status()).toBe(200);
+  await persistSession(page);
 
   page.once('dialog', async (dialog) => {
     await dialog.accept();

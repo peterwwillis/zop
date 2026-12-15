@@ -122,12 +122,22 @@ echo "=== Pass 3: E2E Tests ==="
 
 # Playwright is optional tooling here: skip this pass (exit 0) instead of
 # hard-failing when the browser server is simply not running.
-PLAYWRIGHT_CONTAINER="${PLAYWRIGHT_CONTAINER_NAME:-playwright}"
+# The container name must match what scripts/start-playwright.sh starts
+# (docker-compose.test.yml: container_name: zop-playwright). PLAYWRIGHT_CONTAINER_NAME
+# still overrides, and the older name 'playwright' is still accepted.
+PLAYWRIGHT_CONTAINER=""
+for candidate in "${PLAYWRIGHT_CONTAINER_NAME:-}" zop-playwright playwright; do
+  [ -n "${candidate}" ] || continue
+  if $DOCKER ps --format '{{.Names}}' | grep -qx "${candidate}"; then
+    PLAYWRIGHT_CONTAINER="${candidate}"
+    break
+  fi
+done
 E2E_SKIP=""
 if [ -z "${PLAYWRIGHT_WS}" ]; then
   E2E_SKIP="PLAYWRIGHT_WS_URI is not set"
-elif ! $DOCKER ps --format '{{.Names}}' | grep -qx "${PLAYWRIGHT_CONTAINER}"; then
-  E2E_SKIP="Playwright container '${PLAYWRIGHT_CONTAINER}' is not running"
+elif [ -z "${PLAYWRIGHT_CONTAINER}" ]; then
+  E2E_SKIP="no Playwright container is running (looked for ${PLAYWRIGHT_CONTAINER_NAME:-zop-playwright})"
 fi
 
 if [ -n "${E2E_SKIP}" ]; then

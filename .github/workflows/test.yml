@@ -115,19 +115,22 @@ jobs:
       - name: Build (fyne headless)
         run: go build -tags 'fyne ci' -o "${RUNNER_TEMP}/zop-mobile" ./cmd/zop-mobile/
 
-  # Browser-level coverage of the web UI with NO LLM in the loop: the specs
-  # either mock the chat SSE route or never send a prompt. Replaces the old
+  # Browser-level coverage of the whole web UI. A mock OpenAI-compatible LLM
+  # (playwright-tests/mock-llm) stands in for a real model, so the specs that
+  # send a prompt can run here too — only the voice (TTS) surface is excluded,
+  # because it needs a -tags tts build plus a real voice model. Replaces the old
   # Docker/Playwright e2e pass, which needed colima + a pre-started browser
-  # server + an LLM and so was never run by CI.
+  # server + a live LLM and so was never run by CI.
   webui-e2e:
-    name: Web UI E2E (Playwright, no LLM)
+    name: Web UI E2E (Playwright, mock LLM)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       E2E_WEB_ADDR: 127.0.0.1:8080
       E2E_WEB_URL: http://127.0.0.1:8080
       E2E_USER: admin
       E2E_PASS: "e2e-test-password!2025"
+      MOCK_LLM_PORT: "18080"
       PLAYWRIGHT_VERSION: 1.58.2
       PLAYWRIGHT_BROWSER_PORT: "3000"
       PLAYWRIGHT_WS_URI: ws://127.0.0.1:3000/ws
@@ -154,6 +157,35 @@ jobs:
         # C++ trees are needed. Binary goes to RUNNER_TEMP, never the repo.
         run: CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/zop-e2e" ./cmd/zop
 
+      # The mock LLM must be up BEFORE zop starts: the server reads the
+      # provider at boot, and /api/models answers from it while the UI loads.
+      - name: Start mock LLM endpoint
+        run: |
+          set -euo pipefail
+          nohup node playwright-tests/mock-llm/server.js \
+            > "${RUNNER_TEMP}/mock-llm.log" 2>&1 &
+          echo $! > "${RUNNER_TEMP}/mock-llm.pid"
+
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 1 "http://127.0.0.1:${MOCK_LLM_PORT}/health" > /dev/null; then
+              echo "mock LLM is up on http://127.0.0.1:${MOCK_LLM_PORT}/v1"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "mock LLM did not start; log follows:" >&2
+          cat "${RUNNER_TEMP}/mock-llm.log" >&2
+          exit 1
+
+      - name: Render the e2e config for the mock LLM
+        # test-config.toml points at the local llama-swap; the rendered copy
+        # only swaps the provider base_url, so the rest of the fixtures stay
+        # byte-identical to what the local passes use.
+        run: |
+          set -euo pipefail
+          MOCK_LLM_URL="http://127.0.0.1:${MOCK_LLM_PORT}/v1" \
+            bash playwright-tests/mock-llm/render-config.sh "${RUNNER_TEMP}/e2e/config.toml"
+
       - name: Start zop web UI
         run: |
           set -euo pipefail
@@ -164,7 +196,7 @@ jobs:
           mkdir -p "${XDG_CONFIG_HOME}"
 
           ZOP_TEST_API_KEY=na nohup "${RUNNER_TEMP}/zop-e2e" \
-            --config "${GITHUB_WORKSPACE}/playwright-tests/test-config.toml" \
+            --config "${RUNNER_TEMP}/e2e/config.toml" \
             web --addr "${E2E_WEB_ADDR}" > "${RUNNER_TEMP}/zop-web.log" 2>&1 &
           echo $! > "${RUNNER_TEMP}/zop-web.pid"
 
@@ -251,21 +283,18 @@ jobs:
           docker logs zop-playwright >&2
           exit 1
 
-      - name: Run Playwright specs (no LLM)
+      - name: Run Playwright specs (full suite, mock LLM)
         working-directory: playwright-tests
         run: |
           set -euo pipefail
           npm install --no-audit --no-fund --no-save "@playwright/test@${PLAYWRIGHT_VERSION}"
-          # Only specs that need no model: login/logout/theme never send a
-          # prompt, and web-fixes mocks /api/chat/send. The one web-fixes test
-          # that DOES send a prompt ("chat title with spaces is accepted
-          # end-to-end") is excluded by --grep-invert.
-          npx playwright test \
-            tests/login.spec.ts \
-            tests/logout.spec.ts \
-            tests/theme.spec.ts \
-            tests/web-fixes.spec.ts \
-            --grep-invert "chat title with spaces"
+          # The FULL suite runs here; the mock LLM covers every spec that sends
+          # a prompt. Only the voice surface is excluded: the TTS specs need a
+          # `-tags tts` build plus a real voice model, and this job builds the
+          # cgo-free binary. Every voice-dependent test carries "TTS" in its
+          # title (tts.spec.ts, tts-debug.spec.ts), so one inverted grep is the
+          # whole exclusion list. Keep it that way when adding voice tests.
+          npx playwright test --grep-invert "TTS"
 
       - name: Upload screenshots
         if: always()
@@ -276,12 +305,36 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      - name: Upload traces and failure context
+        # test-results/ holds the trace of a retried test and the DOM snapshot
+        # of a failure; screenshots/ above only holds the spec's own captures.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webui-e2e-test-results
+          path: playwright-tests/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload service logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webui-e2e-service-logs
+          path: |
+            ${{ runner.temp }}/zop-web.log
+            ${{ runner.temp }}/mock-llm.log
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Stop services
         if: always()
         run: |
-          if [ -f "${RUNNER_TEMP}/zop-web.pid" ]; then
-            kill "$(cat "${RUNNER_TEMP}/zop-web.pid")" || true
-          fi
+          for pidfile in zop-web.pid mock-llm.pid; do
+            if [ -f "${RUNNER_TEMP}/${pidfile}" ]; then
+              kill "$(cat "${RUNNER_TEMP}/${pidfile}")" || true
+            fi
+          done
           docker rm -f zop-playwright > /dev/null 2>&1 || true
 
   release-dry-run-build:

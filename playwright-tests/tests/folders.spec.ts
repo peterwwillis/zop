@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { commitTitle, sessionActionButtons } from '../fixtures';
+import { commitTitle, persistSession, sessionActionButtons } from '../fixtures';
 
 test.beforeEach(async ({ page }) => {
   // Auth comes from the shared storageState (see auth.setup.ts); logging in
@@ -37,6 +37,9 @@ test('move session to folder via prompt', async ({ page }) => {
 
   const created = await commitTitle(page, 'standup');
   expect(created.status()).toBe(200);
+  // The session must own a transcript file before it is listed in the sidebar
+  // and can be moved into the folder.
+  await persistSession(page);
 
   page.once('dialog', async (dialog) => {
     await dialog.accept('work');

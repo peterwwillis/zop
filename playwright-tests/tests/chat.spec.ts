@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { waitForAppReady } from '../fixtures';
+import { sendPrompt, waitForAppReady } from '../fixtures';
 
 test.beforeEach(async ({ page }) => {
   // Auth comes from the shared storageState (see auth.setup.ts); logging in
@@ -37,9 +37,10 @@ test('send a message and receive streaming response', async ({ page }) => {
 
 test('clear chat with new session resets to empty', async ({ page }) => {
   await page.screenshot({ path: './screenshots/clear-chat--after-login.png', fullPage: true });
-  await page.fill('#message-input', 'hello');
-  await page.click('#send-btn');
-  await expect(page.locator('.message.assistant')).toBeVisible({ timeout: 60000 });
+  // Wait for the turn to FINISH, not just for the first chunk: "New chat" is
+  // refused while a turn is streaming (it would drop the in-flight reply), so
+  // clearing too early leaves the messages on screen.
+  await sendPrompt(page, 'hello');
 
   await page.click('#new-chat-btn');
 

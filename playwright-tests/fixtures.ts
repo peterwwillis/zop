@@ -24,6 +24,24 @@ export async function sendPrompt(page: Page, prompt: string) {
 }
 
 /**
+ * Persist the current session by completing one turn.
+ *
+ * The sidebar lists sessions from the transcript files on disk, and an empty
+ * session has no file yet: a session that was only switched to (or renamed)
+ * does not appear in the list until a turn is saved. Assertions on a session's
+ * sidebar row must therefore come after this, or they only pass when an
+ * earlier spec happened to leave a transcript behind.
+ */
+export async function persistSession(page: Page, prompt = 'Reply with just: ok') {
+  await page.fill('#message-input', prompt);
+  await page.click('#send-btn');
+  // The bubble appears with the first streamed chunk; the status text only
+  // returns to 'Ready' once the turn is finished and saved.
+  await expect(page.locator('.message.assistant').last()).toBeVisible({ timeout: 60000 });
+  await waitForReady(page);
+}
+
+/**
  * Wait until the app finished its initial data loads (config, messages,
  * sessions, settings). showApp() flips body[data-app-ready] once they settle;
  * without this, assertions race against slow per-user controller creation.

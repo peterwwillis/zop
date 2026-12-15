@@ -37,7 +37,10 @@ test('TTS button click on text input', async ({ page }) => {
   await expect(page.locator('#tts-btn')).toBeVisible();
 });
 
-test('auto-read toggle activates and deactivates', async ({ page }) => {
+// Every test in this file and in tts-debug.spec.ts carries "TTS" in its title
+// so the no-voice CI run can exclude the whole voice surface with one
+// `--grep-invert "TTS"` (see .github/workflows/test.yml, webui-e2e).
+test('TTS auto-read toggle activates and deactivates', async ({ page }) => {
   const autoBtn = page.locator('#tts-auto-btn');
   await autoBtn.click();
   await page.waitForTimeout(200);

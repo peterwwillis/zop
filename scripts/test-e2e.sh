@@ -44,14 +44,30 @@ if [ -z "${PLAYWRIGHT_WS}" ]; then
 fi
 echo "Playwright WS URI: ${PLAYWRIGHT_WS}"
 
-# 2. Check Playwright container is running (assumed pre-started by user)
-PLAYWRIGHT_CONTAINER="${PLAYWRIGHT_CONTAINER_NAME:-playwright}"
-if ! $DOCKER ps --format '{{.Names}}' | grep -q "^${PLAYWRIGHT_CONTAINER}$"; then
-  echo "FATAL: Playwright container '${PLAYWRIGHT_CONTAINER}' is not running"
+# 2. Check Playwright container is running (assumed pre-started by user).
+# The default name is the one docker-compose.test.yml gives the browser server
+# (container_name: zop-playwright) and the one scripts/start-playwright.sh
+# prints; the old default 'playwright' matched neither, so a correctly started
+# server failed this pre-flight. PLAYWRIGHT_CONTAINER_NAME still overrides, and
+# a container named 'playwright' (an older setup) is still accepted.
+RUNNING_CONTAINERS="$($DOCKER ps --format '{{.Names}}')"
+find_playwright_container() {
+  local candidate
+  for candidate in "${PLAYWRIGHT_CONTAINER_NAME:-}" zop-playwright playwright; do
+    [ -n "${candidate}" ] || continue
+    if grep -qx "${candidate}" <<< "${RUNNING_CONTAINERS}"; then
+      PLAYWRIGHT_CONTAINER="${candidate}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if ! find_playwright_container; then
+  echo "FATAL: no Playwright container is running (looked for ${PLAYWRIGHT_CONTAINER_NAME:-zop-playwright})"
   echo "FATAL: Start a playwright browser server and set PLAYWRIGHT_WS_URI to the"
-  echo "FATAL: ws URL it prints. The exact command is in .github/workflows/test.yml"
-  echo "FATAL: (webui-e2e job, \"Start Playwright browser server\")."
-  $DOCKER ps -a --filter "name=${PLAYWRIGHT_CONTAINER}" 2>/dev/null || true
+  echo "FATAL: ws URL it prints (scripts/start-playwright.sh prints both)."
+  $DOCKER ps -a --filter "name=playwright" 2>/dev/null || true
   exit 1
 fi
 echo "Playwright container '${PLAYWRIGHT_CONTAINER}' is running"
