@@ -212,14 +212,19 @@ func (p *openAICompatibleProvider) listModelsOllama(ctx context.Context) ([]Mode
 // openAIChatRequest is the POST /chat/completions request body. Field order is
 // part of the wire contract captured by testdata/*/request.*.json.
 type openAIChatRequest struct {
-	Model            string              `json:"model"`
-	Messages         []openAIChatMessage `json:"messages"`
-	MaxTokens        int                 `json:"max_tokens,omitempty"`
-	Temperature      *float32            `json:"temperature,omitempty"`
-	TopP             *float32            `json:"top_p,omitempty"`
-	FrequencyPenalty float32             `json:"frequency_penalty,omitempty"`
-	Stream           bool                `json:"stream,omitempty"`
-	Tools            []openAITool        `json:"tools,omitempty"`
+	Model    string              `json:"model"`
+	Messages []openAIChatMessage `json:"messages"`
+	// MaxTokens is the legacy field name. Newer OpenAI reasoning models (the
+	// o-series and gpt-5 families) reject it and require
+	// max_completion_tokens instead, so buildChatRequest fills exactly one of
+	// the two per model (see usesMaxCompletionTokens).
+	MaxTokens           int          `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int          `json:"max_completion_tokens,omitempty"`
+	Temperature         *float32     `json:"temperature,omitempty"`
+	TopP                *float32     `json:"top_p,omitempty"`
+	FrequencyPenalty    float32      `json:"frequency_penalty,omitempty"`
+	Stream              bool         `json:"stream,omitempty"`
+	Tools               []openAITool `json:"tools,omitempty"`
 }
 
 type openAIChatMessage struct {
@@ -347,15 +352,41 @@ func buildChatRequest(req CompletionRequest) openAIChatRequest {
 	body := openAIChatRequest{
 		Model:       req.Model.ModelID,
 		Messages:    msgs,
-		MaxTokens:   req.Model.MaxTokens,
 		Temperature: &temperature,
 		TopP:        &topP,
 		Tools:       tools,
+	}
+	if req.Model.MaxTokens != 0 {
+		if usesMaxCompletionTokens(req.Model.ModelID) {
+			body.MaxCompletionTokens = req.Model.MaxTokens
+		} else {
+			body.MaxTokens = req.Model.MaxTokens
+		}
 	}
 	if req.Model.RepeatPenalty != 0 {
 		body.FrequencyPenalty = req.Model.RepeatPenalty
 	}
 	return body
+}
+
+// usesMaxCompletionTokens reports whether the model family rejects the legacy
+// max_tokens field and requires max_completion_tokens. The o-series (o1, o3,
+// o4-mini, ...) and the gpt-5 family enforce this; classic chat models accept
+// both, and local OpenAI-compatible servers (llama.cpp, llama-swap, vLLM) keep
+// working with the legacy field, so only the reasoning families switch.
+func usesMaxCompletionTokens(modelID string) bool {
+	id := strings.ToLower(modelID)
+	if strings.HasPrefix(id, "gpt-5") {
+		return true
+	}
+	// o-series: "o" + one family digit, then end, "-", or "." (o3-pro), so
+	// names that merely start with o ("olmo", "openrouter/...") do not match.
+	rest, ok := strings.CutPrefix(id, "o")
+	if !ok || len(rest) == 0 || rest[0] < '1' || rest[0] > '9' {
+		return false
+	}
+	after := rest[1:]
+	return after == "" || after[0] == '-' || after[0] == '.'
 }
 
 // chatPath builds the path of the /chat/completions endpoint for the

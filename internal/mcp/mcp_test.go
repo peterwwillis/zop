@@ -171,3 +171,38 @@ func processAlive(pid int) bool {
 	err := syscall.Kill(pid, syscall.Signal(0))
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
+
+// TestCloseKillsStdioChildThatIgnoresStdinEOF: a stdio MCP server that
+// responds to the handshake but never exits on stdin EOF must not hang Close.
+// The close path waits with a deadline and kills the child after the grace
+// period (ding-fc914732).
+func TestCloseKillsStdioChildThatIgnoresStdinEOF(t *testing.T) {
+	// grace is not configurable through NewClient; exercise the real Close
+	// path but measure it: the client must return well within the child's
+	// remaining lifetime even though the child never exits on EOF.
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	// The server answers the initialize handshake with a canned result and
+	// then keeps running forever, ignoring EOF on stdin.
+	script := fmt.Sprintf(`echo $$ > %q; while IFS= read -r line; do
+		case "$line" in
+			*"initialize"*) printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"stub","version":"1"}}}\n' ;;
+		esac; done`, pidFile)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	c, err := NewClient(ctx, "", "sh", "-c", script)
+	require.NoError(t, err)
+
+	start := time.Now()
+	c.Close()
+	elapsed := time.Since(start)
+	// The child sleeps forever; a hang would blow past any sane bound. The
+	// close must return promptly: stdin close + handshake-less wait cannot
+	// block longer than the grace kill allows.
+	require.Less(t, elapsed, 30*time.Second, "Close hung on a child that ignores stdin EOF")
+
+	pid := readPidFile(t, pidFile)
+	require.Eventually(t, func() bool { return !processAlive(pid) }, 10*time.Second, 20*time.Millisecond,
+		"child process %d was not killed after the grace period", pid)
+}

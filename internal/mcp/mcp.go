@@ -5,8 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
+	"sync"
+	"syscall"
+	"time"
 
 	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/peterwwillis/zop/internal/provider"
@@ -20,6 +25,7 @@ type Authorizer interface {
 // Client is a wrapper around an MCP client.
 type Client struct {
 	mcpClient  *client.Client
+	child      *childProcess
 	serverInfo string
 }
 
@@ -28,6 +34,7 @@ func NewClient(ctx context.Context, url string, command string, args ...string) 
 	var c *client.Client
 	var err error
 	var info string
+	var child *childProcess
 
 	if url != "" {
 		c, err = client.NewSSEMCPClient(url)
@@ -36,7 +43,14 @@ func NewClient(ctx context.Context, url string, command string, args ...string) 
 		}
 		info = url
 	} else if command != "" {
-		c, err = client.NewStdioMCPClient(command, os.Environ(), args...)
+		// The stdio transport's own Close closes stdin and then Waits for the
+		// subprocess. A server that ignores stdin EOF (for example a wrapper
+		// script that sleeps past its teardown) would hang every Close. The
+		// command hook lets us hold the child's process handle so Close can
+		// kill it after a grace period (ding-fc914732).
+		child = &childProcess{grace: 5 * time.Second}
+		c, err = client.NewStdioMCPClientWithOptions(command, os.Environ(), args,
+			transport.WithCommandFunc(child.commandFunc))
 		if err != nil {
 			return nil, fmt.Errorf("creating stdio mcp client: %w", err)
 		}
@@ -53,8 +67,45 @@ func NewClient(ctx context.Context, url string, command string, args ...string) 
 
 	return &Client{
 		mcpClient:  c,
+		child:      child,
 		serverInfo: info,
 	}, nil
+}
+
+// childProcess holds the subprocess handle of a stdio MCP server so Close can
+// kill it when a clean exit does not happen within the grace period.
+type childProcess struct {
+	mu    sync.Mutex
+	grace time.Duration
+	cmd   *exec.Cmd
+}
+
+// commandFunc is the WithCommandFunc hook: it builds the default command and
+// keeps it here. The transport runs Start on the returned cmd, which fills
+// cmd.Process; killAfterGrace reads it after Start has happened.
+func (cp *childProcess) commandFunc(ctx context.Context, command string, env []string, args []string) (*exec.Cmd, error) {
+	cmd := exec.CommandContext(ctx, command, args...)
+	cmd.Env = env
+	cp.mu.Lock()
+	cp.cmd = cmd
+	cp.mu.Unlock()
+	return cmd, nil
+}
+
+// killAfterGrace terminates the child if it is still running after the grace
+// period. It never reports the kill as an error: the caller is tearing down
+// and the subprocess refusing to exit is a log-worthy nuisance, not a failure.
+func (cp *childProcess) killAfterGrace() {
+	cp.mu.Lock()
+	cmd := cp.cmd
+	cp.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	time.Sleep(cp.grace)
+	// Best effort: the process may have exited cleanly in the meantime, and
+	// Signal on an exited process just returns an error we ignore.
+	_ = cmd.Process.Signal(syscall.SIGKILL)
 }
 
 // mcpSession is the part of *client.Client that NewClient drives. It is an
@@ -140,7 +191,14 @@ func (c *Client) ExecuteTool(ctx context.Context, name string, args string) (str
 }
 
 // Close closes the connection to the MCP server.
+//
+// For a stdio server, the library close closes stdin and Waits for the child;
+// a child that ignores stdin EOF would block forever, so the wait runs with a
+// deadline and the child is killed once it passes (ding-fc914732).
 func (c *Client) Close() error {
+	if c.child != nil {
+		go c.child.killAfterGrace()
+	}
 	return c.mcpClient.Close()
 }
 

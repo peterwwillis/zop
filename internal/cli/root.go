@@ -276,17 +276,16 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		return err
 	}
 
-	// Get available models from provider for pattern matching
-	var availableModels []string
-	if models, err := prov.ListModels(context.Background()); err == nil {
-		for _, m := range models {
-			availableModels = append(availableModels, m.ID)
-		}
-		if gf.verbose {
+	// Get available models from provider for pattern matching. The list is
+	// cached on disk for 24h so an invocation does not pay a network round
+	// trip every time (ding-fc914732).
+	availableModels := listModelIDs(context.Background(), prov, agent.Provider)
+	if gf.verbose {
+		if availableModels != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "[zop] debug: got %d available models\n", len(availableModels))
+		} else {
+			fmt.Fprintln(cmd.ErrOrStderr(), "[zop] debug: no model list available (provider error, expired cache, or no models)")
 		}
-	} else if gf.verbose {
-		fmt.Fprintf(cmd.ErrOrStderr(), "[zop] debug: ListModels error: %v\n", err)
 	}
 
 	// Resolve model with pattern matching
