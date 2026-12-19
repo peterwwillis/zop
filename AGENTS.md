@@ -7,6 +7,10 @@
 3. **Always build the binary**: `go build ./...`
 4. **Verify the changes work** by testing the specific functionality that was modified
 
+## After Finishing Any Task
+- Commit landed changes
+- Record in CHANGELOG.md what has changed
+
 ## Testing and Development
 
 - **Do NOT run tests on the host machine** - even during development, run tests in Docker
