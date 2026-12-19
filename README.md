@@ -410,6 +410,8 @@ These are set automatically when using `--debug` (`-d`).
 ```sh
 zop chat list              # list all sessions
 zop chat show my-chat      # show messages in a session
+zop chat search "term"     # search message text across sessions
+zop chat export my-chat    # export a session as Markdown (-o file.md)
 zop chat delete my-chat    # delete a session
 ```
 
@@ -736,14 +738,22 @@ a default account and prints a randomly generated password once to the terminal:
 
 | Field | Value |
 |-------|-------|
-| **Username** | `admin` |
+| **Username** | `admin` (the login screen only asks for the password) |
 | **Password** | random, printed once by `zop web` |
 
-> **Important:** the generated password is shown only once. If you missed it,
-stop the server, delete `~/.config/zop/web_users.json` and start `zop web`
-again: a new `admin` account with a new one-time password is created. The account is
-forced to set a new password at first login. There is no user-management API:
-the account's password is changed from the Web UI (or `/api/password`).
+> **Important:** the generated password is shown only once. If you missed it or
+forgot it, stop the server and reset it:
+>
+> ```sh
+> zop web --reset-password                  # random password, printed once
+> echo 'new-password' | zop web --reset-password --password-stdin
+> ```
+>
+> The account is forced to set a new password at the next login. The reset
+> writes `~/.config/zop/web_users.json` (use `--addr` if your server listens
+> somewhere else; the command refuses to run while a server answers there).
+> There is no user-management API: the account's password is changed from the
+> Web UI (or `/api/password`).
 
 An older `web_users.json` that holds several accounts still works: the `admin`
 account is used, the other accounts are ignored (they cannot log in) and their
@@ -753,7 +763,8 @@ entries are left in the file untouched.
 
 - **Responsive chat interface** — Sidebar with session/folder management + main chat area
 - **Dark / Light mode** — Toggle between themes (respects `prefers-color-scheme` by default)
-- **Single-user authentication** — One account (`admin`), bcrypt hashing, cookie sessions, a forced first-login password change, and a brute-force lockout
+- **Single-user authentication** — One password (`admin`), bcrypt hashing, cookie sessions, a forced first-login password change, and a brute-force lockout
+- **Token usage** — The status bar shows the session's input/output token totals when the provider reports them
 - **Session folders** — Organize chat sessions into named folders via the sidebar
 - **Real-time streaming** — Responses stream in via Server-Sent Events (SSE)
 - **Agent & model selection** — Switch agents and browse available models from the header
