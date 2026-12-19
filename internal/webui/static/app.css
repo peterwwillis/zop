@@ -493,6 +493,22 @@ html, body { height: 100%; font-family: system-ui, -apple-system, sans-serif; ba
 .detected-models-label { color: #888; margin-bottom: 4px; }
 .detected-models { margin: 0; padding-left: 18px; }
 .detected-models li { margin: 2px 0; word-break: break-all; }
+.models-all { margin-bottom: 12px; }
+.models-all-label { color: #888; font-size: 0.85rem; margin-bottom: 6px; }
+.models-all-list { display: flex; flex-direction: column; gap: 6px; }
+.model-list-entry {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+}
+.model-list-entry[data-source="detected"] { background: var(--sidebar-bg); }
+.model-list-entry .model-entry-head { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.model-list-entry .model-id { font-weight: 600; word-break: break-all; }
+.model-list-entry .model-source { color: #888; font-size: 0.75rem; text-transform: uppercase; }
+.model-list-entry .model-providers,
+.model-list-entry .model-meta { color: #888; margin-top: 2px; word-break: break-all; }
+.model-list-entry .config-add-btn { margin: 6px 0 0 0; padding: 2px 8px; font-size: 0.75rem; }
 
 /* Status bar */
 #status-bar {

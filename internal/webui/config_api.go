@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"reflect"
+	"sort"
 
 	"github.com/peterwwillis/zop/internal/config"
 	"github.com/peterwwillis/zop/internal/provider"
@@ -52,11 +54,15 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 	s.writeConfigFull(w, configFullFromRaw(raw))
 }
 
-// writeConfigFull adds the persisted detected-models map to the editor payload
-// and writes it. The Settings UI renders this map under each provider; without
-// it the models stored by POST /api/providers/{name}/models were invisible.
+// writeConfigFull adds the persisted detected-models map and the combined
+// Models view payload to the editor payload and writes it. The Settings UI
+// renders detected models under each provider and the combined list on the
+// Models page; without provider_models the models stored by
+// POST /api/providers/{name}/models were invisible.
 func (s *Server) writeConfigFull(w http.ResponseWriter, payload map[string]interface{}) {
-	payload["provider_models"] = s.detectedProviderModels()
+	providerModels := s.detectedProviderModels()
+	payload["provider_models"] = providerModels
+	payload["all_models"] = combinedModelList(payload, providerModels)
 	writeJSON(w, payload)
 }
 
@@ -67,6 +73,171 @@ func (s *Server) detectedProviderModels() map[string][]provider.ModelInfo {
 		return map[string][]provider.ModelInfo{}
 	}
 	return s.providerModelsStore.All()
+}
+
+// ModelListEntry is one row of the combined Models view served by
+// /api/config/full (all_models). Manual entries are the configured [models.*]
+// entries; detected entries come from the persisted provider model store.
+// Both carry their provider mapping and whichever metadata is available.
+type ModelListEntry struct {
+	Source        string   `json:"source"` // "manual" or "detected"
+	Name          string   `json:"name,omitempty"`
+	ModelID       string   `json:"model_id"`
+	Provider      string   `json:"provider,omitempty"`
+	Providers     []string `json:"providers"`
+	MaxTokens     int      `json:"max_tokens,omitempty"`
+	Temperature   float64  `json:"temperature,omitempty"`
+	TopP          float64  `json:"top_p,omitempty"`
+	TopK          int      `json:"top_k,omitempty"`
+	RepeatPenalty float64  `json:"repeat_penalty,omitempty"`
+	MatchMode     string   `json:"match_mode,omitempty"`
+	AutoLoaded    bool     `json:"auto_loaded,omitempty"`
+	Description   string   `json:"description,omitempty"`
+	OwnedBy       string   `json:"owned_by,omitempty"`
+	Created       int64    `json:"created,omitempty"`
+}
+
+// combinedModelList builds the unified list of manually configured models and
+// detected provider models. payload is the same editor map served to the
+// Settings UI, so this works for both the loaded-config and raw-config paths.
+func combinedModelList(payload map[string]interface{}, providerModels map[string][]provider.ModelInfo) []ModelListEntry {
+	providerNames := mapKeys(payload["providers"])
+	models, _ := payload["models"].(map[string]interface{})
+	modelNames := make([]string, 0, len(models))
+	for name := range models {
+		modelNames = append(modelNames, name)
+	}
+	sort.Strings(modelNames)
+
+	out := make([]ModelListEntry, 0, len(modelNames))
+	for _, name := range modelNames {
+		entry := mapStringAny(models[name])
+		tag := mapString(entry, "provider")
+		providers := []string{}
+		if tag != "" {
+			providers = []string{tag}
+		} else {
+			providers = append(providers, providerNames...)
+		}
+		modelID := mapString(entry, "model_id")
+		if modelID == "" {
+			modelID = name
+		}
+		out = append(out, ModelListEntry{
+			Source:        "manual",
+			Name:          name,
+			ModelID:       modelID,
+			Provider:      tag,
+			Providers:     providers,
+			MaxTokens:     mapInt(entry, "max_tokens"),
+			Temperature:   mapFloat(entry, "temperature"),
+			TopP:          mapFloat(entry, "top_p"),
+			TopK:          mapInt(entry, "top_k"),
+			RepeatPenalty: mapFloat(entry, "repeat_penalty"),
+			MatchMode:     mapString(entry, "match_mode"),
+			AutoLoaded:    mapBool(entry, "auto_loaded"),
+		})
+	}
+
+	provNames := make([]string, 0, len(providerModels))
+	for prov := range providerModels {
+		provNames = append(provNames, prov)
+	}
+	sort.Strings(provNames)
+	for _, prov := range provNames {
+		seen := make(map[string]bool)
+		for _, info := range providerModels[prov] {
+			id := info.ID
+			if id == "" {
+				id = info.Name
+			}
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			owner := prov
+			if owner == "" {
+				owner = info.Provider
+			}
+			name := info.Name
+			if name == "" {
+				name = id
+			}
+			itemProviders := []string{}
+			if owner != "" {
+				itemProviders = []string{owner}
+			}
+			out = append(out, ModelListEntry{
+				Source:      "detected",
+				Name:        name,
+				ModelID:     id,
+				Provider:    owner,
+				Providers:   itemProviders,
+				Description: info.Description,
+				OwnedBy:     info.OwnedBy,
+				Created:     info.Created,
+			})
+		}
+	}
+	return out
+}
+
+func mapKeys(v interface{}) []string {
+	m, _ := v.(map[string]interface{})
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func mapStringAny(v interface{}) map[string]interface{} {
+	m, _ := v.(map[string]interface{})
+	if m == nil {
+		return map[string]interface{}{}
+	}
+	return m
+}
+
+func mapString(m map[string]interface{}, key string) string {
+	if v, ok := m[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func mapFloat(m map[string]interface{}, key string) float64 {
+	switch v := m[key].(type) {
+	case float64:
+		return v
+	case float32:
+		return float64(v)
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	case json.Number:
+		f, _ := v.Float64()
+		return f
+	}
+	return 0
+}
+
+func mapInt(m map[string]interface{}, key string) int {
+	if v, ok := m[key].(int); ok {
+		return v
+	}
+	f := mapFloat(m, key)
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	return int(f)
+}
+
+func mapBool(m map[string]interface{}, key string) bool {
+	v, _ := m[key].(bool)
+	return v
 }
 
 // configFullFromConfig builds the JSON shape consumed by the settings editor

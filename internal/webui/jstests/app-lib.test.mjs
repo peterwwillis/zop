@@ -25,7 +25,9 @@ const {
   populateSelect,
   formatUsage,
   detectedModelIds,
-  renderDetectedModels
+  renderDetectedModels,
+  mergeModelList,
+  modelMetadataSummary
 } = lib;
 
 // ── escapeHtml ────────────────────────────────────────────────────────────
@@ -566,7 +568,8 @@ test('app-lib.js exports window.ZopLib in a browser-shaped context', () => {
   assert.equal(typeof sandbox.ZopLib, 'object');
   for (const name of ['escapeHtml', 'renderMarkdown', 'formatAssistantText',
     'splitTextForSpeech', 'createSSEParser', 'performSessionMove', 'providerOptions',
-    'populateSelect', 'detectedModelIds', 'renderDetectedModels']) {
+    'populateSelect', 'detectedModelIds', 'renderDetectedModels',
+    'mergeModelList', 'modelMetadataSummary']) {
     assert.equal(typeof sandbox.ZopLib[name], 'function', name + ' missing from window.ZopLib');
   }
   assert.ok(!('ZopLib' in globalThis), 'loading in the browser context must not leak into the test global');
@@ -627,4 +630,102 @@ test('renderDetectedModels escapes provider-supplied model ids', () => {
 test('renderDetectedModels renders nothing when there are no models', () => {
   assert.equal(renderDetectedModels([]), '');
   assert.equal(renderDetectedModels(undefined), '');
+});
+
+// ── mergeModelList ────────────────────────────────────────────────────────
+
+test('mergeModelList combines manual and detected models with provider mapping', () => {
+  const models = {
+    manual: {
+      model_id: 'manual-model',
+      provider: 'mock',
+      max_tokens: 2048,
+      temperature: 0.5,
+      top_p: 0.75,
+      top_k: 40,
+      repeat_penalty: 1.1,
+      match_mode: 'glob'
+    },
+    shared: { model_id: 'shared-model' }
+  };
+  const providerModels = {
+    mock: [
+      {
+        id: 'detected-model',
+        name: 'Detected Model',
+        description: 'llama 3 8B',
+        owned_by: 'llamacpp',
+        created: 1700000000,
+        provider: 'mock'
+      },
+      { id: 'detected-model', name: 'duplicate' },
+      { name: 'named-only' },
+      'bare-id'
+    ],
+    other: [{ id: 'other-model' }]
+  };
+
+  const merged = mergeModelList(models, providerModels, { mock: {}, other: {} });
+  assert.deepEqual(merged.map(m => m.source + ':' + m.model_id), [
+    'manual:manual-model',
+    'manual:shared-model',
+    'detected:detected-model',
+    'detected:named-only',
+    'detected:bare-id',
+    'detected:other-model'
+  ]);
+
+  const manual = merged.find(m => m.source === 'manual' && m.name === 'manual');
+  assert.equal(manual.provider, 'mock');
+  assert.deepEqual(manual.providers, ['mock']);
+  assert.equal(manual.max_tokens, 2048);
+  assert.equal(manual.temperature, 0.5);
+  assert.equal(manual.top_p, 0.75);
+  assert.equal(manual.top_k, 40);
+  assert.equal(manual.repeat_penalty, 1.1);
+  assert.equal(manual.match_mode, 'glob');
+
+  // An untagged manual config entry is global: mapped to all providers.
+  const shared = merged.find(m => m.name === 'shared');
+  assert.deepEqual(shared.providers, ['mock', 'other']);
+  assert.equal(shared.provider, '');
+
+  const detected = merged.find(m => m.model_id === 'detected-model');
+  assert.equal(detected.source, 'detected');
+  assert.equal(detected.name, 'Detected Model');
+  assert.equal(detected.provider, 'mock');
+  assert.deepEqual(detected.providers, ['mock']);
+  assert.equal(detected.description, 'llama 3 8B');
+  assert.equal(detected.owned_by, 'llamacpp');
+  assert.equal(detected.created, 1700000000);
+});
+
+test('mergeModelList maps detected models to their store key when provider is absent', () => {
+  const merged = mergeModelList({}, { local: [{ id: 'm1', owned_by: 'me' }] }, undefined);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].provider, 'local');
+  assert.deepEqual(merged[0].providers, ['local']);
+  assert.equal(merged[0].owned_by, 'me');
+});
+
+test('mergeModelList tolerates missing or odd inputs', () => {
+  assert.deepEqual(mergeModelList(undefined, undefined, undefined), []);
+  assert.deepEqual(mergeModelList(null, null, null), []);
+  const merged = mergeModelList({ a: {} }, { p: null }, ['p']);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].model_id, 'a');
+  assert.deepEqual(merged[0].providers, ['p']);
+});
+
+test('modelMetadataSummary shows available manual and detected metadata', () => {
+  assert.equal(
+    modelMetadataSummary({ max_tokens: 2048, temperature: 0.5, match_mode: 'glob' }),
+    'max_tokens=2048 · temperature=0.5 · match_mode=glob'
+  );
+  assert.equal(
+    modelMetadataSummary({ description: 'llama 3 8B', owned_by: 'llamacpp', created: 1700000000 }),
+    'llama 3 8B · owned_by=llamacpp · created=1700000000'
+  );
+  assert.equal(modelMetadataSummary({}), '');
+  assert.equal(modelMetadataSummary(null), '');
 });

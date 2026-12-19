@@ -342,6 +342,106 @@
       '<ul class="detected-models">' + items + '</ul>';
   }
 
+  // mergeModelList builds the combined Models list from configured [models.*]
+  // entries and the detected provider_models store. Manual entries keep their
+  // config name and generation settings; detected entries keep provider
+  // metadata (description, owned_by, created) from the provider response.
+  // Each row carries every provider it belongs to, sorted and deduplicated.
+  function mergeModelList(models, providerModels, providers) {
+    const out = [];
+    const str = v => (v === null || v === undefined ? '' : String(v).trim());
+    const num = v => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    };
+    const providerNames = [];
+    const addProviderName = v => {
+      const name = str(v);
+      if (name && !providerNames.includes(name)) providerNames.push(name);
+    };
+    if (Array.isArray(providers)) providers.forEach(addProviderName);
+    else if (providers && typeof providers === 'object') Object.keys(providers).forEach(addProviderName);
+    providerNames.sort();
+
+    if (models && typeof models === 'object') {
+      Object.keys(models).sort().forEach(name => {
+        const m = models[name] || {};
+        const tag = str(m.provider);
+        const providersFor = tag ? [tag] : providerNames.slice();
+        out.push({
+          source: 'manual',
+          name,
+          model_id: str(m.model_id) || name,
+          provider: tag,
+          providers: providersFor,
+          max_tokens: num(m.max_tokens),
+          temperature: num(m.temperature),
+          top_p: num(m.top_p),
+          top_k: num(m.top_k),
+          repeat_penalty: num(m.repeat_penalty),
+          match_mode: str(m.match_mode),
+          auto_loaded: !!m.auto_loaded
+        });
+      });
+    }
+
+    if (providerModels && typeof providerModels === 'object') {
+      Object.keys(providerModels).sort().forEach(prov => {
+        const list = Array.isArray(providerModels[prov]) ? providerModels[prov] : [];
+        const seen = new Set();
+        list.forEach(item => {
+          let id = '';
+          let name = '';
+          let description = '';
+          let ownedBy = '';
+          let created = 0;
+          if (typeof item === 'string') {
+            id = str(item);
+            name = id;
+          } else if (item && typeof item === 'object') {
+            id = str(item.id || item.name);
+            name = str(item.name) || id;
+            description = str(item.description);
+            ownedBy = str(item.owned_by);
+            created = num(item.created);
+          }
+          if (!id || seen.has(id)) return;
+          seen.add(id);
+          const owner = str(prov) || str(item && item.provider);
+          out.push({
+            source: 'detected',
+            name: name || id,
+            model_id: id,
+            provider: owner,
+            providers: owner ? [owner] : [],
+            description,
+            owned_by: ownedBy,
+            created
+          });
+        });
+      });
+    }
+    return out;
+  }
+
+  // modelMetadataSummary formats the non-empty metadata of a merged model row
+  // for display. Manual generation settings and detected provider metadata
+  // are both covered; empty/zero fields are omitted.
+  function modelMetadataSummary(entry) {
+    if (!entry || typeof entry !== 'object') return '';
+    const parts = [];
+    if (entry.max_tokens) parts.push('max_tokens=' + entry.max_tokens);
+    if (entry.temperature) parts.push('temperature=' + entry.temperature);
+    if (entry.top_p) parts.push('top_p=' + entry.top_p);
+    if (entry.top_k) parts.push('top_k=' + entry.top_k);
+    if (entry.repeat_penalty) parts.push('repeat_penalty=' + entry.repeat_penalty);
+    if (entry.match_mode) parts.push('match_mode=' + entry.match_mode);
+    if (entry.description) parts.push(entry.description);
+    if (entry.owned_by) parts.push('owned_by=' + entry.owned_by);
+    if (entry.created) parts.push('created=' + entry.created);
+    return parts.join(' · ');
+  }
+
   return {
     escapeHtml,
     renderMarkdown,
@@ -354,6 +454,8 @@
     populateSelect,
     formatUsage,
     detectedModelIds,
-    renderDetectedModels
+    renderDetectedModels,
+    mergeModelList,
+    modelMetadataSummary
   };
 });

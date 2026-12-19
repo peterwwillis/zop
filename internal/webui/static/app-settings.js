@@ -149,18 +149,116 @@
         renderMapEditor('providers-editor', fullConfig.providers || {}, {
           engine: '', api_key_env: '', base_url: '', api_version: ''
         });
-        renderMapEditor('models-editor', fullConfig.models || {}, {
-          model_id: '', match_mode: 'glob', max_tokens: 4096, temperature: 1.0,
-          top_p: 1.0, top_k: 0, repeat_penalty: 0, system_prompt: '',
-          system_prompt_file: '', system_prompt_template: '',
-          auto_loaded: false, provider: ''
-        });
+        renderMapEditor('models-editor', fullConfig.models || {}, modelDefaults());
+        renderModelsAll();
         renderMapEditor('templates-editor', fullConfig.templates || {}, {
           system_prompt: '', system_prompt_file: '', prompt: '', prompt_file: '', aliases: []
         });
         renderTTSEditor();
         renderMCPEditor();
         renderToolPolicyEditor();
+      }
+
+      function modelDefaults() {
+        return {
+          model_id: '', match_mode: 'glob', max_tokens: 4096, temperature: 1.0,
+          top_p: 1.0, top_k: 0, repeat_penalty: 0, system_prompt: '',
+          system_prompt_file: '', system_prompt_template: '',
+          auto_loaded: false, provider: ''
+        };
+      }
+
+      // renderModelsAll paints the combined Models view: every manually
+      // configured [models.*] entry and every detected model from the
+      // provider_models store, with provider mapping and metadata. Manual
+      // entries remain editable in #models-editor below; detected entries get
+      // an Add to config button so they can be used without copying ids.
+      function renderModelsAll() {
+        const container = document.getElementById('models-all');
+        if (!container) return;
+        const entries = lib.mergeModelList(
+          fullConfig.models || {},
+          providerModels,
+          fullConfig.providers || {}
+        );
+        container.innerHTML = '';
+
+        const label = document.createElement('div');
+        label.className = 'models-all-label';
+        label.textContent = 'All models (' + entries.length + ')';
+        container.appendChild(label);
+        if (!entries.length) return;
+
+        const list = document.createElement('div');
+        list.className = 'models-all-list';
+        entries.forEach(entry => {
+          const row = document.createElement('div');
+          row.className = 'model-list-entry';
+          row.dataset.source = entry.source;
+          row.dataset.model = entry.model_id;
+          row.dataset.providers = (entry.providers || []).join(',');
+
+          const head = document.createElement('div');
+          head.className = 'model-entry-head';
+          const id = document.createElement('span');
+          id.className = 'model-id';
+          id.textContent = entry.model_id;
+          const source = document.createElement('span');
+          source.className = 'model-source';
+          source.textContent = entry.source === 'detected' ? 'Detected' : 'Manual';
+          head.appendChild(id);
+          head.appendChild(source);
+          row.appendChild(head);
+
+          if (entry.source === 'manual' && entry.name && entry.name !== entry.model_id) {
+            const configName = document.createElement('div');
+            configName.className = 'model-meta';
+            configName.textContent = 'config: ' + entry.name;
+            row.appendChild(configName);
+          }
+
+          const providers = document.createElement('div');
+          providers.className = 'model-providers';
+          providers.textContent = 'provider: ' + ((entry.providers || []).join(', ') || '(none)');
+          row.appendChild(providers);
+
+          const metaText = lib.modelMetadataSummary(entry);
+          if (metaText) {
+            const meta = document.createElement('div');
+            meta.className = 'model-meta';
+            meta.textContent = metaText;
+            row.appendChild(meta);
+          }
+
+          if (entry.source === 'detected') {
+            const addBtn = document.createElement('button');
+            addBtn.type = 'button';
+            addBtn.className = 'config-add-btn add-detected-model-btn';
+            addBtn.textContent = 'Add to config';
+            addBtn.addEventListener('click', () => addDetectedModelToConfig(entry));
+            row.appendChild(addBtn);
+          }
+          list.appendChild(row);
+        });
+        container.appendChild(list);
+      }
+
+      function addDetectedModelToConfig(entry) {
+        const models = fullConfig.models = fullConfig.models || {};
+        let key = entry.model_id;
+        let suffix = 2;
+        while (Object.prototype.hasOwnProperty.call(models, key)) {
+          key = entry.model_id + '_' + suffix;
+          suffix++;
+        }
+        const fields = modelDefaults();
+        fields.model_id = entry.model_id;
+        fields.provider = entry.provider || '';
+        if (entry.max_tokens) fields.max_tokens = entry.max_tokens;
+        if (entry.temperature) fields.temperature = entry.temperature;
+        models[key] = fields;
+        renderMapEditor('models-editor', models, modelDefaults());
+        renderModelsAll();
       }
 
       function paintDetectedModels(el, models) {
@@ -234,6 +332,7 @@
             data[name] = JSON.parse(JSON.stringify(defaults));
             renderMapEditor(containerId, data, defaults);
             if (containerId === 'providers-editor') refreshAgentProviderSelects();
+            if (containerId === 'models-editor') renderModelsAll();
           }
         });
         container.appendChild(addBtn);
@@ -259,6 +358,7 @@
                 providerModels[name] = models;
                 paintDetectedModels(detectedEl, models);
                 refreshAgentModelSelects(name);
+                renderModelsAll();
               }
             });
             header.appendChild(loadBtn);
@@ -281,6 +381,7 @@
               delete data[name];
               renderMapEditor(containerId, data, defaults);
               if (containerId === 'providers-editor') refreshAgentProviderSelects();
+              if (containerId === 'models-editor') renderModelsAll();
             }
           });
           header.appendChild(delBtn);
