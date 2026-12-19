@@ -45,66 +45,80 @@ cmd/
 
 internal/
 ├── app/
-│   ├── controller.go      # Core controller (mobile + web UI)
-│   └── prompt.go         # Prompt template system
+│   ├── controller.go     # Core controller (CLI, mobile, web UI)
+│   ├── runtime.go        # Provider/tool runtime wiring
+│   ├── prompt.go         # Prompt template system
+│   ├── transcript.go     # Transcript persistence helpers
+│   └── session_namer.go  # Auto-session naming
 ├── chat/
-│   ├── session.go        # Session management
-│   └── session_test.go   # Session tests
+│   └── session.go        # Session management + storage
 ├── cli/
-│   ├── root.go          # Main CLI logic
-│   ├── chat.go          # Chat subcommands
-│   ├── config.go        # Config subcommands
-│   ├── version.go       # Version command
-│   ├── web.go           # `zop web` subcommand
-│   └── cli_test.go      # CLI tests
+│   ├── root.go           # Main CLI logic
+│   ├── chat.go           # Chat subcommands
+│   ├── config.go         # Config subcommands
+│   ├── mcp.go            # MCP server helpers
+│   ├── models_cache.go   # Cached provider model lists
+│   ├── errors.go         # Usage/runtime error handling
+│   ├── tty.go            # Terminal detection
+│   ├── version.go        # Version command
+│   └── web.go            # `zop web` subcommand
 ├── config/
-│   ├── config.go        # TOML config loading/saving
+│   ├── config.go         # TOML config loading/saving/validation
 │   └── configs/
-│       └── default.toml # Default config template
+│       └── default.toml  # Default config template
 ├── mcp/
-│   └── mcp.go           # MCP client implementation
+│   └── mcp.go            # MCP client implementation
 ├── provider/
-│   ├── provider.go       # Provider interface
-│   ├── openai.go        # OpenAI/OpenRouter/Ollama
+│   ├── provider.go       # Provider interface + engine dispatch
+│   ├── openai.go         # OpenAI-compatible engines (openai, openrouter, ollama)
 │   ├── anthropic.go      # Anthropic Claude
-│   └── google.go        # Google Gemini
+│   ├── google.go         # Google Gemini
+│   └── http.go           # Shared HTTP/SSE client plumbing
 ├── tool/
-│   ├── tool.go          # Tool registry
-│   └── policy.go        # Security policies
+│   ├── tool.go           # Tool registry + run_command
+│   └── policy.go         # Security policies
 ├── whisper/
-│   ├── whisper_cgo.go   # Whisper.cpp C binding
-│   ├── whisper_stub.go  # Stub when disabled
-│   └── audio_helpers.go # Audio capture
+│   ├── whisper_cgo.go    # Whisper.cpp C binding
+│   ├── whisper_stub.go   # Stub when disabled
+│   └── audio_helpers.go  # Audio capture
 ├── tts/
-│   ├── tts.go           # TTS interface
-│   ├── tts_cgo.go       # Sherpa-ONNX C binding
-│   ├── tts_stub.go      # Stub when disabled
-│   ├── audio.go         # Audio playback
-│   └── text_utils.go    # Text sanitization
+│   ├── tts.go            # TTS interface
+│   ├── tts_cgo.go        # Sherpa-ONNX C binding
+│   ├── tts_stub.go       # Stub when disabled
+│   ├── audio.go          # Audio playback
+│   └── text_utils.go     # Text sanitization
 ├── mobileui/
-│   └── ui.go            # Fyne mobile UI
-└── webui/               # Web UI HTTP server and API
-    ├── server.go         # HTTP server, middleware, SSE
-    ├── auth.go           # UserStore + bcrypt + cookie sessions
-    ├── auth_test.go      # Auth handler tests
+│   ├── ui.go             # Fyne mobile UI
+│   ├── entry.go          # Input/transcript widgets
+│   └── settings.go       # Mobile settings UI
+└── webui/                # Web UI HTTP server and API
+    ├── server.go         # HTTP server, lifecycle
+    ├── routes.go         # Route table + health/auth/log endpoints
+    ├── middleware.go     # Logging + panic recovery
+    ├── auth.go           # Single-user store + bcrypt + cookie sessions
+    ├── controllers.go    # Per-login-session controller registry
     ├── chat.go           # Chat API (messages, send, agent/provider/model switch)
     ├── config_api.go     # Full config editor GET/SAVE
     ├── sessions.go       # Session/folder management API
     ├── settings.go       # Settings, tools toggle endpoints
+    ├── tts.go            # Server-side TTS status/stream endpoints
     ├── logger.go         # Circular log buffer + stderr capture
     ├── provider_models.go # Persistent provider model store
     ├── transcribe.go     # MediaRecorder audio -> whisper STT
-    ├── server_test.go    # Handler tests
-    ├── folder_store_test.go # FolderStore tests
     └── static/
         ├── index.html    # SPA markup
         ├── app.css       # Dark/light theme, responsive layout
         ├── app-lib.js    # Pure frontend helpers (unit tested by node --test)
-        └── app.js        # DOM wiring, event handlers, SSE stream loop
+        ├── app-core.js   # Status bar, theme, chat state, SSE loop
+        ├── app-sessions.js # Sidebar, folders, session actions
+        ├── app-settings.js # Settings dialog and config editors
+        ├── app-tts.js    # Speech playback and controls
+        ├── app-auth.js   # Login, password change, app bootstrap
+        └── app.js        # DOM wiring and module init
 ```
 
-Frontend unit tests live in `internal/webui/jstests/` and run with
-`make test-js` (node's built-in test runner; see [TESTING.md](TESTING.md)).
+Tests live next to the code as `*_test.go`; frontend unit tests live in
+`internal/webui/jstests/` and run with `make test-js` (see [TESTING.md](TESTING.md)).
 
 ---
 
@@ -194,22 +208,21 @@ Execute(os.Args)
 ```toml
 [agents.<name>]
 provider = "openai"        # Provider name
-model = "gpt-4o"          # Model name
+model = "gpt4o"           # Model name (entry under [models])
 system_prompt = "..."      # System prompt override
 disable_tools = false     # Disable tool calling
 stream = true             # Enable streaming (default: true, use false to disable)
 
 [providers.<name>]
-# engine is the backend: "openai", "anthropic", "google"
-# If omitted, defaults to the provider name itself.
-# OpenAI-compatible backends use "openai".
+# engine is the backend: "openai", "openrouter", "ollama", "anthropic",
+# "google", "azure". If omitted, defaults to the provider name itself.
 engine = "openai"
 api_key_env = "OPENAI_API_KEY"  # Environment variable for API key
 base_url = ""                   # Override API endpoint (e.g. for Ollama, LM Studio, Azure)
 api_version = ""               # API version (e.g. for Azure OpenAI)
 
 [models.<name>]
-id = "gpt-4o"              # Provider-specific model ID
+model_id = "gpt-4o"        # Provider-specific model ID (glob or regex pattern)
 max_tokens = 4096           # Max response tokens
 temperature = 1.0           # Sampling temperature
 top_p = 1.0                 # Nucleus sampling
@@ -227,6 +240,9 @@ allow_list = []              # Allowed calls; empty without allow_all = nothing 
 deny_list = []               # Denied commands (checked first, always wins)
 allow_tags = []              # Tags to allow
 deny_tags = []               # Tags to deny
+
+[prompt_templates]
+allowed_env = []             # Environment variables templates may read
 
 [tts]
 model_url = "..."            # Model download URL
@@ -266,7 +282,7 @@ type TemplateData struct {
     Config *config.Config   // Full configuration
     Agent  config.AgentConfig
     Model  config.ModelConfig
-    Env    map[string]string // All environment variables
+    Env    map[string]string // Variables listed in prompt_templates.allowed_env
 }
 ```
 
@@ -331,9 +347,12 @@ prompt = "User asked: {{.Input}}"
 
 ### 5.1 Storage
 
-**Location**: OS cache directory
+**CLI location**: OS cache directory
 - Linux/macOS: `~/.cache/zop/sessions/`
 - Windows: `%LOCALAPPDATA%\zop\sessions\`
+
+The web UI stores its own sessions under `<config dir>/sessions/<account>/`
+(see §12.8).
 
 ### 5.2 Session Files
 
@@ -435,15 +454,17 @@ type CompletionResponse struct {
 | `openai` | `openai.go` | OpenAI Chat Completions |
 | `openrouter` | `openai.go` | OpenAI-compatible |
 | `ollama` | `openai.go` | OpenAI-compatible |
+| `azure` | `provider.go` + `openai.go` | Azure OpenAI deployments |
 | `anthropic` | `anthropic.go` | Anthropic Messages API |
 | `google` | `google.go` | Google Generative Language |
 
 ### 6.3 OpenAI-Compatible Providers
 
-Uses `github.com/sashabaranov/go-openai` library:
-- Handles OpenAI, OpenRouter, Ollama
-- Supports streaming
-- Tool calls via `functions` parameter
+Uses shared HTTP/SSE plumbing (`http.go`) for chat completions and the
+`go-openai` client only for model listing:
+- Handles OpenAI, OpenRouter, Ollama, and Azure
+- Supports streaming and tool calls
+- Azure uses deployment-path URLs, `api-key` auth and an `api-version` query
 
 ### 6.4 Anthropic
 
@@ -522,10 +543,11 @@ type Definition interface {
 
 ```go
 type ToolPolicy struct {
-    AllowList []ToolEntry  // Must match at least one
+    AllowList []ToolEntry  // Must match at least one (unless AllowAll)
     DenyList  []ToolEntry  // Always rejected (checked first)
     AllowTags []string     // Entry must have matching tag
     DenyTags  []string     // Entry rejected if has tag
+    AllowAll  bool         // Allow every tool; DenyList still wins
 }
 
 type ToolEntry struct {
@@ -540,9 +562,10 @@ type ToolEntry struct {
 ### 8.2 Policy Evaluation
 
 1. **DenyList checked first** - Rejects immediately if matched
-2. **AllowTags filter** - If set, entry must have matching tag
-3. **DenyTags filter** - Rejects if entry has denied tag
-4. **AllowList** - Passes if matches any entry
+2. **AllowAll** - If true, permits everything else
+3. **AllowTags filter** - If set, entry must have matching tag
+4. **DenyTags filter** - Rejects if entry has denied tag
+5. **AllowList** - Passes if matches any entry; an empty list allows nothing
 
 ### 8.3 Matching Rules
 
@@ -659,8 +682,8 @@ MCP tools are wrapped with a policy authorizer:
 - Chat interface with transcript
 - Text input with submit
 - Voice recording button
-- TTS toggle
-- Agent selector
+- TTS toggle and Tools toggle
+- Agent selector and session picker
 - Config editor
 - Copy/clear transcript
 
@@ -708,16 +731,20 @@ HTTP Server (internal/webui/server.go)
 
 | File | Purpose |
 |------|---------|
-| `internal/webui/server.go` | HTTP server, middleware, SSE writer, route setup |
+| `internal/webui/server.go` | HTTP server and lifecycle |
+| `internal/webui/routes.go` | Route table, health/auth-check/log endpoints |
+| `internal/webui/middleware.go` | Request logging, panic recovery, SSE flushing |
 | `internal/webui/auth.go` | UserStore with bcrypt + secure cookie sessions |
+| `internal/webui/controllers.go` | Per-login-session controller registry |
 | `internal/webui/chat.go` | Chat endpoints, agent/provider/model switching |
 | `internal/webui/config_api.go` | Full config editor (GET /api/config/full, POST /api/config/save) |
 | `internal/webui/sessions.go` | Session/folder CRUD API |
-| `internal/webui/settings.go` | Settings, tools toggle, TTS status |
+| `internal/webui/settings.go` | Settings and tools toggle |
+| `internal/webui/tts.go` | Server-side TTS status and audio streaming |
 | `internal/webui/logger.go` | CircularBuffer + LogManager (stderr capture) |
 | `internal/webui/provider_models.go` | JSON-backed persistent model store |
 | `internal/webui/transcribe.go` | Audio upload → ffmpeg → whisper STT |
-| `internal/cli/web.go` | `zop web` CLI subcommand (`--addr`, `--log-file`, `--tts`) |
+| `internal/cli/web.go` | `zop web` CLI subcommand (`--addr`, `--log-file`) |
 
 ### 12.3 Authentication (single-user model)
 
@@ -762,8 +789,13 @@ A vanilla JavaScript SPA with no external build step or framework dependencies.
 |------|---------|
 | `static/index.html` | Single-page markup |
 | `static/app.css` | CSS custom properties for dark/light mode, responsive layout |
-| `static/app-lib.js` | Pure helpers: HTML escaping, markdown rendering, speech segmentation, SSE line parser, `populateSelect` (~190 lines, unit tested) |
-| `static/app.js` | DOM wiring, event handlers, fetch calls, SSE stream loop (~1500 lines) |
+| `static/app-lib.js` | Pure helpers: HTML escaping, markdown rendering, speech segmentation, SSE line parser, `populateSelect` (unit tested) |
+| `static/app-core.js` | Status bar/errors, theme, log modal, chat state and SSE loop |
+| `static/app-sessions.js` | Sidebar, folders, rename, new chat |
+| `static/app-settings.js` | Settings dialog and config editors |
+| `static/app-tts.js` | Server TTS status, streaming synthesis, audio playback |
+| `static/app-auth.js` | Login, password change, app bootstrap |
+| `static/app.js` | DOM element collection, module init (wiring only) |
 
 **Layout**:
 - **Login screen**: Centered form, auto-redirects if session cookie is valid
@@ -789,6 +821,8 @@ A vanilla JavaScript SPA with no external build step or framework dependencies.
 | GET | `/api/health` | No | Health check |
 | POST | `/api/login` | No | Authenticate, set session cookie |
 | POST | `/api/logout` | No | Clear session cookie |
+| GET | `/api/auth/check` | Yes | Report whether the cookie is valid and if a password change is required |
+| POST | `/api/password` | Yes | Change the account password (invalidates all sessions) |
 | GET | `/api/config` | Yes | List agents, active agent, providers, current provider/model |
 | POST | `/api/agent/switch` | Yes | Switch active agent (reloads controller) |
 | POST | `/api/provider/switch` | Yes | Switch provider (persists to config) |
@@ -808,8 +842,10 @@ A vanilla JavaScript SPA with no external build step or framework dependencies.
 | GET | `/api/folders` | Yes | List folders |
 | POST | `/api/folders` | Yes | Create a folder |
 | DELETE | `/api/folders/{name}` | Yes | Delete a folder |
-| GET | `/api/settings` | Yes | Get settings (tools enabled, TTS availability) |
-| POST | `/api/tools/toggle` | Yes | Enable/disable tool calling |
+| GET | `/api/settings` | Yes | Get tools state and active agent |
+| POST | `/api/tools/toggle` | Yes | Enable/disable tool calling (persists to config) |
+| GET | `/api/tts/status` | Yes | Server TTS availability and voice settings |
+| POST | `/api/tts/stream` | Yes | Synthesize text, return OGG/Opus audio |
 | GET | `/api/config/full` | Yes | Full serialized config for editor |
 | POST | `/api/config/save` | Yes | Save config (invalidates cached controller) |
 | GET | `/api/logs` | Yes | Get captured log output |
@@ -862,9 +898,9 @@ controllers map[string]*userController  // keyed by session cookie value
   same account get two controllers that share the account's session directory and config file.
   A build in progress is single-flighted per token, so the SPA's parallel boot requests load
   one controller, not five.
-- **Invalidation**: When config is saved via `/api/config/save`, the cached controller for that
-  session is deleted from the map. The next request creates a fresh controller with the updated
-  config.
+- **Invalidation**: When config is saved via `/api/config/save`, every cached controller is
+  dropped and closed (tearing down MCP children and TTS engines). The next request creates a
+  fresh controller with the updated config.
 
 ### 12.8 Session and Folder Management
 
@@ -933,7 +969,7 @@ A comprehensive in-browser config editor replaces hand-editing `config.toml`.
 - Uses `json.Decoder.UseNumber()` to preserve integer types (prevents `max_tokens` becoming `4096.0`).
 - Recursively converts `json.Number` to `int64` or `float64`.
 - Writes directly as TOML using `BurntSushi/toml` encoder (avoids round-trip issues with `RawConfig`).
-- Invalidates the user's cached controller so the next request uses the new config.
+- Drops and closes all cached controllers so every session rebuilds with the new config.
 
 **Frontend**:
 - 8 tabs: Tools, Agents, Providers, Models, Templates, TTS, MCP, Tool Policy
@@ -952,7 +988,7 @@ A comprehensive in-browser config editor replaces hand-editing `config.toml`.
 4. Receives transcribed text and appends to input textarea
 
 **Backend flow** (`internal/webui/transcribe.go`):
-1. Receives multipart upload, saves to temp file (max 10MB)
+1. Receives multipart upload (20 MiB request cap), saves to temp file
 2. Runs `ffmpeg` to convert to 16kHz mono PCM WAV
 3. Parses WAV header to extract 16-bit PCM samples
 4. Normalizes to `float32` in `[-1, 1)`
@@ -965,20 +1001,29 @@ A comprehensive in-browser config editor replaces hand-editing `config.toml`.
 
 ### 12.12 Text-to-Speech (TTS)
 
-**Design decision**: The web UI exclusively uses the browser's native `speechSynthesis` API for TTS. The backend `/api/tts` endpoint was removed because:
-- It couples the web UI to server-side TTS availability (which requires CGO + models)
-- Browser TTS works across all platforms without server dependencies
-- It simplifies deployment
+**Design decision**: TTS is synthesized server-side with the same Sherpa-ONNX
+engine as the CLI (requires the `tts` build tag, a voice model and `ffmpeg`).
+The browser streams the audio and plays it through the Web Audio API.
 
-**Features**:
+**Backend endpoints**:
+- `GET /api/tts/status` reports `available`, `model_name`, `speed` and
+  `prebuffer_ms` (the controller's TTS status).
+- `POST /api/tts/stream` with `{"text": "..."}` synthesizes the text, encodes
+  raw PCM to OGG/Opus with `ffmpeg`, and returns `audio/ogg` with an
+  `X-TTS-Sample-Rate` header. It returns 503 when TTS is not compiled in or
+  `ffmpeg` is missing.
+
+**Frontend** (`static/app-tts.js`):
+- On boot it calls `/api/tts/status` and hides the TTS controls when
+  `available` is false.
+- Splits text into sentence-sized segments (via `splitTextForSpeech`) and
+  fetches segments sequentially while playing already-decoded audio through an
+  `AudioContext`, so long replies start speaking quickly.
 - **TTS button** next to the send button: reads the current input text aloud
-- **Auto-read toggle** (🔊 button): when enabled, every assistant response is automatically spoken
+- **Auto-read toggle**: when enabled, every assistant response is spoken
 - **Per-message "Read aloud" button**: appears on every assistant message
-- **Stop speech**: clicking the TTS button again, pressing Escape, or clicking the stop button cancels speech
-
-**Backend TTS availability**:
-- `GET /api/settings` returns `tts_available` (based on `tts.IsBuiltIn()` and `--tts` flag)
-- The frontend hides TTS buttons if `speechSynthesis` is not available in the browser
+- **Stop speech**: clicking the TTS button again, pressing Escape, or clicking
+  the stop button aborts the current fetch and stops playback
 
 ### 12.13 Status Bar and Log Viewer
 
@@ -1019,7 +1064,7 @@ A comprehensive in-browser config editor replaces hand-editing `config.toml`.
 ### 12.15 Running the Web UI
 
 ```bash
-# Default: listen on :8080
+# Default: listen on 127.0.0.1:8080 (localhost only)
 zop web
 
 # Custom address
@@ -1027,10 +1072,10 @@ zop web --addr :3000
 
 # With log file
 zop web --log-file /var/log/zop/web.log
-
-# Disable TTS (hides TTS UI elements)
-zop web --tts=false
 ```
+
+TTS availability comes from the build (`-tags tts`) and the `[tts]` config; the
+web command has no TTS flag.
 
 ---
 
@@ -1051,7 +1096,10 @@ zop web --tts=false
 |--------|-------------|
 | `make deps` | Download Go modules |
 | `make build` | Build with whisper + tts |
-| `make test` | Run test suite |
+| `make test` | Run the local full-stack test passes (Docker) |
+| `make test-unit` | Run the Go unit suite in Docker |
+| `make test-cli` | Run the CLI functional tests |
+| `make test-js` | Run the web UI JS unit tests (`node --test`) |
 | `make vet` | Run go vet |
 | `make build-bin` | Release binary |
 | `make android-apk` | Build Android APK |
@@ -1082,7 +1130,7 @@ This section documents how to query available models from each provider's API.
 | Anthropic | `GET /v1/models` | API key + anthropic-version header | https://docs.anthropic.com/en/api/models-list |
 | Google Gemini | `GET /v1beta/models` | API key (x-goog-api-key header or ?key=) | https://ai.google.dev/api/models |
 | Ollama | `GET /api/tags` | None (local) | https://docs.ollama.com/api |
-| OpenRouter | No list endpoint | - | Uses specific model lookup only |
+| OpenRouter | `GET /v1/models` | Bearer token | https://openrouter.ai/docs/api-reference/list-available-models |
 
 ### 14.2 OpenAI Models API
 

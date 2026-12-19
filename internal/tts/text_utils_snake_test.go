@@ -8,7 +8,7 @@ import (
 )
 
 // Underscore italics must not fire inside snake_case identifiers spoken
-// aloud (CODE_REVIEW L: italic regex mangles snake_case).
+// aloud (regression: the italic regex mangled snake_case).
 func TestSanitizeMarkdownSnakeCasePreserved(t *testing.T) {
 	got := sanitizeMarkdown("the config key is my_var_name in file")
 	assert.Contains(t, got, "my_var_name", "snake_case identifier must keep its underscores")

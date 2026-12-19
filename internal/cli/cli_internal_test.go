@@ -18,7 +18,7 @@ import (
 )
 
 // truncateForDisplay must operate on runes so multi-byte content is never
-// split mid-sequence (CODE_REVIEW L: UTF-8 unsafe truncation in chat show).
+// split mid-sequence (regression: UTF-8 unsafe truncation in chat show).
 func TestTruncateForDisplay(t *testing.T) {
 	// Short strings pass through untouched.
 	assert.Equal(t, "hi", truncateForDisplay("hi", 77))

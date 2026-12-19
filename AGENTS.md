@@ -3,13 +3,12 @@
 ## Before Finishing Any Task
 
 1. **Always make sure there are tests to cover every use case you are asked to implement**
-2. **Always run ALL tests before finalizing changes**: `go test ./...`
-3. **Always build the binary**: `go build ./...`
+2. **Always run ALL tests before finalizing changes**: `make test-unit` (plus `make test-cli` and `make test-js` when relevant)
+3. **Always build the binary**: `make build` or `make build-bin`
 4. **Verify the changes work** by testing the specific functionality that was modified
 
 ## After Finishing Any Task
 - Commit landed changes
-- Record in CHANGELOG.md what has changed
 
 ## Testing and Development
 

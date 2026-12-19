@@ -418,38 +418,10 @@ Screenshots are captured automatically during E2E tests (configured in `playwrig
 
 ---
 
-## CLI Functional Tests
-
-The built `zop` binary is executed with every command-line option to verify behavior:
-
-| Command | Verification |
-|---------|-------------|
-| `zop --help` | Output contains expected flags and subcommands |
-| `zop config show` | Output contains config sections |
-| `zop config get agents.default` | Returns correct provider/model |
-| `zop config set agents.test.model gpt4o` | Config file is updated (the model comes first: a new agent without a model is refused) |
-| `zop config unset agents.test.model` | **Refused** with `agent "test" has no model`; the file is unchanged |
-| `zop config unset agents.test.provider` | Optional key is removed from config |
-| `zop config set models.gpt4o.max_tokens 2048` | Works on a config that only restates `[agents.*]`: `model_id` is carried over from the defaults |
-| `zop config path` | Prints valid path |
-| `zop chat list` | Lists created sessions |
-| `zop chat show <session>` | Shows session messages; a missing session exits 1 |
-| `zop chat delete <session>` | Session is removed after a `y` answer; an empty stdin is an error, `--force` skips the question |
-| `zop version` | Version string is printed |
-| `zop web --addr :0` | Server starts and responds to `/api/health` |
-| `zop -p "hello"` (with mock provider) | Returns mock response |
-| `zop -i` | Interactive mode starts (tested with piped stdin) and exits 0 at end of input |
-| `zop --resume <session>` | Resumes session with metadata restored |
-| `zop`, `zop config get`, `zop --nope` | Usage mistakes exit 2; runtime failures exit 1 |
-| `zop -T -p "hello"` with an `mcp_servers` entry | No MCP child process is spawned; with tools enabled an unreachable server warns on stderr |
-
-These tests run inside the Docker container against a temporary config directory.
-
----
-
 ## Makefile Targets
 
-The Makefile does not invoke Docker directly. Every target delegates to a script in `scripts/`.
+The Docker-backed test targets delegate to scripts in `scripts/`; `make test-host`
+and `make test-js` run directly on the host.
 
 | Target | Description | Script |
 |--------|-------------|--------|
@@ -466,73 +438,6 @@ The Makefile does not invoke Docker directly. Every target delegates to a script
 
 ---
 
-## Test Data and Fixtures
-
-### Temporary Data in Docker
-
-All test data (configs, sessions, audio files) is created inside the Docker container in temporary directories:
-
-- Configs: `/tmp/zop-test/configs/`
-- Sessions: `/tmp/zop-test/sessions/`
-- Audio: `/tmp/zop-test/audio/`
-
-These directories are destroyed when the container exits. No host files are modified.
-
-### Synthesized Test Data
-
-Where possible, test data is generated at runtime:
-
-- **WAV files for whisper tests:** A simple sine wave is generated in Go (no checked-in binaries)
-- **Complex TOML configs:** Built programmatically in tests
-- **Chat sessions:** Created via the `chat.Manager` API in tests
-
-### Checked-In Fixtures (Minimal)
-
-Only complex static data that is hard to generate is checked into `testdata/`:
-
-- `testdata/templates/` — Example template configs for parser tests
-- `testdata/audio/silence.wav` — A minimal valid WAV file for format validation
-
----
-
-## Continuous Integration
-
-### CI Pipeline
-
-The real pipeline lives in `.github/workflows/test.yml` and runs directly on the
-runner (no Docker):
-
-| Job | What it runs |
-|-----|--------------|
-| `test` | `go vet` + `go build` + `go test -race -coverprofile=coverage.out ./...` (untagged), then the `whisper tts` tagged build/vet/test for the packages with tag-gated tests (`internal/whisper`, `internal/tts`, `internal/webui`), then `go test -tags fyne ./internal/mobileui/` and a headless `go build -tags 'fyne ci' ./cmd/zop-mobile/` |
-| `webui-e2e` | Runs the JS unit tests (`make test-js`, node --test), then builds a cgo-free `zop`, starts the mock LLM (`playwright-tests/mock-llm`) and `zop web` with a rendered mock-LLM config, provisions the known admin password, and runs the full Playwright suite except the voice (`TTS`) specs against a browser server |
-
-The Docker-based passes in this document (`make test-unit`, `make test-all`, …)
-are the **local** path only: they need a Docker context, a Playwright browser
-server and usually a live LLM, so they cannot run on a hosted runner.
-
-### Caching
-
-- The Docker build caches the `whisper.cpp` and `sherpa-onnx` compilation layers
-- Go module downloads are cached via `go mod download` in the Dockerfile
-- In CI, use `docker/build-push-action` with `cache-from`/`cache-to`
-
----
-
-## Adding New Tests
-
-When adding a new feature:
-
-1. **Write unit tests first** in the same package as the feature.
-2. **Add mock tests** if the feature calls external APIs.
-3. **Add integration tests** if the feature interacts with real backends.
-4. **Add E2E tests** if the feature has a web UI component.
-5. **Add a JS unit test** in `internal/webui/jstests/` if the feature adds
-   pure logic to the web UI. Put the logic in `static/app-lib.js` (not
-   `app.js`) so it can be tested without a browser, then run `make test-js`.
-6. **Run `make test`** to verify everything passes.
-7. **Update this document** if the test architecture changes.
-
 ## Scripts Reference
 
 | Script | Purpose |
@@ -548,30 +453,6 @@ When adding a new feature:
 | `scripts/start-playwright.sh` | Start the Playwright browser server container |
 
 ---
-
-## Test Failure Debugging
-
-### Viewing Test Logs
-
-and run the specs:
-
-```bash
-cd playwright-tests
-npm install --no-audit --no-fund --no-save "@playwright/test@1.58.2"
-PLAYWRIGHT_WS_URI=ws://127.0.0.1:3000/ws ZOP_WEB_URL=http://127.0.0.1:8080 \
-  npx playwright test --grep-invert "TTS"
-```
-
-That is the whole suite except the voice (TTS) specs, which need a `-tags tts`
-build with `ffmpeg` and a real voice model. To exercise those too, run against a
-voice build and drop the `--grep-invert`.
-
-Two habits keep the suite reliable when it shares one server and one session:
-
-- wait for the turn to finish before acting on the transcript (`sendPrompt`,
-  `persistSession` in `fixtures.ts`), because "New chat" is refused mid-stream
-- a session only appears in the sidebar once its transcript file exists, so
-  `persistSession` is required before asserting on a session row
 
 ## CLI functional tests
 
@@ -641,8 +522,10 @@ mounting it.
 3. Tag voice-dependent tests with the build tag their code needs (`whisper`,
    `tts`) or guard them with `tts.IsBuiltIn()`, so both the untagged and tagged
    CI passes are meaningful.
-4. Run `make test-unit`, and `BUILD_TAGS="" make test` for the no-voice path.
-5. Update this document if the pipeline changes.
+4. Add a JS unit test in `internal/webui/jstests/` if the feature adds pure
+   logic to the web UI, and run `make test-js`.
+5. Run `make test-unit`, and `BUILD_TAGS="" make test` for the no-voice path.
+6. Update this document if the pipeline changes.
 
 ---
 
@@ -656,6 +539,6 @@ Tests never:
 
 ---
 
-*Last updated: 2026-12-13*
+*Last updated: 2026-12-19*
 
 *Last updated: 2026-05-11*

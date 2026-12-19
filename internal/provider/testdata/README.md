@@ -3,8 +3,8 @@
 Golden files for the provider wire-contract tests in `../golden_test.go`,
 one directory per engine:
 
-- `openai/` - OpenAI-compatible engines (openai, openrouter, ollama, azure
-  all go through `newOpenAICompatible`)
+- `openai/` - OpenAI-compatible engines (openai, openrouter, ollama use
+  `newOpenAICompatible`; azure uses `newAzureCompatible`)
 - `anthropic/` - Anthropic Messages API (`anthropic.go`)
 - `google/` - Google generateContent API (`google.go`)
 
@@ -22,7 +22,7 @@ one directory per engine:
 
 The canonical request covers system+user+assistant+tool roles, one tool
 definition, and both sync/streamed variants, so any wire-format regression
-(C3/H1/H2/H3/M5-M6 classes) changes bytes here and fails the diff.
+changes bytes here and fails the diff.
 
 Request goldens also assert round-trip stability: decode to generic JSON and
 re-encode must be value-identical (deterministic encoding).

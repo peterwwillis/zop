@@ -15,7 +15,7 @@ voice input via Whisper in whisper-enabled builds.
 - **Model Context Protocol (MCP)**: Connect to external tools via MCP servers
 - **Instruction Autoloading**: Automatically loads `ZOP.md` from the config directory as global instructions
 - **Chat sessions**: Persistent multi-turn conversations stored locally
-- **Streaming**: Real-time token streaming via `--stream`
+- **Streaming**: Real-time token streaming by default (use `--no-stream` to disable)
 - **Voice input** *(whisper-enabled builds)*: `--voice` flag for microphone input via Whisper
 - **Voice transcription**: Transcription output shown during voice input (with `--verbose`)
 - **Voice output** *(tts-enabled builds)*: `--tts` flag for offline speech output via Piper/Sherpa-ONNX
@@ -63,8 +63,8 @@ zop --interactive --chat my-chat
 # Interactive mode with automatic session resume
 zop --interactive
 
-# Stream the response
-zop --stream "Write a haiku about Go"
+# Disable streaming (responses stream by default)
+zop --no-stream "Write a haiku about Go"
 
 # Disable tool calling support (enabled by default if allow_list is populated)
 zop --no-tools "How are you?"
@@ -162,20 +162,21 @@ provider = "anthropic"
 model    = "claude-sonnet"
 
 # Provider connection details
-# The "engine" field specifies the backend: "openai", "anthropic", "google".
+# The "engine" field specifies the backend and must be one of:
+#   openai, openrouter, ollama, anthropic, google, azure
 # If omitted, it defaults to the provider name itself.
-# OpenAI-compatible backends (OpenAI, OpenRouter, Ollama, Azure, etc.) use "openai".
+# Other OpenAI-compatible servers (llama.cpp, LM Studio, vLLM, ...) use "openai".
 [providers.openai]
 api_key_env = "OPENAI_API_KEY"
 # engine = "openai"  # default if not specified
 
 [providers.ollama]
-engine = "openai"
+engine = "ollama"
 base_url = "http://localhost:11434/v1"  # no API key required
 
 [providers.azure]
-engine = "openai"
-base_url = "https://my-resource.openai.azure.com"
+engine = "azure"
+base_url = "https://my-resource.openai.azure.com"  # no /openai or /v1
 api_key_env = "AZURE_OPENAI_KEY"
 api_version = "2024-02-01"
 
@@ -213,13 +214,13 @@ engine = "openai"
 base_url = "http://localhost:1234/v1"
 
 [providers.azure-openai]
-engine = "openai"
+engine = "azure"
 base_url = "https://my-resource.openai.azure.com"
 api_key_env = "AZURE_OPENAI_KEY"
 api_version = "2024-02-01"
 
 [providers.another-openrouter]
-engine = "openai"
+engine = "openrouter"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
 
@@ -230,7 +231,10 @@ model = "llama3"
 ```
 
 The `engine` field supports:
-- `openai` - OpenAI, OpenRouter, Ollama, Azure, LM Studio, and any OpenAI-compatible API
+- `openai` - OpenAI and any OpenAI-compatible API (LM Studio, llama.cpp, vLLM, ...)
+- `openrouter` - OpenRouter
+- `ollama` - Ollama
+- `azure` - Azure OpenAI (deployment paths and `api-key` auth)
 - `anthropic` - Anthropic Claude
 - `google` - Google Gemini
 
@@ -329,6 +333,7 @@ providers, and models.
 ### Config Commands
 
 ```sh
+zop config show
 zop config list
 zop config get agents.default
 zop config get models.gpt4o.max_tokens
@@ -336,6 +341,9 @@ zop config set models.gpt4o.max_tokens 2048
 zop config unset models.gpt4o.system_prompt
 zop config remove agents.temp
 zop config edit
+zop config path
+zop config providers
+zop config models
 ```
 
 `config set`, `config unset` and `config remove` validate the whole config
@@ -585,13 +593,13 @@ make vet                                           # go vet (with voice by defau
 make test BUILD_TAGS="" CGO_ENABLED=0              # without voice
 ```
 
-`make test` (and `make test-unit` / `test-integration` / `test-e2e`) is the
-**local full-stack** path: it builds the Docker test image and needs a Docker
-context (`ZOP_DOCKER_CONTEXT`), a Playwright browser server
+`make test` is the **local full-stack** path: it builds the Docker test image
+and needs a Docker context (`ZOP_DOCKER_CONTEXT`), a Playwright browser server
 (`PLAYWRIGHT_WS_URI`) and usually a live LLM (`ZOP_TEST_LLM_URL`). It cannot run
 on a GitHub runner. `TEST_ARGS` and `BUILD_TAGS` are forwarded to the
 in-container `go test`; the E2E pass is skipped (not failed) when Playwright is
-not running.
+not running. For the unit suite alone use `make test-unit` (Docker only); see
+[TESTING.md](TESTING.md) for the full matrix.
 
 CI runs the plain Go suite plus a no-LLM Playwright pass instead — see
 `.github/workflows/test.yml`.
@@ -639,8 +647,10 @@ Output: `zop-android-arm64.apk`
 | `make setup-go` | Download & install Go from `go.mod` |
 | `make deps` | `go mod download` |
 | `make build` | Build all packages (voice enabled by default) |
-
-| `make test` | Run tests (voice enabled by default) |
+| `make test` | Run the local full-stack test passes (Docker) |
+| `make test-unit` | Run the Go unit suite in Docker |
+| `make test-cli` | Run the CLI functional tests |
+| `make test-js` | Run the web UI JS unit tests (`node --test`) |
 | `make vet` | Run `go vet` |
 | `make build-bin` | Build release binary for current platform |
 | `make build-static` | Build a fully static Linux binary |
@@ -674,12 +684,6 @@ CGO_ENABLED=1 go build -tags "whisper tts" -o zop ./cmd/zop
 
 To build a smaller binary without voice, omit the tags, or grab
 release artifacts suffixed with `-novoice`.
-
-## Mobile Roadmap
-
-See [ANDROID_FYNE_PLAN.md](ANDROID_FYNE_PLAN.md) for the design and implementation
-plan for the Android (Fyne) port, including the development checklist and build
-workflow.
 
 ## Android App (Fyne)
 
@@ -717,7 +721,7 @@ adb uninstall com.zop.app
 ### Starting the Web UI
 
 ```sh
-# Default: http://localhost:8080
+# Default: http://127.0.0.1:8080 (localhost only)
 zop web
 
 # Custom address
@@ -754,19 +758,15 @@ entries are left in the file untouched.
 - **Real-time streaming** — Responses stream in via Server-Sent Events (SSE)
 - **Agent & model selection** — Switch agents and browse available models from the header
 - **Tool toggle** — Enable/disable tool calling from the settings modal or tools dropdown
-- **Speech-to-text** — Click the microphone button to dictate via the Web Speech API (browser-dependent)
+- **Speech-to-text** — Click the microphone button to record audio; the server transcribes it with Whisper (needs a `whisper`-enabled build and `ffmpeg`)
 - **Read aloud** — Each assistant message has a "Read aloud" button that triggers server-side TTS (when built with the `tts` tag)
 
 ### Session Management in the Web UI
 
-Sessions are shared with the CLI — any session created via `zop --chat <name>` is visible in the web UI, and vice versa. Sessions can be organized into folders:
-
-```sh
-# Create a session in a folder from the CLI
-zop --chat work/standup "What did the team accomplish yesterday?"
-```
-
-Folders are stored in `~/.config/zop/web_folders.json`.
+Web UI sessions are stored under `<config dir>/sessions/admin/`, separate from
+the CLI's sessions (which live in the OS cache directory). Create, switch,
+rename, move and delete sessions from the sidebar, and organize them into named
+folders. Folder assignments are stored in `~/.config/zop/web_folders.json`.
 
 ### API Endpoints
 
@@ -774,18 +774,35 @@ The Web UI exposes a JSON/SSE API under `/api/`:
 
 | Endpoint | Description |
 |----------|-------------|
+| `GET /api/health` | Health check (no auth) |
+| `GET /api/auth/check` | Check the session cookie and forced password change |
 | `POST /api/login` | Authenticate (returns session cookie) |
 | `POST /api/logout` | Clear session |
+| `POST /api/password` | Change the account password |
 | `GET /api/config` | List agents and active agent |
+| `POST /api/agent/switch` | Switch the active agent |
+| `POST /api/provider/switch` | Switch the provider |
+| `POST /api/model/switch` | Switch the model |
 | `GET /api/models` | List available models from the current provider |
+| `GET`/`POST /api/providers/{name}/models` | Read or discover a provider's models |
 | `GET /api/chat/messages` | Get current session messages |
 | `POST /api/chat/send` | Send a prompt (returns SSE stream) |
-| `POST /api/chat/clear` | Clear current session |
-| `GET /api/sessions` | List sessions grouped by folder |
+| `POST /api/chat/clear` | Reset to a fresh session |
+| `GET`/`POST /api/sessions` | List sessions grouped by folder, or create one |
 | `POST /api/sessions/{name}/switch` | Switch to a session |
-| `GET /api/settings` | Get settings (tools, TTS config) |
+| `POST /api/sessions/{name}/rename` | Rename a session |
+| `POST /api/sessions/{name}/move` | Move a session to a folder |
+| `DELETE /api/sessions/{name}` | Delete a session |
+| `GET`/`POST /api/folders` | List or create folders |
+| `DELETE /api/folders/{name}` | Delete a folder |
+| `GET /api/settings` | Get tools state and active agent |
 | `POST /api/tools/toggle` | Enable/disable tool calling |
-| `POST /api/tts` | Queue text for text-to-speech |
+| `GET /api/tts/status` | Server TTS availability and voice settings |
+| `POST /api/tts/stream` | Synthesize text and return OGG/Opus audio |
+| `POST /api/transcribe` | Upload audio and return transcribed text |
+| `GET /api/config/full` | Full config for the settings editor |
+| `POST /api/config/save` | Save the full config |
+| `GET /api/logs` | Get captured log output |
 
 ## Development
 
