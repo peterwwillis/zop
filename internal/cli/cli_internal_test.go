@@ -468,3 +468,69 @@ func TestConfigSetCreatesEntryInEmptySection(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "npx", mcp["first"]["command"])
 }
+
+// config set writes lists with TOML syntax, so fields that only ever hold a
+// list (mcp_servers.*.args) no longer need a hand edit.
+func TestConfigSetWritesListValue(t *testing.T) {
+	path := writeCLIConfig(t, cliConfigFixture)
+
+	require.NoError(t, configSet(t, path, "mcp_servers.everything.args",
+		`["-y", "@modelcontextprotocol/server-everything"]`))
+
+	cfg, err := config.Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"-y", "@modelcontextprotocol/server-everything"},
+		cfg.MCPServers["everything"].Args)
+	assert.Equal(t, "npx", cfg.MCPServers["everything"].Command, "other fields must survive")
+}
+
+// config set writes tool_policy.allow_list as a list of inline tables. The
+// path is section.field because tool_policy holds fields, not named entries.
+func TestConfigSetWritesToolPolicyAllowList(t *testing.T) {
+	path := writeCLIConfig(t, cliConfigFixture)
+
+	require.NoError(t, configSet(t, path, "tool_policy.allow_list",
+		`[{tool = "run_command", exact = ["ls", "-la"]}, {tool = "everything.list_files"}]`))
+
+	cfg, err := config.Load(path)
+	require.NoError(t, err)
+	require.Len(t, cfg.ToolPolicy.AllowList, 2)
+	assert.Equal(t, "run_command", cfg.ToolPolicy.AllowList[0].Tool)
+	assert.Equal(t, []string{"ls", "-la"}, cfg.ToolPolicy.AllowList[0].Exact)
+	assert.Equal(t, "everything.list_files", cfg.ToolPolicy.AllowList[1].Tool)
+	assert.Equal(t, []string{"read"}, cfg.ToolPolicy.AllowTags, "sibling field must survive")
+}
+
+// A flat-section field can be read back and unset like any other field.
+func TestConfigFlatSectionGetAndUnset(t *testing.T) {
+	path := writeCLIConfig(t, cliConfigFixture)
+	require.NoError(t, configSet(t, path, "tool_policy.allow_list", `[{tool = "run_command"}]`))
+
+	out, err := runConfigSub(t, path, newConfigGetCmd(&globalFlags{configFile: path}), "tool_policy.allow_list")
+	require.NoError(t, err)
+	assert.Contains(t, out, "run_command")
+
+	require.NoError(t, configUnset(t, path, "tool_policy.allow_list"))
+
+	raw := loadRawForTest(t, path)
+	sec, ok := raw["tool_policy"].(map[string]interface{})
+	require.True(t, ok)
+	assert.NotContains(t, sec, "allow_list")
+	assert.Contains(t, sec, "allow_tags", "sibling field must survive")
+}
+
+// Malformed list or table syntax is a usage error and writes nothing.
+func TestConfigSetRejectsMalformedListValue(t *testing.T) {
+	path := writeCLIConfig(t, cliConfigFixture)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	err = configSet(t, path, "mcp_servers.everything.args", `["-y", `)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid TOML value")
+
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after), "malformed value must not modify the file")
+}

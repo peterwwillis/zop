@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"github.com/spf13/cobra"
 
 	"github.com/peterwwillis/zop/internal/config"
@@ -184,7 +185,7 @@ built-in defaults is not listed here; use "zop config show" for the resolved
 configuration including defaults.`,
 		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			section, name, field, err := parseConfigPath(args[0])
+			target, err := parseConfigTarget(args[0])
 			if err != nil {
 				return err
 			}
@@ -192,26 +193,40 @@ configuration including defaults.`,
 			if err != nil {
 				return err
 			}
-			sectionMap, err := configSection(raw, section)
+
+			w := cmd.OutOrStdout()
+			if target.flat {
+				sec, ok := raw[target.section].(map[string]interface{})
+				if !ok {
+					return fmt.Errorf("%s.%s not found", target.section, target.field)
+				}
+				value, ok := sec[target.field]
+				if !ok {
+					return fmt.Errorf("%s.%s not found", target.section, target.field)
+				}
+				fmt.Fprintln(w, value)
+				return nil
+			}
+
+			sectionMap, err := configSection(raw, target.section)
 			if err != nil {
 				return err
 			}
-			entry, ok := sectionMap[name]
+			entry, ok := sectionMap[target.name]
 			if !ok {
-				return fmt.Errorf("%s.%s not found", section, name)
+				return fmt.Errorf("%s.%s not found", target.section, target.name)
 			}
 
-			w := cmd.OutOrStdout()
-			if field == "" {
+			if target.field == "" {
 				keys := sortedFieldKeys(entry)
 				for _, key := range keys {
 					fmt.Fprintf(w, "%s=%v\n", key, entry[key])
 				}
 				return nil
 			}
-			value, ok := entry[field]
+			value, ok := entry[target.field]
 			if !ok {
-				return fmt.Errorf("%s.%s.%s not found", section, name, field)
+				return fmt.Errorf("%s.%s.%s not found", target.section, target.name, target.field)
 			}
 			fmt.Fprintln(w, value)
 			return nil
@@ -239,17 +254,26 @@ would not load is refused:
 Required fields: agents.model, models.model_id, providers.engine,
 mcp_servers.url (or mcp_servers.command).
 
-Values are scalars: strings, integers, floats and true/false. Lists and
-tables (for example tool_policy.allow_list) must be edited in the config file
-with "zop config edit".`,
+Values are scalars (strings, integers, floats and true/false), lists or
+inline tables written in TOML syntax, for example:
+
+  zop config set mcp_servers.everything.args '["-y", "@modelcontextprotocol/server-everything"]'
+  zop config set tool_policy.allow_list '[{tool = "run_command", exact = ["ls", "-la"]}]'
+
+Fields of a flat section (tool_policy, tts, prompt_templates) are addressed as
+section.field because the section holds fields, not named entries.`,
 		Args: usageArgs(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			section, name, field, err := parseConfigPath(args[0])
+			target, err := parseConfigTarget(args[0])
 			if err != nil {
 				return err
 			}
-			if field == "" {
+			if target.field == "" {
 				return usageErrorf("config set requires a field path")
+			}
+			value, err := parseConfigValue(args[1])
+			if err != nil {
+				return usageErrorf("%v", err)
 			}
 			// An entry that only exists in the built-in defaults (e.g. models.gpt4o
 			// in a config file that does not restate it) needs its required field
@@ -260,20 +284,24 @@ with "zop config edit".`,
 			resolved, _ := config.Load(gf.configFile)
 
 			err = updateConfig(gf.configFile, func(raw config.RawConfig) error {
-				sectionMap, err := configSection(raw, section)
+				if target.flat {
+					raw.EnsureSection(target.section)[target.field] = value
+					return nil
+				}
+				sectionMap, err := configSection(raw, target.section)
 				if err != nil {
 					return err
 				}
-				entry, ok := sectionMap[name]
+				entry, ok := sectionMap[target.name]
 				if !ok {
-					entry = seedEntryFromDefaults(resolved, section, name)
+					entry = seedEntryFromDefaults(resolved, target.section, target.name)
 					if entry == nil {
 						entry = map[string]interface{}{}
 					}
 					// Persist the new entry into the aliased section table.
-					raw.EnsureSection(section)[name] = entry
+					raw.EnsureSection(target.section)[target.name] = entry
 				}
-				entry[field] = parseConfigValue(args[1])
+				entry[target.field] = value
 				return nil
 			})
 			return addRequiredFieldHint(err)
@@ -295,26 +323,37 @@ transport) is refused and nothing is written. Use "zop config remove
 <section.name>" to delete a whole entry.`,
 		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			section, name, field, err := parseConfigPath(args[0])
+			target, err := parseConfigTarget(args[0])
 			if err != nil {
 				return err
 			}
-			if field == "" {
+			if target.field == "" {
 				return usageErrorf("config unset requires a field path")
 			}
 			return updateConfig(gf.configFile, func(raw config.RawConfig) error {
-				sectionMap, err := configSection(raw, section)
+				if target.flat {
+					sec, ok := raw[target.section].(map[string]interface{})
+					if !ok {
+						return fmt.Errorf("%s.%s not found", target.section, target.field)
+					}
+					if _, ok := sec[target.field]; !ok {
+						return fmt.Errorf("%s.%s not found", target.section, target.field)
+					}
+					delete(sec, target.field)
+					return nil
+				}
+				sectionMap, err := configSection(raw, target.section)
 				if err != nil {
 					return err
 				}
-				entry, ok := sectionMap[name]
+				entry, ok := sectionMap[target.name]
 				if !ok {
-					return fmt.Errorf("%s.%s not found", section, name)
+					return fmt.Errorf("%s.%s not found", target.section, target.name)
 				}
-				if _, ok := entry[field]; !ok {
-					return fmt.Errorf("%s.%s.%s not found", section, name, field)
+				if _, ok := entry[target.field]; !ok {
+					return fmt.Errorf("%s.%s.%s not found", target.section, target.name, target.field)
 				}
-				delete(entry, field)
+				delete(entry, target.field)
 				return nil
 			})
 		},
@@ -570,20 +609,74 @@ func parseConfigPath(path string) (string, string, string, error) {
 	return section, name, field, nil
 }
 
-func parseConfigValue(value string) interface{} {
-	if value == "true" {
+// flatConfigSections hold plain fields, not named entries. A path into one of
+// them is section.field, for example tool_policy.allow_list.
+func flatConfigSection(section string) bool {
+	switch section {
+	case "tool_policy", "tts", "prompt_templates":
 		return true
 	}
+	return false
+}
+
+// configTarget is a resolved config path: either a field of a named entry
+// (section.name.field) or, when flat is set, a field of a flat section
+// (section.field).
+type configTarget struct {
+	section string
+	name    string
+	field   string
+	flat    bool
+}
+
+func parseConfigTarget(path string) (configTarget, error) {
+	section, name, field, err := parseConfigPath(path)
+	if err != nil {
+		return configTarget{}, err
+	}
+	if field == "" && flatConfigSection(section) {
+		return configTarget{section: section, field: name, flat: true}, nil
+	}
+	return configTarget{section: section, name: name, field: field}, nil
+}
+
+// parseConfigValue turns a command-line value into the value written to the
+// config. Bare scalars keep the historical behaviour (strings, integers,
+// floats, true/false). A value that begins with '[' or '{' is read as TOML so
+// lists and inline tables can be written as well, for example
+// '["ls", "-la"]' or '[{tool = "run_command", exact = ["ls"]}]'.
+func parseConfigValue(value string) (interface{}, error) {
+	trimmed := strings.TrimSpace(value)
+	if strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{") {
+		return parseTOMLValue(trimmed)
+	}
+	if value == "true" {
+		return true, nil
+	}
 	if value == "false" {
-		return false
+		return false, nil
 	}
 	if intVal, err := strconv.ParseInt(value, 10, 64); err == nil {
-		return intVal
+		return intVal, nil
 	}
 	if floatVal, err := strconv.ParseFloat(value, 64); err == nil {
-		return floatVal
+		return floatVal, nil
 	}
-	return value
+	return value, nil
+}
+
+// parseTOMLValue parses a TOML list or inline table by wrapping it as the
+// right-hand side of a key.
+func parseTOMLValue(value string) (interface{}, error) {
+	var doc map[string]interface{}
+	if _, err := toml.Decode("value = "+value, &doc); err != nil {
+		return nil, fmt.Errorf("invalid TOML value %q: %w (quote strings, e.g. '[\"a\", \"b\"]')", value, err)
+	}
+	parsed, ok := doc["value"]
+	if !ok {
+		return nil, fmt.Errorf("invalid TOML value %q", value)
+	}
+	return parsed, nil
 }
 
 // seedEntryFromDefaults returns the fields a new config entry needs to stay

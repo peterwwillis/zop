@@ -362,9 +362,17 @@ the validation message and nothing is written. Two rules follow from that:
   providers.openai.engine` do not write anything; use `zop config remove
   <section.name>` if the whole entry should go.
 
-`config set` accepts scalars only (strings, integers, floats, `true`/`false`).
-Lists and tables such as `tool_policy.allow_list` must be edited in the file
-with `zop config edit`.
+`config set` accepts scalars (strings, integers, floats, `true`/`false`), and
+lists and inline tables written in TOML syntax:
+
+```sh
+zop config set mcp_servers.everything.args '["-y", "@modelcontextprotocol/server-everything"]'
+zop config set tool_policy.allow_list '[{tool = "run_command", exact = ["ls", "-la"]}]'
+```
+
+Fields of a flat section (`tool_policy`, `tts`, `prompt_templates`) are
+addressed as `section.field`, because the section holds fields rather than
+named entries.
 
 `config get`/`list` show what the config file itself holds; `config show`
 prints the resolved configuration, including the built-in defaults.
@@ -456,8 +464,8 @@ MCP tools are never granted by the shipped default list: name each one in the `a
 
 ### Configuration
 
-Policies are lists of tables, so they are written in `config.toml` (with
-`zop config edit`) rather than with `config set`, which only writes scalars:
+Policies are lists of tables. Write them in `config.toml` (with
+`zop config edit`), or with `config set` using TOML syntax:
 
 ```toml
 [tool_policy]
@@ -465,6 +473,10 @@ allow_list = [
     { tool = "run_command", exact = ["ls", "-la"] },
     { tool = "everything.list_files" },
 ]
+```
+
+```sh
+zop config set tool_policy.allow_list '[{tool = "run_command", exact = ["ls", "-la"]}, {tool = "everything.list_files"}]'
 ```
 
 The full form, with tag filtering and a deny list:
