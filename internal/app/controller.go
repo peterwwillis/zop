@@ -797,8 +797,30 @@ func (c *Controller) ResolveSessionName(name string) string {
 	return c.resolveSessionNameLocked(name)
 }
 
+// resolveSessionNameLocked turns a caller-supplied session name into the
+// stored file name. An existing file under the given name always wins, then
+// the namer's rules apply. Caller must hold c.mu.
+//
+// The existence check is what keeps legacy sessions (saved before agent
+// suffixing, under the bare name) working: the sidebar lists the file name,
+// so delete, rename and switch receive "legacy" and must target legacy.json,
+// not the legacy-<agent> name that never existed. Without it, delete silently
+// swallowed the missing-file error and reported success while the file stayed.
 func (c *Controller) resolveSessionNameLocked(name string) string {
+	if c.sessionExistsLocked(name) {
+		return name
+	}
 	return c.namerLocked().resolve(name)
+}
+
+// sessionExistsLocked reports whether a transcript file is stored under name.
+// Caller must hold c.mu.
+func (c *Controller) sessionExistsLocked(name string) bool {
+	if c.sessionMgr == nil || name == "" {
+		return false
+	}
+	ok, err := c.sessionMgr.Exists(name)
+	return err == nil && ok
 }
 
 // RenameSession renames a session file from old to new.
@@ -1254,9 +1276,19 @@ func (c *Controller) namerLocked() sessionNamer {
 }
 
 // sessionNameLocked returns the stored (agent-suffixed) name of the current
-// session. Caller must hold c.mu.
+// session. A legacy session whose bare base file exists (and whose suffixed
+// twin does not) keeps being written to that file instead of forking into a
+// second, empty session. Caller must hold c.mu.
 func (c *Controller) sessionNameLocked() string {
-	return c.namerLocked().stored()
+	stored := c.namerLocked().stored()
+	if c.sessionExistsLocked(stored) {
+		return stored
+	}
+	base := c.namerLocked().validBase()
+	if base != stored && c.sessionExistsLocked(base) {
+		return base
+	}
+	return stored
 }
 
 func defaultAgentName(cfg *config.Config) string {

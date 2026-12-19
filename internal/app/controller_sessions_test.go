@@ -172,3 +172,62 @@ func TestDeleteCurrentThenResetDoesNotResurrect(t *testing.T) {
 	assert.False(t, sessionFileExists(t, dir, current),
 		"a save after delete+reset resurrected the deleted session")
 }
+
+// ── Legacy (unsuffixed) session files ────────────────────────────────────
+//
+// Sessions saved before agent suffixing have a plain file name ("legacy").
+// They still appear in the sidebar under that name, and every action on them
+// must target that file: an action that resolved to "legacy-<agent>" reported
+// success while the real file stayed behind.
+
+func saveLegacySession(t *testing.T, ctrl *Controller, dir, name string) {
+	t.Helper()
+	require.NoError(t, ctrl.sessionMgr.Save(name, []provider.Message{
+		{Role: "user", Content: "old message"},
+		{Role: "assistant", Content: "old reply"},
+	}))
+	require.True(t, sessionFileExists(t, dir, name))
+}
+
+func TestDeleteLegacyUnSuffixedSession(t *testing.T) {
+	ctrl, dir := newSessionLifecycleController(t, "work")
+	agent := ctrl.ActiveAgent()
+	require.NotEmpty(t, agent)
+
+	saveLegacySession(t, ctrl, dir, "legacy")
+	require.Equal(t, "legacy", ctrl.ResolveSessionName("legacy"),
+		"an existing unsuffixed file must resolve to itself")
+
+	require.NoError(t, ctrl.DeleteSession("legacy"))
+	assert.False(t, sessionFileExists(t, dir, "legacy"),
+		"the legacy session file must be deleted")
+	assert.False(t, sessionFileExists(t, dir, "legacy-"+agent),
+		"a delete must not create or target a suffixed twin")
+}
+
+func TestSwitchLegacySessionLoadsAndKeepsItsFile(t *testing.T) {
+	ctrl, dir := newSessionLifecycleController(t, "work")
+
+	saveLegacySession(t, ctrl, dir, "legacy")
+	require.NoError(t, ctrl.SwitchSession("legacy"))
+	assert.Equal(t, "legacy", ctrl.CurrentSession(),
+		"switching to a legacy session must keep its stored name")
+	assert.True(t, sessionHasContent(t, ctrl, "legacy", "old message"),
+		"the legacy history must be loaded")
+
+	require.NoError(t, ctrl.SaveCurrentSession())
+	assert.True(t, sessionFileExists(t, dir, "legacy"))
+	assert.False(t, sessionFileExists(t, dir, "legacy-"+ctrl.ActiveAgent()),
+		"saving must not fork the legacy session into a suffixed file")
+}
+
+func TestRenameLegacyUnSuffixedSession(t *testing.T) {
+	ctrl, dir := newSessionLifecycleController(t, "work")
+	agent := ctrl.ActiveAgent()
+
+	saveLegacySession(t, ctrl, dir, "legacy")
+	require.NoError(t, ctrl.RenameSession("legacy", "renamed"))
+	assert.False(t, sessionFileExists(t, dir, "legacy"))
+	assert.True(t, sessionFileExists(t, dir, "renamed-"+agent),
+		"a rename moves the legacy file to the suffixed form of the new name")
+}
