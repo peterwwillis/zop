@@ -26,6 +26,9 @@
 
       let currentSettings = {};
       let fullConfig = {};
+      // providerModels maps provider name -> detected model list returned by
+      // /api/config/full (provider_models) and by Load models.
+      let providerModels = {};
 
       // Settings
       async function loadSettings() {
@@ -129,6 +132,7 @@
             return;
           }
           fullConfig = await res.json();
+          providerModels = fullConfig.provider_models || {};
           renderConfigEditors();
         } catch (e) {
           console.error('loadFullConfig', e);
@@ -159,6 +163,13 @@
         renderToolPolicyEditor();
       }
 
+      function paintDetectedModels(el, models) {
+        if (!el) return;
+        const html = lib.renderDetectedModels(models);
+        el.innerHTML = html;
+        el.style.display = html ? '' : 'none';
+      }
+
       function renderMapEditor(containerId, data, defaults) {
         const container = document.getElementById(containerId);
         if (!container) return;
@@ -184,16 +195,29 @@
           header.className = 'config-section-header';
           header.innerHTML = `<span>${escapeHtml(name)}</span>`;
 
+          let detectedEl = null;
           if (containerId === 'providers-editor') {
             const loadBtn = document.createElement('button');
             loadBtn.className = 'config-load-btn';
             loadBtn.textContent = 'Load models';
             loadBtn.title = 'Discover models from this provider';
-            loadBtn.addEventListener('click', (e) => {
+            loadBtn.addEventListener('click', async (e) => {
               e.stopPropagation();
-              ctx.chat.loadModelsFromProvider(name, loadBtn);
+              const models = await ctx.chat.loadModelsFromProvider(name, loadBtn);
+              if (Array.isArray(models)) {
+                providerModels[name] = models;
+                paintDetectedModels(detectedEl, models);
+              }
             });
             header.appendChild(loadBtn);
+
+            // Detected models sit outside the collapsible body so they are
+            // visible immediately after Load models without expanding the
+            // provider section.
+            detectedEl = document.createElement('div');
+            detectedEl.className = 'provider-detected-models';
+            detectedEl.dataset.provider = name;
+            paintDetectedModels(detectedEl, providerModels[name]);
           }
 
           const delBtn = document.createElement('button');
@@ -249,6 +273,7 @@
 
           header.addEventListener('click', () => body.classList.toggle('open'));
           section.appendChild(header);
+          if (detectedEl) section.appendChild(detectedEl);
           section.appendChild(body);
           container.appendChild(section);
         });
@@ -387,6 +412,9 @@
 
       function collectConfigFromEditors() {
         const result = JSON.parse(JSON.stringify(fullConfig));
+        // provider_models is derived server data for display only; sending it
+        // back would write a bogus [provider_models] section to config.toml.
+        delete result.provider_models;
 
         // Collect map editors. Section -> editor container id (note: the MCP
         // container is "mcp-editor", not a mechanical transform of the section

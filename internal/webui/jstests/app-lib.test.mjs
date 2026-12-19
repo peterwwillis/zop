@@ -21,7 +21,9 @@ const {
   createSSEParser,
   performSessionMove,
   populateSelect,
-  formatUsage
+  formatUsage,
+  detectedModelIds,
+  renderDetectedModels
 } = lib;
 
 // ── escapeHtml ────────────────────────────────────────────────────────────
@@ -456,7 +458,8 @@ test('app-lib.js exports window.ZopLib in a browser-shaped context', () => {
   vm.runInNewContext(src, sandbox);
   assert.equal(typeof sandbox.ZopLib, 'object');
   for (const name of ['escapeHtml', 'renderMarkdown', 'formatAssistantText',
-    'splitTextForSpeech', 'createSSEParser', 'performSessionMove', 'populateSelect']) {
+    'splitTextForSpeech', 'createSSEParser', 'performSessionMove', 'populateSelect',
+    'detectedModelIds', 'renderDetectedModels']) {
     assert.equal(typeof sandbox.ZopLib[name], 'function', name + ' missing from window.ZopLib');
   }
   assert.ok(!('ZopLib' in globalThis), 'loading in the browser context must not leak into the test global');
@@ -490,4 +493,31 @@ test('formatUsage renders token totals and hides a zero total', () => {
   assert.equal(formatUsage(0, 0), '');
   assert.equal(formatUsage(12, 0), '12 in / 0 out tokens');
   assert.equal(formatUsage(1200, 345), '1200 in / 345 out tokens');
+});
+
+// ── detected provider models ──────────────────────────────────────────────
+
+test('detectedModelIds accepts model objects and bare strings', () => {
+  assert.deepEqual(
+    detectedModelIds([{ id: 'gpt-4o' }, { name: 'fallback-name' }, 'bare-id', null, {}]),
+    ['gpt-4o', 'fallback-name', 'bare-id']
+  );
+  assert.deepEqual(detectedModelIds(undefined), []);
+});
+
+test('renderDetectedModels lists detected ids read-only, escaped', () => {
+  const html = renderDetectedModels([{ id: 'mock-model-1', provider: 'mock' }]);
+  assert.ok(html.includes('Detected models'), html);
+  assert.ok(html.includes('<li class="detected-model" data-model="mock-model-1">mock-model-1</li>'), html);
+});
+
+test('renderDetectedModels escapes provider-supplied model ids', () => {
+  const html = renderDetectedModels([{ id: '<img src=x onerror=alert(1)>' }]);
+  assert.ok(!html.includes('<img'), html);
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'), html);
+});
+
+test('renderDetectedModels renders nothing when there are no models', () => {
+  assert.equal(renderDetectedModels([]), '');
+  assert.equal(renderDetectedModels(undefined), '');
 });

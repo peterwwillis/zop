@@ -8,6 +8,7 @@ import (
 	"reflect"
 
 	"github.com/peterwwillis/zop/internal/config"
+	"github.com/peterwwillis/zop/internal/provider"
 )
 
 // orEmptySlice returns s if it is a non-nil slice, else an empty
@@ -37,7 +38,7 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "no config loaded")
 			return
 		}
-		writeJSON(w, configFullFromConfig(cfg))
+		s.writeConfigFull(w, configFullFromConfig(cfg))
 		return
 	} else {
 		log.Printf("[webui] serving raw config (controller unavailable): %v", err)
@@ -48,7 +49,24 @@ func (s *Server) handleConfigFull(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "load raw config", err)
 		return
 	}
-	writeJSON(w, configFullFromRaw(raw))
+	s.writeConfigFull(w, configFullFromRaw(raw))
+}
+
+// writeConfigFull adds the persisted detected-models map to the editor payload
+// and writes it. The Settings UI renders this map under each provider; without
+// it the models stored by POST /api/providers/{name}/models were invisible.
+func (s *Server) writeConfigFull(w http.ResponseWriter, payload map[string]interface{}) {
+	payload["provider_models"] = s.detectedProviderModels()
+	writeJSON(w, payload)
+}
+
+// detectedProviderModels returns the stored per-provider model lists. Always a
+// non-nil map so the JSON is {} rather than null.
+func (s *Server) detectedProviderModels() map[string][]provider.ModelInfo {
+	if s.providerModelsStore == nil {
+		return map[string][]provider.ModelInfo{}
+	}
+	return s.providerModelsStore.All()
 }
 
 // configFullFromConfig builds the JSON shape consumed by the settings editor

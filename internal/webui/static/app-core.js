@@ -469,7 +469,7 @@
             return;
           }
           const data = await res.json();
-          const models = (data.models || []).map(m => m.id);
+          const models = lib.detectedModelIds(data.models || []);
           lib.populateSelect(dom.modelSelect, models, currentModel || '');
         } catch (e) {
           console.error('loadModelsForProvider', e);
@@ -489,13 +489,21 @@
             throw new Error(data.error || 'Failed to load models');
           }
           const data = await res.json();
+          const models = data.models || [];
           setStatus('Loaded ' + (data.discovered || 0) + ' models from ' + providerName, 'idle');
           if (dom.providerSelect.value === providerName) {
-            loadModelsForProvider(providerName, dom.modelSelect.value);
+            const ids = lib.detectedModelIds(models);
+            if (ids.length) {
+              lib.populateSelect(dom.modelSelect, ids, dom.modelSelect.value);
+            } else {
+              loadModelsForProvider(providerName, dom.modelSelect.value);
+            }
           }
+          return models;
         } catch (e) {
           console.error('loadModelsFromProvider', e);
           setStatus('Error loading models: ' + e.message, 'error');
+          return null;
         } finally {
           if (btn) btn.disabled = false;
         }

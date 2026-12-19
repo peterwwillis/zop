@@ -252,6 +252,33 @@
     return (input || 0) + ' in / ' + (output || 0) + ' out tokens';
   }
 
+  // detectedModelIds normalises a provider's stored model list to id strings.
+  // Entries may be full model objects ({id, name}) or bare strings.
+  function detectedModelIds(models) {
+    return (Array.isArray(models) ? models : [])
+      .map(m => {
+        if (typeof m === 'string') return m;
+        if (!m) return '';
+        return m.id || m.name || '';
+      })
+      .filter(Boolean);
+  }
+
+  // renderDetectedModels builds the read-only list shown under a provider in
+  // Settings after Load models. Returns '' when nothing is detected so the
+  // caller can leave the container empty. Model ids are escaped because they
+  // come from an external provider API.
+  function renderDetectedModels(models) {
+    const ids = detectedModelIds(models);
+    if (!ids.length) return '';
+    const items = ids.map(id =>
+      '<li class="detected-model" data-model="' + escapeHtml(id) + '">' +
+      escapeHtml(id) + '</li>'
+    ).join('');
+    return '<div class="detected-models-label">Detected models</div>' +
+      '<ul class="detected-models">' + items + '</ul>';
+  }
+
   return {
     escapeHtml,
     renderMarkdown,
@@ -260,6 +287,8 @@
     createSSEParser,
     performSessionMove,
     populateSelect,
-    formatUsage
+    formatUsage,
+    detectedModelIds,
+    renderDetectedModels
   };
 });

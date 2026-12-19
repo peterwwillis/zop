@@ -64,6 +64,19 @@ func (s *ProviderModelsStore) Get(provider string) []provider.ModelInfo {
 	return s.models[provider]
 }
 
+// All returns a snapshot of every provider's discovered models, keyed by
+// provider name. The map and the slices are copies, so callers (and JSON
+// marshalling on another goroutine) cannot observe later Set calls.
+func (s *ProviderModelsStore) All() map[string][]provider.ModelInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string][]provider.ModelInfo, len(s.models))
+	for name, models := range s.models {
+		out[name] = append([]provider.ModelInfo(nil), models...)
+	}
+	return out
+}
+
 // Set stores discovered models for a provider.
 func (s *ProviderModelsStore) Set(provider string, models []provider.ModelInfo) {
 	s.mu.Lock()

@@ -1,6 +1,10 @@
 package webui
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -81,4 +85,99 @@ func TestProviderModelsStoreCorruptFileReturnsError(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, s)
 	assert.Contains(t, err.Error(), "parsing provider models store")
+}
+
+// All returns a provider-keyed snapshot used by /api/config/full, and copies
+// both the map and its slices so a caller cannot mutate the live store.
+func TestProviderModelsStoreAllSnapshot(t *testing.T) {
+	s, err := NewProviderModelsStore(filepath.Join(t.TempDir(), "provider_models.json"))
+	require.NoError(t, err)
+	assert.NotNil(t, s.All())
+	assert.Empty(t, s.All())
+
+	s.Set("provA", []provider.ModelInfo{{ID: "m1", Provider: "provA"}})
+	s.Set("provB", []provider.ModelInfo{{ID: "m2", Provider: "provB"}})
+
+	all := s.All()
+	assert.Equal(t, map[string][]provider.ModelInfo{
+		"provA": {{ID: "m1", Provider: "provA"}},
+		"provB": {{ID: "m2", Provider: "provB"}},
+	}, all)
+
+	all["provA"][0].ID = "changed"
+	all["provC"] = []provider.ModelInfo{{ID: "m3"}}
+	assert.Equal(t, "m1", s.Get("provA")[0].ID, "snapshot slices must be copies")
+	assert.NotContains(t, s.All(), "provC", "snapshot map must be a copy")
+}
+
+// Load models stores the discovered models and every UI-facing view reads the
+// same persisted list: the Settings payload (/api/config/full provider_models)
+// and the model picker endpoint (/api/providers/{name}/models).
+func TestLoadModelsPersistsAndShowsInSettings(t *testing.T) {
+	llm := fakeModelsEndpoint(t, "detected-model-a", "detected-model-b")
+	cfgTOML := fmt.Sprintf(`
+[agents.default]
+provider = "mock"
+model = "detected-model-a"
+
+[providers.mock]
+engine = "openai"
+base_url = "%s"
+
+[models.detected-model-a]
+model_id = "detected-model-a"
+`, llm.URL)
+
+	srv := newTestServerWithConfig(t, cfgTOML)
+	storePath := filepath.Join(t.TempDir(), "provider_models.json")
+	store, err := NewProviderModelsStore(storePath)
+	require.NoError(t, err)
+	srv.providerModelsStore = store
+	cookie := login(t, srv)
+
+	// Click "Load models": POST /api/providers/mock/models.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/providers/mock/models", nil)
+	req.AddCookie(cookie)
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var discovered struct {
+		Models     []provider.ModelInfo `json:"models"`
+		Discovered int                  `json:"discovered"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &discovered))
+	require.Equal(t, 2, discovered.Discovered)
+	ids := make([]string, 0, len(discovered.Models))
+	for _, m := range discovered.Models {
+		assert.Equal(t, "mock", m.Provider, "detected model must carry its provider mapping")
+		ids = append(ids, m.ID)
+	}
+	assert.Equal(t, []string{"detected-model-a", "detected-model-b"}, ids)
+
+	// The list is persisted to disk and reloads unchanged in a fresh store.
+	assert.Equal(t, discovered.Models, store.Get("mock"))
+	reopened, err := NewProviderModelsStore(storePath)
+	require.NoError(t, err)
+	require.Equal(t, discovered.Models, reopened.Get("mock"))
+
+	// /api/config/full carries the persisted provider_models map that Settings
+	// renders nested under the provider.
+	rec = getAPI(t, srv, cookie, "/api/config/full")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var full struct {
+		ProviderModels map[string][]provider.ModelInfo `json:"provider_models"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &full))
+	require.Contains(t, full.ProviderModels, "mock")
+	assert.Equal(t, discovered.Models, full.ProviderModels["mock"])
+
+	// The model-selection endpoint returns the same stored list.
+	rec = getAPI(t, srv, cookie, "/api/providers/mock/models")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var list struct {
+		Models []provider.ModelInfo `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+	assert.Equal(t, discovered.Models, list.Models)
 }

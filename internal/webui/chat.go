@@ -459,6 +459,17 @@ func (s *Server) handleProviderModelsGet(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	// The persisted discovery store is the canonical list the Settings UI
+	// renders (provider_models in /api/config/full), so reuse it here: model
+	// selection and the provider panel then show the same models, and they
+	// survive a provider that is momentarily unreachable.
+	if s.providerModelsStore != nil {
+		if stored := s.providerModelsStore.Get(name); len(stored) > 0 {
+			writeJSON(w, map[string]interface{}{"models": stored})
+			return
+		}
+	}
+
 	cfg := uc.ctrl.Config()
 	prov, err := provider.NewProvider(name, cfg)
 	if err != nil {
@@ -472,6 +483,9 @@ func (s *Server) handleProviderModelsGet(w http.ResponseWriter, r *http.Request,
 		// WHY discovery failed instead of reporting "0 models loaded".
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
+	}
+	for i := range models {
+		models[i].Provider = name
 	}
 
 	// Update cache
