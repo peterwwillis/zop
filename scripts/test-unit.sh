@@ -30,11 +30,13 @@ bash "${SCRIPT_DIR}/lib/check-vendored-trees.sh" "${PROJECT_DIR}" || exit 1
 
 $DOCKER build --target test -t "${IMAGE}" "${PROJECT_DIR}"
 
-$DOCKER run --rm \
+# The tree is streamed into the container on stdin (see
+# test-container.sh) instead of bind-mounted: a live mount served stale
+# files under colima and depends on the host directory's permissions.
+source "${SCRIPT_DIR}/lib/test-container.sh"
+run_in_test_container "${IMAGE}" \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -v "${PROJECT_DIR}:/test" \
-  -w /test \
-  "${IMAGE}" \
+  -- \
   go test -tags "whisper tts" -count=1 ./...
 
 echo ""

@@ -57,15 +57,16 @@ echo "=== Integration Tests ==="
 # Build Docker image (provides whisper/sherpa libs for CGO)
 $DOCKER build --target test -t "${IMAGE}" "${PROJECT_DIR}"
 
-# Run integration tests in Docker
-$DOCKER run --rm \
+# Run integration tests in Docker. The tree is streamed in on stdin instead of
+# bind-mounted (see test-container.sh): no stale files, no host permission
+# dependency.
+source "${SCRIPT_DIR}/lib/test-container.sh"
+run_in_test_container "${IMAGE}" \
   --network "${NETWORK}" \
   --add-host=host.docker.internal:host-gateway \
-  -v "${PROJECT_DIR}:/test" \
-  -w /test \
   -e "ZOP_TEST_LLM_URL=${LLM_URL}" \
   -e "ZOP_TEST_MODEL=${TEST_MODEL}" \
-  "${IMAGE}" \
+  -- \
   go test -tags "whisper tts" -count=1 -run 'Integration|LLM|Provider' -v ./...
 
 echo ""

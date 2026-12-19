@@ -92,13 +92,19 @@ bash "${SCRIPT_DIR}/lib/check-vendored-trees.sh" "${PROJECT_DIR}" || exit 1
 # Build test image (skip TTS CGO since sherpa-onnx libs aren't needed for web UI tests)
 $DOCKER build --target test -t "${IMAGE}" --build-arg BUILD_TAGS="" "${PROJECT_DIR}"
 
-# Start zop web server on the shared network
+# Start zop web server on the shared network. The config is copied in through
+# a docker volume seeded from stdin, not a bind mount (colima served stale
+# bind-mounted files).
 echo "Starting zop web server..."
+$DOCKER volume rm zop-e2e-server-config >/dev/null 2>&1 || true
+$DOCKER volume create zop-e2e-server-config >/dev/null
+$DOCKER run --rm -i -v zop-e2e-server-config:/cfg --entrypoint sh "${IMAGE}" \
+  -c 'cat > /cfg/config.toml' < "${PROJECT_DIR}/playwright-tests/test-config.toml"
 $DOCKER run -d --rm \
   --name zop-e2e-server \
   --network "${NETWORK}" \
   -p "${HOST_PORT}:8080" \
-  -v "${PROJECT_DIR}/playwright-tests/test-config.toml:/root/.config/zop/config.toml:rw" \
+  -v zop-e2e-server-config:/root/.config/zop \
   -e ZOP_TEST_API_KEY=na \
   "${IMAGE}" \
   /usr/local/bin/zop web --addr :8080

@@ -70,14 +70,15 @@ $DOCKER build --target test --build-arg BUILD_TAGS="${TAGS}" -t "${IMAGE}" . || 
 }
 echo ""
 
+# Source streamed in on stdin, never bind-mounted (see test-container.sh).
+source "${SCRIPT_DIR}/lib/test-container.sh"
+
 # ── Pass 1: Unit Tests ──
 echo "=== Pass 1: Unit Tests ==="
-if $DOCKER run --rm \
+if run_in_test_container "${IMAGE}" \
     --cap-drop ALL --security-opt no-new-privileges:true \
-    -v "${PROJECT_DIR}:/test" \
-    -w /test \
     -e TEST_ARGS="${TEST_ARGS}" \
-    "${IMAGE}" \
+    -- \
     sh -c 'go test -tags "$BUILD_TAGS" -count=1 $TEST_ARGS ./...'; then
   check_pass "Unit tests"
 else
@@ -95,16 +96,14 @@ fi
 
 if $LLM_REACHABLE; then
   echo "LLM available at ${LLM_URL}"
-  if $DOCKER run --rm \
+  if run_in_test_container "${IMAGE}" \
       --network "${NETWORK}" \
       --add-host=host.docker.internal:host-gateway \
-      -v "${PROJECT_DIR}:/test" \
-      -w /test \
       -e ZOP_TEST_LLM_URL="${LLM_URL}" \
       -e ZOP_TEST_MODEL="${TEST_MODEL}" \
       -e TEST_ARGS="${TEST_ARGS}" \
       -e TEST_RUN='Integration|LLM|Provider' \
-      "${IMAGE}" \
+      -- \
       sh -c 'go test -tags "$BUILD_TAGS" -count=1 $TEST_ARGS -run "$TEST_RUN" -v ./...'; then
     check_pass "Integration tests"
   else
