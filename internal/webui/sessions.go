@@ -17,6 +17,7 @@ import (
 	zopapp "github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/chat"
 	"github.com/peterwwillis/zop/internal/fsutil"
+	"github.com/peterwwillis/zop/internal/provider"
 )
 
 // FolderStore maps session names to folder names, namespaced per web user
@@ -374,6 +375,50 @@ func writeSessionErr(w http.ResponseWriter, err error) {
 	}
 }
 
+// hasConversation reports whether msgs holds a real turn (a user or assistant
+// message). A session with none has nothing to persist: only the rebuilt
+// system prefix is in memory.
+func hasConversation(msgs []provider.Message) bool {
+	for _, m := range msgs {
+		if m.Role == "user" || m.Role == "assistant" {
+			return true
+		}
+	}
+	return false
+}
+
+// discardEmptySession drops the folder entry of a session the user is
+// leaving when it was never given a message and has no transcript on disk.
+//
+// A chat created from a folder is filed as soon as it exists, before any
+// transcript is written (an empty chat must not leave a session file behind).
+// Without this cleanup every abandoned chat stayed as an empty row in its
+// folder, and each "New chat" added another one.
+func (s *Server) discardEmptySession(uc *userController, user, leaving string) {
+	if user == "" || leaving == "" {
+		return
+	}
+	if s.folderStore.GetFolder(user, leaving) == "" {
+		return
+	}
+	if hasConversation(uc.ctrl.Messages()) {
+		return
+	}
+	// A transcript on disk is a real session, not an abandoned new chat.
+	sessions, err := uc.ctrl.ListSessions()
+	if err != nil {
+		return
+	}
+	for _, name := range sessions {
+		if name == leaving {
+			return
+		}
+	}
+	if err := s.folderStore.SetFolder(user, leaving, ""); err != nil {
+		log.Printf("[webui] failed to drop empty session %q from its folder: %v", leaving, err)
+	}
+}
+
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -463,6 +508,12 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 	if !validateSessionName(w, req.Name) {
 		return
 	}
+	user := s.usernameFromRequest(r)
+	// Starting another chat abandons the current one if it was never used.
+	current := uc.ctrl.CurrentSession()
+	if uc.ctrl.ResolveSessionName(req.Name) != current {
+		s.discardEmptySession(uc, user, current)
+	}
 	if err := uc.ctrl.SwitchSession(req.Name); err != nil {
 		writeSessionErr(w, err)
 		return
@@ -470,9 +521,13 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 	// Everything below uses the stored (agent-suffixed) name: the same name
 	// the session file and the sidebar list use.
 	stored := uc.ctrl.CurrentSession()
-	user := s.usernameFromRequest(r)
 	if req.Folder != "" {
-		_ = s.folderStore.SetFolder(user, stored, req.Folder)
+		// Persist the folder assignment so the new chat is grouped under that
+		// folder at once and after a reload/controller rebuild.
+		if err := s.folderStore.SetFolder(user, stored, req.Folder); err != nil {
+			writeInternalError(w, "set session folder", err)
+			return
+		}
 	}
 	s.rememberLastSession(user, stored)
 	writeJSON(w, map[string]string{"status": "ok", "session": stored})
@@ -498,12 +553,17 @@ func (s *Server) handleSessionSwitch(w http.ResponseWriter, r *http.Request) {
 		writeUserErr(w, r, err)
 		return
 	}
+	user := s.usernameFromRequest(r)
+	current := uc.ctrl.CurrentSession()
+	if uc.ctrl.ResolveSessionName(name) != current {
+		s.discardEmptySession(uc, user, current)
+	}
 	if err := uc.ctrl.SwitchSession(name); err != nil {
 		writeSessionErr(w, err)
 		return
 	}
 	stored := uc.ctrl.CurrentSession()
-	s.rememberLastSession(s.usernameFromRequest(r), stored)
+	s.rememberLastSession(user, stored)
 	writeJSON(w, map[string]string{"status": "ok", "session": stored})
 }
 

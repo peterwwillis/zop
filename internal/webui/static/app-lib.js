@@ -230,6 +230,29 @@
     }
   }
 
+  // nextSessionName picks a session name that does not clash with an existing
+  // one. It tries base, then base-2, base-3, ... A candidate counts as taken
+  // when it is listed itself or when a listed name is its agent-suffixed form
+  // ("chat" would be stored as "chat-default", so an existing "chat-default"
+  // means "chat" is taken). Without the suffix check, creating a chat in a
+  // folder could switch to — and re-file — an existing transcript.
+  function nextSessionName(existing, base) {
+    const taken = new Set((Array.isArray(existing) ? existing : []).map(String));
+    const name = String(base === null || base === undefined || base === '' ? 'chat' : base);
+    const isTaken = (candidate) => {
+      for (const entry of taken) {
+        if (entry === candidate || entry.startsWith(candidate + '-')) return true;
+      }
+      return false;
+    };
+    if (!isTaken(name)) return name;
+    for (let i = 2; i < 10000; i++) {
+      const candidate = name + '-' + i;
+      if (!isTaken(candidate)) return candidate;
+    }
+    return name + '-' + Date.now();
+  }
+
   // providerOptions builds the option values for an agent's provider dropdown.
   // Configured providers are sorted and deduplicated. A non-empty current
   // value that is not configured is appended so an existing unknown provider
@@ -449,6 +472,7 @@
     splitTextForSpeech,
     createSSEParser,
     performSessionMove,
+    nextSessionName,
     providerOptions,
     modelOptions,
     populateSelect,

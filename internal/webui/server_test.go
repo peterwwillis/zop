@@ -69,6 +69,13 @@ func newTestServer(t *testing.T) *Server {
 	srv, err := NewServer(":0", ctrl, nil)
 	require.NoError(t, err)
 	srv.userStore = userStore
+	// Keep the folder and last-session stores per test too: the default paths
+	// live in the real user config directory, so one test's folders and
+	// remembered session leaked into the next.
+	srv.folderStore, err = newFolderStore(filepath.Join(t.TempDir(), "folders.json"))
+	require.NoError(t, err)
+	srv.lastSessionStore, err = newLastSessionStore(filepath.Join(t.TempDir(), "last_session.json"))
+	require.NoError(t, err)
 	return srv
 }
 
@@ -795,27 +802,22 @@ func TestRecoverMiddlewareReturns500AndLogsStack(t *testing.T) {
 func TestChatClearDoesNotLoseSession(t *testing.T) {
 	srv := newTestServer(t)
 	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+	ctrl.SetProvider(&streamingMockProvider{content: "answer"})
 
-	// Create a named session
-	body, _ := json.Marshal(map[string]string{"name": "my-session"})
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
-	req.AddCookie(cookie)
-	srv.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
+	// Create a named session with a conversation: a chat that was never given
+	// a message has no transcript to keep (see the abandoned-chat test in
+	// folder_session_test.go).
+	createSession(t, srv, cookie, "my-session")
+	_, err := ctrl.SendPrompt(context.Background(), "remember this", nil)
+	require.NoError(t, err)
 
 	// Clear chat (should not lose the session file)
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/chat/clear", nil)
-	req.AddCookie(cookie)
-	srv.ServeHTTP(rec, req)
+	rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/chat/clear", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	// Verify the session still exists in the list
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
-	req.AddCookie(cookie)
-	srv.ServeHTTP(rec, req)
+	rec = sessionRequest(t, srv, cookie, http.MethodGet, "/api/sessions", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	var resp map[string]interface{}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))

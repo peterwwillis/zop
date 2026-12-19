@@ -23,6 +23,17 @@
       const setStatus = ctx.util.setStatus;
       const apiError = ctx.util.apiError;
 
+      // Folder selection: the folder that the next new chat belongs to.
+      // Clicking a folder name selects it (click again to deselect); the main
+      // new-chat button then creates the chat in that folder.
+      let selectedFolder = '';
+      // Last rendered listing, kept so selecting a folder can repaint without
+      // a round trip, and the known session names so a new chat never reuses
+      // an existing one.
+      let lastFolders = [];
+      let lastCurrent = '';
+      let knownSessionNames = [];
+
       // Sessions
       async function load() {
         try {
@@ -32,23 +43,50 @@
             return;
           }
           const data = await res.json();
-          renderSessions(data.folders || [], data.current || '');
+          const folders = data.folders || [];
+          const names = new Set(data.sessions || []);
+          folders.forEach(f => (f.sessions || []).forEach(sess => names.add(sess)));
+          knownSessionNames = Array.from(names);
+          renderSessions(folders, data.current || '');
         } catch (e) {
           console.error('loadSessions', e);
         }
       }
 
       function renderSessions(folders, current) {
+        lastFolders = folders;
+        lastCurrent = current;
         dom.folderList.innerHTML = '';
         const allFolders = folders.map(f => f.name).filter(Boolean);
+        if (selectedFolder && !allFolders.includes(selectedFolder)) {
+          selectedFolder = '';
+        }
         folders.forEach(folder => {
           const folderEl = document.createElement('div');
           folderEl.className = 'folder';
           if (folder.name) {
+            if (folder.name === selectedFolder) folderEl.classList.add('selected');
+            const header = document.createElement('div');
+            header.className = 'folder-header';
             const nameEl = document.createElement('div');
             nameEl.className = 'folder-name';
             nameEl.textContent = folder.name;
-            folderEl.appendChild(nameEl);
+            nameEl.title = folder.name === selectedFolder
+              ? 'Selected for new chats (click to deselect)'
+              : 'Select this folder for new chats';
+            nameEl.addEventListener('click', () => selectFolder(folder.name));
+            header.appendChild(nameEl);
+            const addBtn = document.createElement('button');
+            addBtn.className = 'folder-add';
+            addBtn.textContent = '+ Chat';
+            addBtn.title = 'New chat in ' + folder.name;
+            addBtn.setAttribute('aria-label', 'New chat in ' + folder.name);
+            addBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              newChatInFolder(folder.name);
+            });
+            header.appendChild(addBtn);
+            folderEl.appendChild(header);
           }
           (folder.sessions || []).forEach(sess => {
             const item = document.createElement('div');
@@ -91,6 +129,45 @@
           });
           dom.folderList.appendChild(folderEl);
         });
+      }
+
+      // selectFolder toggles the folder the main new-chat button targets.
+      function selectFolder(name) {
+        selectedFolder = selectedFolder === name ? '' : name;
+        renderSessions(lastFolders, lastCurrent);
+      }
+
+      // newChatInFolder starts a new chat that belongs to the folder. The
+      // server records the folder assignment for the new session (POST
+      // /api/sessions with a folder), so the sidebar groups it under the
+      // folder at once and after a reload. No session file is written yet:
+      // an empty chat leaves nothing on disk until a message is sent.
+      async function newChatInFolder(name) {
+        if (ctx.chat.isSending()) {
+          setStatus('Wait for the current response', 'idle');
+          return;
+        }
+        try {
+          setStatus('Creating chat...', 'busy');
+          const sessionName = lib.nextSessionName(knownSessionNames, 'chat');
+          const res = await fetch('/api/sessions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: sessionName, folder: name })
+          });
+          if (!res.ok) {
+            throw new Error(await apiError(res, 'Failed to create chat'));
+          }
+          const data = await res.json();
+          setStatus('Ready', 'idle');
+          selectedFolder = name;
+          ctx.chat.clearMessages();
+          dom.chatTitle.value = data.session || sessionName;
+          load();
+        } catch (e) {
+          console.error('new chat in folder', e);
+          setStatus('Error creating chat: ' + e.message, 'error');
+        }
       }
 
       async function moveSessionToFolder(session, folders) {
@@ -248,14 +325,22 @@
           setStatus('Wait for the current response', 'idle');
           return;
         }
+        // A selected folder owns the next new chat.
+        if (selectedFolder) {
+          await newChatInFolder(selectedFolder);
+          return;
+        }
         await fetch('/api/chat/clear', { method: 'POST' });
         ctx.chat.clearMessages();
         dom.chatTitle.value = 'New chat';
+        load();
       });
 
       return {
         load,
         renderSessions,
+        selectFolder,
+        newChatInFolder,
         moveSessionToFolder,
         deleteSession,
         switchSession,

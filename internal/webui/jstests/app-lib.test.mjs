@@ -20,6 +20,7 @@ const {
   splitTextForSpeech,
   createSSEParser,
   performSessionMove,
+  nextSessionName,
   providerOptions,
   modelOptions,
   populateSelect,
@@ -385,6 +386,29 @@ test('performSessionMove falls back to the step description without a server mes
     () => performSessionMove('chat1', 'none', { fetch: g.impl }),
     /Move failed \(503\)/
   );
+});
+
+// ── nextSessionName ───────────────────────────────────────────────────────
+
+test('nextSessionName returns the base name when nothing clashes', () => {
+  assert.equal(nextSessionName([], 'chat'), 'chat');
+  assert.equal(nextSessionName(['other-default', 'work-2-default'], 'chat'), 'chat');
+  assert.equal(nextSessionName(undefined, 'chat'), 'chat');
+  assert.equal(nextSessionName(null, ''), 'chat');
+});
+
+test('nextSessionName skips an agent-suffixed form of the base name', () => {
+  // A chat named "chat" is stored as "chat-default"; picking "chat" again
+  // would switch to (and re-file) that existing transcript.
+  assert.equal(nextSessionName(['chat-default'], 'chat'), 'chat-2');
+  assert.equal(nextSessionName(['chat-default', 'chat-2-default'], 'chat'), 'chat-3');
+});
+
+test('nextSessionName never returns a listed name', () => {
+  const existing = ['chat', 'chat-2', 'chat-3'];
+  const name = nextSessionName(existing, 'chat');
+  assert.ok(!existing.includes(name), name + ' must not clash');
+  assert.equal(name, 'chat-4');
 });
 
 // ── providerOptions ───────────────────────────────────────────────────────

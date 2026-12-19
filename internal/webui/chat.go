@@ -235,18 +235,28 @@ func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
 		writeUserErr(w, r, err)
 		return
 	}
-	// Save current messages before clearing
-	if err := uc.ctrl.SaveCurrentSession(); err != nil {
-		log.Printf("[webui] failed to save session before clear: %v", err)
+	user := s.usernameFromRequest(r)
+	current := uc.ctrl.CurrentSession()
+	// Save the conversation before clearing, but never write an empty
+	// transcript: a chat that was created (or switched to) and never given a
+	// message has nothing to keep, and saving it left an empty session file
+	// behind in the session list.
+	if hasConversation(uc.ctrl.Messages()) {
+		if err := uc.ctrl.SaveCurrentSession(); err != nil {
+			log.Printf("[webui] failed to save session before clear: %v", err)
+		}
 	}
 	if err := uc.ctrl.ResetSession(); err != nil {
 		writeSessionErr(w, err)
 		return
 	}
+	// Starting a new chat leaves the previous one: drop it from its folder if
+	// it was never used.
+	s.discardEmptySession(uc, user, current)
 	// Record the fresh session: without this the previous (cleared) session
 	// stayed remembered and the next controller rebuild restored it, bringing
 	// the cleared conversation back.
-	s.rememberLastSession(s.usernameFromRequest(r), uc.ctrl.CurrentSession())
+	s.rememberLastSession(user, uc.ctrl.CurrentSession())
 	writeJSON(w, map[string]string{"status": "ok", "session": uc.ctrl.CurrentSession()})
 }
 

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { commitTitle, persistSession, sessionActionButtons } from '../fixtures';
+import { commitTitle, persistSession, sessionActionButtons, waitForAppReady } from '../fixtures';
 
 test.beforeEach(async ({ page }) => {
   // Auth comes from the shared storageState (see auth.setup.ts); logging in
@@ -54,4 +54,63 @@ test('move session to folder via prompt', async ({ page }) => {
   ).toBeVisible({ timeout: 10000 });
 
   await page.screenshot({ path: './screenshots/folders-move--session-moved.png', fullPage: true });
+});
+
+// Regression for ding-3e98fc83: a chat created from a folder must belong to
+// that folder — in the sidebar at once, after a message, and after a reload
+// (which rebuilds the server-side controller from disk).
+test('add chat from a folder keeps the session in that folder after reload', async ({ page, context }) => {
+  await waitForAppReady(page);
+  const folder = 'add-chat-folder';
+
+  page.once('dialog', async (dialog) => {
+    expect(dialog.type()).toBe('prompt');
+    await dialog.accept(folder);
+  });
+  await page.click('#new-folder-btn');
+
+  const folderRow = page.locator(`.folder:has(.folder-name:has-text("${folder}"))`);
+  await expect(folderRow.locator('.folder-name')).toBeVisible({ timeout: 10000 });
+
+  // Each folder carries its own Add chat control.
+  const addBtn = folderRow.locator('.folder-add');
+  await expect(addBtn).toBeVisible();
+
+  const created = page.waitForResponse(
+    r => r.request().method() === 'POST' && r.url().endsWith('/api/sessions')
+  );
+  await addBtn.click();
+  const resp = await created;
+  expect(resp.status()).toBe(200);
+  const sessionName = (await resp.json()).session;
+  expect(sessionName).toBeTruthy();
+
+  // The new chat is listed under the folder, and is the active chat.
+  await expect(folderRow.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible({ timeout: 10000 });
+  expect(await page.locator('#chat-title').inputValue()).toBe(sessionName);
+
+  // Give the chat a transcript so it is a real session file on disk.
+  await persistSession(page);
+  await expect(folderRow.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible({ timeout: 10000 });
+
+  await page.screenshot({ path: './screenshots/folders-add-chat--in-folder.png', fullPage: true });
+
+  // --- Reload with a fresh server-side controller ---
+  await context.clearCookies();
+  await page.reload();
+  await page.fill('#login-pass', 'e2e-test-password!2025');
+  await page.click('#login-form button[type="submit"]');
+  await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
+  await waitForAppReady(page);
+
+  const reloadedFolder = page.locator(`.folder:has(.folder-name:has-text("${folder}"))`);
+  await expect(reloadedFolder.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible({ timeout: 10000 });
+  // Only under the folder, never duplicated in the ungrouped bucket at the bottom.
+  const ungroupedMatch = page
+    .locator('.folder')
+    .filter({ hasNot: page.locator('.folder-name') })
+    .locator(`.chat-item:has-text("${sessionName}")`);
+  await expect(ungroupedMatch).toHaveCount(0);
+
+  await page.screenshot({ path: './screenshots/folders-add-chat--after-reload.png', fullPage: true });
 });

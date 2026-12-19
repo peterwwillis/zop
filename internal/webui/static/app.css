@@ -118,7 +118,37 @@ html, body { height: 100%; font-family: system-ui, -apple-system, sans-serif; ba
 }
 #folder-list { flex: 1; overflow-y: auto; padding: 8px; }
 .folder { margin-bottom: 8px; }
-.folder-name { font-weight: 600; padding: 4px 8px; cursor: pointer; }
+.folder-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.folder-name {
+  font-weight: 600;
+  padding: 4px 8px;
+  cursor: pointer;
+  border-radius: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folder-name:hover { background: var(--hover); }
+.folder.selected .folder-name { background: var(--hover); color: var(--accent); }
+.folder-add {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  cursor: pointer;
+  color: var(--fg);
+  font-size: 0.7rem;
+  white-space: nowrap;
+  opacity: 0.75;
+}
+.folder-add:hover { opacity: 1; }
 .chat-item {
   padding: 6px 12px;
   border-radius: 4px;
