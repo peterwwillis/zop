@@ -230,6 +230,30 @@
     }
   }
 
+  // providerOptions builds the option values for an agent's provider dropdown.
+  // Configured providers are sorted and deduplicated. A non-empty current
+  // value that is not configured is appended so an existing unknown provider
+  // stays visible and selected instead of silently changing to the first
+  // option. An empty current value keeps an empty choice first so a new agent
+  // does not silently acquire the first configured provider.
+  function providerOptions(providers, current) {
+    const names = [];
+    function add(value) {
+      const name = value === null || value === undefined ? '' : String(value);
+      if (name && !names.includes(name)) names.push(name);
+    }
+    if (Array.isArray(providers)) {
+      providers.forEach(add);
+    } else if (providers && typeof providers === 'object') {
+      Object.keys(providers).forEach(add);
+    }
+    names.sort();
+    const cur = current === null || current === undefined ? '' : String(current);
+    if (cur === '') return ['', ...names];
+    if (!names.includes(cur)) names.push(cur);
+    return names;
+  }
+
   // populateSelect fills a <select> and restores the selection: an explicit
   // selection wins, otherwise the previous value is kept if still present.
   function populateSelect(select, items, selected) {
@@ -286,6 +310,7 @@
     splitTextForSpeech,
     createSSEParser,
     performSessionMove,
+    providerOptions,
     populateSelect,
     formatUsage,
     detectedModelIds,

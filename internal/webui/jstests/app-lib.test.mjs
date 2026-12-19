@@ -20,6 +20,7 @@ const {
   splitTextForSpeech,
   createSSEParser,
   performSessionMove,
+  providerOptions,
   populateSelect,
   formatUsage,
   detectedModelIds,
@@ -383,6 +384,39 @@ test('performSessionMove falls back to the step description without a server mes
   );
 });
 
+// ── providerOptions ───────────────────────────────────────────────────────
+
+test('providerOptions lists configured provider names sorted', () => {
+  assert.deepEqual(
+    providerOptions({ zeta: {}, alpha: {}, middle: {} }, 'alpha'),
+    ['alpha', 'middle', 'zeta']
+  );
+  assert.deepEqual(providerOptions(['b', 'a', 'b'], 'a'), ['a', 'b']);
+});
+
+test('providerOptions keeps an unknown current provider visible and last', () => {
+  assert.deepEqual(
+    providerOptions({ llamaswap: {}, openai: {} }, 'ghost'),
+    ['llamaswap', 'openai', 'ghost']
+  );
+  // A configured current value is not appended twice.
+  assert.deepEqual(
+    providerOptions({ llamaswap: {}, openai: {} }, 'openai'),
+    ['llamaswap', 'openai']
+  );
+});
+
+test('providerOptions keeps an empty choice for an unset current provider', () => {
+  assert.deepEqual(providerOptions({ llamaswap: {} }, ''), ['', 'llamaswap']);
+  assert.deepEqual(providerOptions({ llamaswap: {} }, undefined), ['', 'llamaswap']);
+});
+
+test('providerOptions tolerates missing providers and odd values', () => {
+  assert.deepEqual(providerOptions(undefined, 'ghost'), ['ghost']);
+  assert.deepEqual(providerOptions(null, null), ['']);
+  assert.deepEqual(providerOptions({ a: {}, '': {}, b: {} }, ''), ['', 'a', 'b']);
+});
+
 // ── populateSelect ────────────────────────────────────────────────────────
 
 test('populateSelect fills options and selects the requested item', () => {
@@ -458,8 +492,8 @@ test('app-lib.js exports window.ZopLib in a browser-shaped context', () => {
   vm.runInNewContext(src, sandbox);
   assert.equal(typeof sandbox.ZopLib, 'object');
   for (const name of ['escapeHtml', 'renderMarkdown', 'formatAssistantText',
-    'splitTextForSpeech', 'createSSEParser', 'performSessionMove', 'populateSelect',
-    'detectedModelIds', 'renderDetectedModels']) {
+    'splitTextForSpeech', 'createSSEParser', 'performSessionMove', 'providerOptions',
+    'populateSelect', 'detectedModelIds', 'renderDetectedModels']) {
     assert.equal(typeof sandbox.ZopLib[name], 'function', name + ' missing from window.ZopLib');
   }
   assert.ok(!('ZopLib' in globalThis), 'loading in the browser context must not leak into the test global');

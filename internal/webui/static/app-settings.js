@@ -170,6 +170,29 @@
         el.style.display = html ? '' : 'none';
       }
 
+      function labelProviderSelect(select) {
+        Array.prototype.forEach.call(select.options || [], opt => {
+          if (opt.value === '') opt.textContent = '(none)';
+        });
+      }
+
+      function fillProviderSelect(select, current) {
+        const value = current === null || current === undefined ? '' : String(current);
+        lib.populateSelect(select, lib.providerOptions(fullConfig.providers, value), value);
+        labelProviderSelect(select);
+      }
+
+      // Refresh agent provider dropdowns in place when a provider is added or
+      // deleted in the Providers panel. Re-rendering the agents editor would
+      // discard unsaved edits in its open inputs.
+      function refreshAgentProviderSelects() {
+        const container = document.getElementById('agents-editor');
+        if (!container) return;
+        container.querySelectorAll('select[data-field="provider"]').forEach(select => {
+          fillProviderSelect(select, select.value);
+        });
+      }
+
       function renderMapEditor(containerId, data, defaults) {
         const container = document.getElementById(containerId);
         if (!container) return;
@@ -183,6 +206,7 @@
           if (name) {
             data[name] = JSON.parse(JSON.stringify(defaults));
             renderMapEditor(containerId, data, defaults);
+            if (containerId === 'providers-editor') refreshAgentProviderSelects();
           }
         });
         container.appendChild(addBtn);
@@ -228,6 +252,7 @@
             if (confirm(`Delete "${name}"?`)) {
               delete data[name];
               renderMapEditor(containerId, data, defaults);
+              if (containerId === 'providers-editor') refreshAgentProviderSelects();
             }
           });
           header.appendChild(delBtn);
@@ -246,7 +271,11 @@
             fieldEl.appendChild(label);
 
             let input;
-            if (typeof defaultVal === 'boolean') {
+            if (containerId === 'agents-editor' && field === 'provider') {
+              input = document.createElement('select');
+              input.dataset.field = field;
+              fillProviderSelect(input, val);
+            } else if (typeof defaultVal === 'boolean') {
               input = document.createElement('input');
               input.type = 'checkbox';
               input.checked = !!val;
