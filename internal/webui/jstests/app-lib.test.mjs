@@ -21,6 +21,7 @@ const {
   createSSEParser,
   performSessionMove,
   providerOptions,
+  modelOptions,
   populateSelect,
   formatUsage,
   detectedModelIds,
@@ -415,6 +416,78 @@ test('providerOptions tolerates missing providers and odd values', () => {
   assert.deepEqual(providerOptions(undefined, 'ghost'), ['ghost']);
   assert.deepEqual(providerOptions(null, null), ['']);
   assert.deepEqual(providerOptions({ a: {}, '': {}, b: {} }, ''), ['', 'a', 'b']);
+});
+
+// ── modelOptions ──────────────────────────────────────────────────────────
+
+test('modelOptions lists configured models for the provider sorted', () => {
+  const models = {
+    gpt4o: { model_id: 'gpt-4o', provider: 'openai' },
+    claude: { model_id: 'claude-3-5-sonnet', provider: 'anthropic' },
+    gpt35: { model_id: 'gpt-3.5-turbo', provider: 'openai' }
+  };
+  // Models tagged for another provider are excluded; the option values are
+  // the config entry names the agent's model field refers to.
+  assert.deepEqual(modelOptions(models, {}, 'openai', 'gpt4o'), ['gpt35', 'gpt4o']);
+});
+
+test('modelOptions includes untagged manual models for any provider', () => {
+  // Manually configured [models] entries usually carry no provider tag and
+  // are global, so they are offered for the selected provider.
+  const models = {
+    mock: { model_id: 'mock-model' },
+    other: { model_id: 'other-model', provider: 'elsewhere' }
+  };
+  assert.deepEqual(modelOptions(models, {}, 'llamaswap', ''), ['', 'mock']);
+});
+
+test('modelOptions adds detected provider models deduplicated and sorted', () => {
+  const models = {
+    mock: { model_id: 'mock-model', provider: 'llamaswap' }
+  };
+  const providerModels = {
+    llamaswap: [{ id: 'mock-model' }, { id: 'zeta-model' }, 'alpha-model', { name: 'named-model' }],
+    openai: [{ id: 'gpt-4o' }]
+  };
+  assert.deepEqual(
+    modelOptions(models, providerModels, 'llamaswap', 'mock'),
+    ['alpha-model', 'mock', 'mock-model', 'named-model', 'zeta-model']
+  );
+  // Another provider's detected models are not offered, and models tagged for
+  // a different provider are excluded too.
+  assert.deepEqual(
+    modelOptions(models, providerModels, 'openai', ''),
+    ['', 'gpt-4o']
+  );
+});
+
+test('modelOptions keeps an unknown current model visible and last', () => {
+  const models = { mock: { model_id: 'mock-model', provider: 'llamaswap' } };
+  assert.deepEqual(
+    modelOptions(models, { llamaswap: ['alpha'] }, 'llamaswap', 'manual-value'),
+    ['alpha', 'mock', 'manual-value']
+  );
+  // A known current value is not appended twice.
+  assert.deepEqual(
+    modelOptions(models, { llamaswap: ['alpha'] }, 'llamaswap', 'alpha'),
+    ['alpha', 'mock']
+  );
+});
+
+test('modelOptions returns an empty placeholder when nothing is known', () => {
+  assert.deepEqual(modelOptions({}, {}, 'llamaswap', ''), ['']);
+  assert.deepEqual(modelOptions({}, {}, '', ''), ['']);
+  // An existing manual value survives even when no model list is known.
+  assert.deepEqual(modelOptions({}, {}, 'llamaswap', 'manual-value'), ['manual-value']);
+  // With no provider selected, even detected models are not offered.
+  assert.deepEqual(modelOptions({ mock: {} }, { llamaswap: ['alpha'] }, '', ''), ['']);
+});
+
+test('modelOptions tolerates missing inputs and odd values', () => {
+  assert.deepEqual(modelOptions(undefined, undefined, 'p', ''), ['']);
+  assert.deepEqual(modelOptions(null, null, null, null), ['']);
+  assert.deepEqual(modelOptions({ '': {}, a: { provider: 'p' } }, { p: null }, 'p', undefined), ['', 'a']);
+  assert.deepEqual(modelOptions({ a: { provider: 'p' } }, { p: 'str' }, 'p', 'x'), ['a', 'x']);
 });
 
 // ── populateSelect ────────────────────────────────────────────────────────

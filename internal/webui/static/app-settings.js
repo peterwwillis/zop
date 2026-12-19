@@ -182,6 +182,33 @@
         labelProviderSelect(select);
       }
 
+      // fillModelSelect lists the models known for the agent's provider: the
+      // configured [models] entries plus the detected provider_models. The
+      // empty option is labelled so an agent with no known models still shows
+      // a usable placeholder instead of an empty select.
+      function fillModelSelect(select, provider, current) {
+        const value = current === null || current === undefined ? '' : String(current);
+        const items = lib.modelOptions(fullConfig.models || {}, providerModels, provider, value);
+        lib.populateSelect(select, items, value);
+        const emptyLabel = items.length === 1 ? '(no models known)' : '(none)';
+        Array.prototype.forEach.call(select.options || [], opt => {
+          if (opt.value === '') opt.textContent = emptyLabel;
+        });
+      }
+
+      // Refresh agent model dropdowns in place when the models known for a
+      // provider change (Load models), keeping each agent's own provider.
+      function refreshAgentModelSelects(provider) {
+        const container = document.getElementById('agents-editor');
+        if (!container) return;
+        container.querySelectorAll('select[data-field="provider"]').forEach(provSelect => {
+          if (provider !== undefined && provSelect.value !== provider) return;
+          const body = provSelect.closest && provSelect.closest('.config-section-body');
+          const modelSelect = body && body.querySelector('select[data-field="model"]');
+          if (modelSelect) fillModelSelect(modelSelect, provSelect.value, modelSelect.value);
+        });
+      }
+
       // Refresh agent provider dropdowns in place when a provider is added or
       // deleted in the Providers panel. Re-rendering the agents editor would
       // discard unsaved edits in its open inputs.
@@ -231,6 +258,7 @@
               if (Array.isArray(models)) {
                 providerModels[name] = models;
                 paintDetectedModels(detectedEl, models);
+                refreshAgentModelSelects(name);
               }
             });
             header.appendChild(loadBtn);
@@ -275,6 +303,17 @@
               input = document.createElement('select');
               input.dataset.field = field;
               fillProviderSelect(input, val);
+              // Changing the provider must refresh the model options in the
+              // same agent section (the model select is added after this one).
+              input.addEventListener('change', () => {
+                const bodyEl = input.closest && input.closest('.config-section-body');
+                const modelSelect = bodyEl && bodyEl.querySelector('select[data-field="model"]');
+                if (modelSelect) fillModelSelect(modelSelect, input.value, modelSelect.value);
+              });
+            } else if (containerId === 'agents-editor' && field === 'model') {
+              input = document.createElement('select');
+              input.dataset.field = field;
+              fillModelSelect(input, fields.provider, val);
             } else if (typeof defaultVal === 'boolean') {
               input = document.createElement('input');
               input.type = 'checkbox';

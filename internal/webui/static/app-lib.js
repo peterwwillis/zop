@@ -254,6 +254,45 @@
     return names;
   }
 
+  // modelOptions builds the option values for an agent's model dropdown for
+  // the selected provider. Configured [models] entries that belong to that
+  // provider (tagged with its name) or to no provider (global manual entries)
+  // are listed by their config name, which is what agent.model refers to.
+  // Detected models stored for the provider (provider_models from
+  // /api/config/full) are listed by model id. Entries tagged for a different
+  // provider are excluded. The result is sorted and deduplicated; an unknown
+  // current value is appended so an existing manual value stays selectable,
+  // and an empty current value keeps an empty leading choice. With nothing
+  // known the result is just [''] so the select shows a placeholder instead of
+  // no options at all.
+  function modelOptions(models, providerModels, provider, current) {
+    const names = [];
+    function add(value) {
+      const name = value === null || value === undefined ? '' : String(value).trim();
+      if (name && !names.includes(name)) names.push(name);
+    }
+    const prov = provider === null || provider === undefined ? '' : String(provider).trim();
+    if (prov) {
+      if (models && typeof models === 'object') {
+        Object.keys(models).forEach(name => {
+          const entry = models[name] || {};
+          const tag = entry.provider === null || entry.provider === undefined
+            ? '' : String(entry.provider).trim();
+          if (tag && tag !== prov) return;
+          add(name);
+        });
+      }
+      if (providerModels && typeof providerModels === 'object') {
+        detectedModelIds(providerModels[prov]).forEach(add);
+      }
+    }
+    names.sort();
+    const cur = current === null || current === undefined ? '' : String(current).trim();
+    if (cur === '') return ['', ...names];
+    if (!names.includes(cur)) names.push(cur);
+    return names;
+  }
+
   // populateSelect fills a <select> and restores the selection: an explicit
   // selection wins, otherwise the previous value is kept if still present.
   function populateSelect(select, items, selected) {
@@ -311,6 +350,7 @@
     createSSEParser,
     performSessionMove,
     providerOptions,
+    modelOptions,
     populateSelect,
     formatUsage,
     detectedModelIds,
