@@ -20,7 +20,7 @@
     init(ctx) {
       const dom = ctx.dom;
 
-      let pendingLogin = null; // {username, password} awaiting forced password change
+      let pendingLogin = null; // {password} awaiting forced password change
 
       function showApp() {
         dom.loginScreen.classList.add('hidden');
@@ -42,22 +42,21 @@
       dom.loginForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         dom.loginError.textContent = '';
-        const username = dom.loginUser.value;
         const password = dom.loginPass.value;
         try {
           const res = await fetch('/api/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, password })
+            body: JSON.stringify({ password })
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             throw new Error(data.error || 'Login failed');
           }
           if (data.must_change_password) {
-            // Keep the credentials for the change-password call; the server
+            // Keep the password for the change-password call; the server
             // blocks all other API endpoints until the password is updated.
-            pendingLogin = { username, password };
+            pendingLogin = { password };
             dom.loginForm.classList.add('hidden');
             dom.changePasswordForm.classList.remove('hidden');
             return;

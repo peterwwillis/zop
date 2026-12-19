@@ -24,7 +24,6 @@ async function apiTTS(page: Page, text: string) {
 
 test('TTS diagnostic: stream response headers and data integrity', async ({ page }) => {
   await page.goto('/');
-  await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.locator('#login-form button[type="submit"]').click();
   await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });
@@ -99,7 +98,6 @@ test('TTS diagnostic: stream response headers and data integrity', async ({ page
 
 test('TTS stream: multiple text lengths produce valid OGG data', async ({ page }) => {
   await page.goto('/');
-  await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.locator('#login-form button[type="submit"]').click();
   await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });
@@ -129,7 +127,6 @@ test('TTS stream: long text completes without data loss', async ({ page }) => {
   // Regression test for ding-8d2e1338 (ring buffer overflow drops samples).
   // Long text (3+ sentences, >5 seconds of audio) must stream all data.
   await page.goto('/');
-  await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.locator('#login-form button[type="submit"]').click();
   await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });
@@ -158,7 +155,6 @@ test('TTS stream: long text completes without data loss', async ({ page }) => {
 
 test('TTS stream: verify no client-side abort on Read Aloud click', async ({ page }) => {
   await page.goto('/');
-  await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.locator('#login-form button[type="submit"]').click();
   await expect(page.locator('#app')).toBeVisible({ timeout: 10000 });

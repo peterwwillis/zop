@@ -151,3 +151,31 @@ func TestIgnoredAccountCannotLogIn(t *testing.T) {
 	require.Equal(t, http.StatusOK, login("admin", "adminpass1"),
 		"the active account must still log in")
 }
+
+// The single-user login form sends only a password: an empty username means
+// the one active account. An explicit wrong username still fails.
+func TestLoginWithoutUsername(t *testing.T) {
+	dir := t.TempDir()
+	path := writeUserFile(t, dir, "admin", "adminpass1")
+
+	store, err := NewUserStore(path)
+	require.NoError(t, err)
+	srv := &Server{addr: "127.0.0.1:0", userStore: store}
+	srv.setupRoutes()
+
+	login := func(body map[string]string) int {
+		data, err := json.Marshal(body)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(data))
+		req.RemoteAddr = "10.0.0.8:1234"
+		srv.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	require.Equal(t, http.StatusOK, login(map[string]string{"password": "adminpass1"}),
+		"a password-only login must use the active account")
+	require.Equal(t, http.StatusUnauthorized, login(map[string]string{"password": "wrongpass1"}))
+	require.Equal(t, http.StatusUnauthorized, login(map[string]string{"username": "bob", "password": "adminpass1"}),
+		"an explicit other username must still fail")
+}

@@ -5,7 +5,6 @@ export const TEST_PASS = 'e2e-test-password!2025';
 
 /** Log in with the default test credentials and wait for the app to load. */
 export async function login(page: Page) {
-  await page.fill('#login-user', TEST_USER);
   await page.fill('#login-pass', TEST_PASS);
   await page.click('#login-form button[type="submit"]');
   await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });

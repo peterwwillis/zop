@@ -91,6 +91,58 @@ type UserStore struct {
 	generatedPassword string
 }
 
+// DefaultUserStorePath returns the user store file the web server reads.
+func DefaultUserStorePath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		dir = "."
+	}
+	return filepath.Join(dir, "zop", "web_users.json")
+}
+
+// ResetPassword replaces the password of the active account in the user store
+// at path (DefaultUserStorePath when empty) and forces a change at the next
+// login. An empty password generates a random one; the plaintext (new or
+// generated) is returned so the CLI can print it once to the operator.
+//
+// It exists because POST /api/password requires the current password, so a
+// forgotten password could previously only be cleared by deleting the file.
+// Run it while no zop web server is using the store: the running server keeps
+// the account in memory and its next save would undo this write.
+func ResetPassword(path, password string) (username, plaintext string, err error) {
+	if path == "" {
+		path = DefaultUserStorePath()
+	}
+	// NewUserStore bootstraps an "admin" account when the file is missing or
+	// empty, so a reset is also a recovery path for a deleted store.
+	store, err := NewUserStore(path)
+	if err != nil {
+		return "", "", err
+	}
+	if password == "" {
+		password, err = generatePassword()
+		if err != nil {
+			return "", "", fmt.Errorf("generating password: %w", err)
+		}
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	if err != nil {
+		return "", "", fmt.Errorf("hashing password: %w", err)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.account == nil {
+		return "", "", fmt.Errorf("user store %q holds no usable account", path)
+	}
+	store.account.Password = string(hash)
+	store.account.MustChangePassword = true
+	store.sessions = make(map[string]*Session)
+	if err := store.saveLocked(); err != nil {
+		return "", "", err
+	}
+	return store.account.Username, password, nil
+}
+
 // NewUserStore creates a user store backed by a JSON file at path.
 // If the file holds no account, an "admin" account is created with a
 // cryptographically random password; the account is flagged MustChangePassword
@@ -102,11 +154,7 @@ type UserStore struct {
 // operator's terminal via Server.PrintGeneratedPasswordNotice instead.
 func NewUserStore(path string) (*UserStore, error) {
 	if path == "" {
-		dir, err := os.UserConfigDir()
-		if err != nil {
-			dir = "."
-		}
-		path = filepath.Join(dir, "zop", "web_users.json")
+		path = DefaultUserStorePath()
 	}
 	store := &UserStore{
 		path:     path,
@@ -277,6 +325,17 @@ func (s *UserStore) SetPassword(username, password string) error {
 		}
 	}
 	return s.saveLocked()
+}
+
+// ActiveUsername returns the name of the single account that can log in. It is
+// empty only when the store holds no usable account.
+func (s *UserStore) ActiveUsername() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.account == nil {
+		return ""
+	}
+	return s.account.Username
 }
 
 // activeAccountLocked returns the active account when username names it, and
@@ -502,6 +561,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeBodyError(w, err)
 		return
+	}
+	// The web UI is single-user: an empty username means the one active
+	// account, so the login form no longer needs to send one.
+	if req.Username == "" {
+		req.Username = s.userStore.ActiveUsername()
 	}
 	lockKey := req.Username + "|" + s.clientKey(r)
 	if s.userStore.loginLocked(lockKey) {

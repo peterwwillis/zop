@@ -9,7 +9,6 @@ test('login and logout flow', async ({ page, context }) => {
   await expect(page.locator('#login-screen')).toBeVisible();
   await page.screenshot({ path: `./screenshots/logout-flow--login-screen.png`, fullPage: true });
 
-  await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.click('#login-form button[type="submit"]');
   await expect(page.locator('#app')).toBeVisible();

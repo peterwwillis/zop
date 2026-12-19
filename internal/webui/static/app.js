@@ -30,7 +30,6 @@
     loginScreen: byId('login-screen'),
     loginForm: byId('login-form'),
     loginError: byId('login-error'),
-    loginUser: byId('login-user'),
     loginPass: byId('login-pass'),
     changePasswordForm: byId('change-password-form'),
     changePasswordError: byId('change-password-error'),

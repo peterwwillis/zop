@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,12 +22,60 @@ import (
 // webShutdownTimeout bounds the graceful shutdown of the web server.
 const webShutdownTimeout = 15 * time.Second
 
+// webResetPassword replaces the web account password and prints the result to
+// stdout. It refuses to run while something already answers on addr, because a
+// running server holds the account in memory and would undo the write.
+func webResetPassword(cmd *cobra.Command, addr string, fromStdin bool) error {
+	if err := ensureNoWebServer(addr); err != nil {
+		return err
+	}
+	var password string
+	if fromStdin {
+		line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+		if err != nil && line == "" {
+			return fmt.Errorf("reading password from stdin: %w", err)
+		}
+		password = strings.TrimRight(line, "\r\n")
+		if len(password) < 8 {
+			return fmt.Errorf("password must be at least 8 characters")
+		}
+	}
+	username, printed, err := webui.ResetPassword("", password)
+	if err != nil {
+		return fmt.Errorf("resetting web password: %w", err)
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Web user %q password reset in %s\n", username, webui.DefaultUserStorePath())
+	if password == "" {
+		fmt.Fprintf(out, "New password: %s\n", printed)
+	}
+	fmt.Fprintln(out, "The password must be changed at the next login.")
+	return nil
+}
+
+// ensureNoWebServer fails when addr already accepts a connection.
+func ensureNoWebServer(addr string) error {
+	conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
+	if err != nil {
+		return nil
+	}
+	conn.Close()
+	return fmt.Errorf("a server is already listening on %s; stop zop web before resetting the password", addr)
+}
+
 func newWebCmd(gf *globalFlags) *cobra.Command {
 	var addr, logFile string
+	var resetPassword, passwordStdin bool
 	cmd := &cobra.Command{
 		Use:   "web",
 		Short: "Start the zop web UI server",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if resetPassword {
+				return webResetPassword(cmd, addr, passwordStdin)
+			}
+			if passwordStdin {
+				return asUsageError(fmt.Errorf("--password-stdin requires --reset-password"))
+			}
 			// Capture the operator's terminal BEFORE NewLogManager replaces
 			// os.Stderr with its capture pipe. The one-time bootstrap admin
 			// password is printed here: anything written through log goes into
@@ -87,5 +138,7 @@ func newWebCmd(gf *globalFlags) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "address to listen on (use 0.0.0.0:8080 to expose to the network)")
 	cmd.Flags().StringVar(&logFile, "log-file", "", "path to a log file for persistent logging")
+	cmd.Flags().BoolVar(&resetPassword, "reset-password", false, "reset the web password (random unless --password-stdin is given) and exit")
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "read the new password from stdin (with --reset-password)")
 	return cmd
 }

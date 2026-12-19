@@ -42,7 +42,6 @@ test('session persists conversation across page reload', async ({ page, context 
   // Clear cookies so the server's in-memory session is gone and we get the login form
   await context.clearCookies();
   await page.reload();
-  await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.click('#login-form button[type=submit]');
   await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
@@ -172,7 +171,6 @@ test('switching sessions preserves history', async ({ page, context }) => {
   // --- Reload and verify session A is restored ---
   await context.clearCookies();
   await page.reload();
-  await page.fill('#login-user', 'admin');
   await page.fill('#login-pass', 'e2e-test-password!2025');
   await page.click('#login-form button[type="submit"]');
   await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
