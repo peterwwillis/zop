@@ -245,6 +245,13 @@
     else if (old && items.includes(old)) select.value = old;
   }
 
+  // formatUsage renders the session token totals for the status bar. Empty
+  // input/output means the provider reported nothing, so it shows nothing.
+  function formatUsage(input, output) {
+    if (!input && !output) return '';
+    return (input || 0) + ' in / ' + (output || 0) + ' out tokens';
+  }
+
   return {
     escapeHtml,
     renderMarkdown,
@@ -252,6 +259,7 @@
     splitTextForSpeech,
     createSSEParser,
     performSessionMove,
-    populateSelect
+    populateSelect,
+    formatUsage
   };
 });

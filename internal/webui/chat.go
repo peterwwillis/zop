@@ -312,11 +312,31 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	}
 	mu.Unlock()
 
+	usage := uc.ctrl.SessionUsage()
+	_ = sse.WriteEvent("usage", fmt.Sprintf(`{"input":%d,"output":%d}`, usage.InputTokens, usage.OutputTokens))
 	_ = sse.WriteEvent("done", "")
 
 	// Persist the last active session for this user (already the stored,
 	// agent-suffixed form).
 	s.rememberLastSession(s.usernameFromRequest(r), uc.ctrl.CurrentSession())
+}
+
+// handleUsage reports the summed token counts of the current session.
+func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uc, err := s.getUserController(r)
+	if err != nil {
+		writeUserErr(w, r, err)
+		return
+	}
+	usage := uc.ctrl.SessionUsage()
+	writeJSON(w, map[string]int{
+		"input":  usage.InputTokens,
+		"output": usage.OutputTokens,
+	})
 }
 
 func (s *Server) handleAgentSwitch(w http.ResponseWriter, r *http.Request) {

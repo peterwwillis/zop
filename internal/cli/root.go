@@ -597,6 +597,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 			if gf.verbose {
 				fmt.Fprintf(errOut, "[zop] sending text to AI (%d chars)\n", len(prompt))
 			}
+			var turnUsage provider.Usage
 			content, updated, rerr := zopengine.Run(context.Background(), prov, registry, messages, prompt, zopengine.Options{
 				Model:        modelCfg,
 				Stream:       stream,
@@ -615,6 +616,9 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 					return nil
 				},
 				Hooks: zopengine.Hooks{
+					OnUsage: func(u provider.Usage) {
+						turnUsage = turnUsage.Add(u)
+					},
 					OnAssistantTurn: func(c string) {
 						if stream {
 							fmt.Fprintln(out)
@@ -639,6 +643,9 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 					},
 				},
 			})
+			if gf.verbose && !turnUsage.IsZero() {
+				fmt.Fprintf(errOut, "[zop] tokens: %d in / %d out\n", turnUsage.InputTokens, turnUsage.OutputTokens)
+			}
 			if rerr != nil {
 				if attempt == 0 && interactive && chatName != "" && sessionMgr != nil && isContextOverflowError(rerr) {
 					if err := rolloverSession(); err != nil {

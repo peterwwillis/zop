@@ -1870,6 +1870,8 @@ func TestChatSendToolRoundEmitsStatusEvent(t *testing.T) {
 			assert.NotEmpty(t, ev.data, "status events must carry a message")
 		case "done":
 			sawDone = true
+		case "usage":
+			assert.Contains(t, ev.data, `"input"`)
 		case "error":
 			t.Fatalf("unexpected error event: %s", ev.data)
 		default:

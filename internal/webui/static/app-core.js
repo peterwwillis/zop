@@ -310,7 +310,27 @@
         dom.messages.scrollTop = dom.messages.scrollHeight;
       }
 
+      function setUsage(u) {
+        if (!dom.usageText) return;
+        const text = u ? lib.formatUsage(u.input, u.output) : '';
+        dom.usageText.textContent = text;
+      }
+
+      async function loadUsage() {
+        try {
+          const res = await fetch('/api/usage');
+          if (!res.ok) return;
+          setUsage(await res.json());
+        } catch (e) {
+          console.error('loadUsage', e);
+        }
+      }
+
       function processSSEEvent(event, data, el) {
+        if (event === 'usage') {
+          try { setUsage(JSON.parse(data)); } catch (e) { /* ignore malformed */ }
+          return;
+        }
         if (event === 'status') {
           // Transient progress (e.g. a tool round). Shown in the status bar only:
           // never appended to the assistant text, never read aloud by auto-TTS.
@@ -649,6 +669,7 @@
 
       return {
         loadMessages,
+        loadUsage,
         clearMessages,
         appendMessage,
         setMode,

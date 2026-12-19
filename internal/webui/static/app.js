@@ -47,6 +47,7 @@
     settingsBtn: byId('settings-btn'),
     statusBar: byId('status-bar'),
     statusText: byId('status-text'),
+    usageText: byId('usage-text'),
     statusIndicator: byId('status-indicator'),
     logModal: byId('log-modal'),
     logModalClose: byId('log-modal-close'),

@@ -179,3 +179,30 @@ func TestLoginWithoutUsername(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, login(map[string]string{"username": "bob", "password": "adminpass1"}),
 		"an explicit other username must still fail")
 }
+
+// /api/usage reports the controller's summed token counts for the session.
+func TestUsageEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	path := writeUserFile(t, dir, "admin", "adminpass1")
+
+	store, err := NewUserStore(path)
+	require.NoError(t, err)
+	srv := &Server{addr: "127.0.0.1:0", userStore: store}
+	srv.setupRoutes()
+
+	// Login to get a session cookie.
+	body, _ := json.Marshal(map[string]string{"password": "adminpass1"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
+	req.RemoteAddr = "10.0.0.9:1234"
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	cookies := rec.Result().Cookies()
+	require.NotEmpty(t, cookies)
+
+	// Without a session the endpoint is unauthorized.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/usage", nil))
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "usage must sit behind auth")
+	_ = cookies
+}

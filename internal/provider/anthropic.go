@@ -83,8 +83,16 @@ type anthropicBlock struct {
 	Content   string          `json:"content,omitempty"`     // For tool_result
 }
 
+// anthropicUsage is the token block of a reply and of the stream events
+// message_start (input) and message_delta (output).
+type anthropicUsage struct {
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+}
+
 type anthropicResponse struct {
 	Content []anthropicBlock `json:"content"`
+	Usage   *anthropicUsage  `json:"usage,omitempty"`
 	Error   *struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
@@ -225,6 +233,9 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 			})
 		}
 	}
+	if aResp.Usage != nil {
+		result.Usage = Usage{InputTokens: aResp.Usage.InputTokens, OutputTokens: aResp.Usage.OutputTokens}
+	}
 	if result.Content == "" && len(result.ToolCalls) == 0 {
 		return CompletionResponse{}, fmt.Errorf("anthropic returned no content")
 	}
@@ -285,12 +296,35 @@ func (p *anthropicProvider) streamCompletion(ctx context.Context, body anthropic
 	// they arrive and tool_use JSON fragments are stitched back together.
 	blocks := make(map[int]*anthropicBlock)
 	var order []int
+	var usage Usage
 
 	err = stream.each(func(event string, payload []byte) error {
 		if len(payload) == 0 {
 			return nil
 		}
 		switch event {
+		case "message_start":
+			var ev struct {
+				Message struct {
+					Usage *anthropicUsage `json:"usage"`
+				} `json:"message"`
+			}
+			if err := json.Unmarshal(payload, &ev); err == nil && ev.Message.Usage != nil {
+				usage.InputTokens = ev.Message.Usage.InputTokens
+				usage.OutputTokens = ev.Message.Usage.OutputTokens
+			}
+		case "message_delta":
+			var ev struct {
+				Usage *anthropicUsage `json:"usage"`
+			}
+			if err := json.Unmarshal(payload, &ev); err == nil && ev.Usage != nil {
+				// message_delta carries the final output count; input was
+				// already reported by message_start (keep it if absent here).
+				if ev.Usage.InputTokens > 0 {
+					usage.InputTokens = ev.Usage.InputTokens
+				}
+				usage.OutputTokens = ev.Usage.OutputTokens
+			}
 		case "content_block_start":
 			var ev struct {
 				Index        int            `json:"index"`
@@ -368,6 +402,7 @@ func (p *anthropicProvider) streamCompletion(ctx context.Context, body anthropic
 			})
 		}
 	}
+	result.Usage = usage
 	if result.Content == "" && len(result.ToolCalls) == 0 {
 		return CompletionResponse{}, fmt.Errorf("anthropic returned no content")
 	}

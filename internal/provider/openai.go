@@ -218,13 +218,45 @@ type openAIChatRequest struct {
 	// o-series and gpt-5 families) reject it and require
 	// max_completion_tokens instead, so buildChatRequest fills exactly one of
 	// the two per model (see usesMaxCompletionTokens).
-	MaxTokens           int          `json:"max_tokens,omitempty"`
-	MaxCompletionTokens int          `json:"max_completion_tokens,omitempty"`
-	Temperature         *float32     `json:"temperature,omitempty"`
-	TopP                *float32     `json:"top_p,omitempty"`
-	FrequencyPenalty    float32      `json:"frequency_penalty,omitempty"`
-	Stream              bool         `json:"stream,omitempty"`
-	Tools               []openAITool `json:"tools,omitempty"`
+	MaxTokens           int                 `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int                 `json:"max_completion_tokens,omitempty"`
+	Temperature         *float32            `json:"temperature,omitempty"`
+	TopP                *float32            `json:"top_p,omitempty"`
+	FrequencyPenalty    float32             `json:"frequency_penalty,omitempty"`
+	Stream              bool                `json:"stream,omitempty"`
+	StreamOptions       *openAIStreamOption `json:"stream_options,omitempty"`
+	Tools               []openAITool        `json:"tools,omitempty"`
+}
+
+// openAIStreamOption asks a streaming server to report token usage in a final
+// chunk. Without it OpenAI-compatible servers send no usage while streaming.
+type openAIStreamOption struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
+// openAIUsage is the token block of a reply. Classic chat models name the
+// counts prompt/completion, newer ones input/output; both are accepted.
+type openAIUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	InputTokens      int `json:"input_tokens"`
+	OutputTokens     int `json:"output_tokens"`
+}
+
+// usage converts the wire block to provider.Usage.
+func (u *openAIUsage) usage() Usage {
+	if u == nil {
+		return Usage{}
+	}
+	in := u.PromptTokens
+	if in == 0 {
+		in = u.InputTokens
+	}
+	out := u.CompletionTokens
+	if out == 0 {
+		out = u.OutputTokens
+	}
+	return Usage{InputTokens: in, OutputTokens: out}
 }
 
 type openAIChatMessage struct {
@@ -296,6 +328,7 @@ type openAIChatResponse struct {
 			ToolCalls []openAIToolCall `json:"tool_calls"`
 		} `json:"message"`
 	} `json:"choices"`
+	Usage *openAIUsage     `json:"usage,omitempty"`
 	Error *openAIErrorBody `json:"error,omitempty"`
 }
 
@@ -311,6 +344,7 @@ type openAIChatChunk struct {
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
+	Usage *openAIUsage     `json:"usage,omitempty"`
 	Error *openAIErrorBody `json:"error,omitempty"`
 }
 
@@ -427,6 +461,7 @@ func (p *openAICompatibleProvider) Complete(ctx context.Context, req CompletionR
 		// completion with stream:true makes servers return an SSE response that
 		// the non-streaming path cannot parse.
 		body.Stream = true
+		body.StreamOptions = &openAIStreamOption{IncludeUsage: true}
 		return p.streamCompletion(ctx, body, req.StreamFunc)
 	}
 	return p.syncCompletion(ctx, body)
@@ -468,6 +503,7 @@ func (p *openAICompatibleProvider) syncCompletion(ctx context.Context, body open
 	return CompletionResponse{
 		Content:   string(msg.Content),
 		ToolCalls: toolCalls,
+		Usage:     parsed.Usage.usage(),
 	}, nil
 }
 
@@ -515,6 +551,7 @@ func (p *openAICompatibleProvider) streamCompletion(ctx context.Context, body op
 	var full strings.Builder
 	toolCalls := make(map[int]*ToolCall)
 	var toolOrder []int
+	var usage Usage
 
 	err = newEventStream(resp.Body).each(func(_ string, payload []byte) error {
 		chunks, err := decodeOpenAIStreamPayload(payload)
@@ -524,6 +561,11 @@ func (p *openAICompatibleProvider) streamCompletion(ctx context.Context, body op
 		for _, chunk := range chunks {
 			if chunk.Error != nil {
 				return fmt.Errorf("openai stream error: %s", chunk.Error.Message)
+			}
+			// A usage-only final chunk has empty choices; take the block
+			// before the choice check or it is dropped.
+			if chunk.Usage != nil {
+				usage = chunk.Usage.usage()
 			}
 			if len(chunk.Choices) == 0 {
 				continue
@@ -572,5 +614,5 @@ func (p *openAICompatibleProvider) streamCompletion(ctx context.Context, body op
 	for _, idx := range toolOrder {
 		calls = append(calls, *toolCalls[idx])
 	}
-	return CompletionResponse{Content: full.String(), ToolCalls: calls}, nil
+	return CompletionResponse{Content: full.String(), ToolCalls: calls, Usage: usage}, nil
 }

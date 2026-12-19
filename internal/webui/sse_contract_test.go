@@ -140,6 +140,8 @@ func TestChatSendSSEContractChunked(t *testing.T) {
 			assert.Empty(t, ev.data, "done event must carry no payload")
 		case "error":
 			t.Fatalf("unexpected error event: %s", ev.data)
+		case "usage":
+			assert.Contains(t, ev.data, `"input"`, "usage event carries the session token totals")
 		default:
 			t.Fatalf("unknown SSE event name %q", ev.name)
 		}

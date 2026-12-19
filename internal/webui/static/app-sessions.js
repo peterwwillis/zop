@@ -150,6 +150,7 @@
           }
           dom.chatTitle.value = name;
           ctx.chat.loadMessages();
+          ctx.chat.loadUsage();
           load();
         } catch (e) {
           console.error('switchSession', e);

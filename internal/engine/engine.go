@@ -45,6 +45,9 @@ type Hooks struct {
 	// OnToolRound fires once per completed tool round, before the next
 	// completion request (used for "[tool calling...]" separators).
 	OnToolRound func()
+	// OnUsage fires once per completion response that reported token counts.
+	// The caller sums the values across rounds and turns.
+	OnUsage func(usage provider.Usage)
 }
 
 // Options configures a Run.
@@ -183,6 +186,10 @@ func Run(ctx context.Context, prov provider.Provider, reg Registry, base []provi
 				}
 			}
 			return lastContent, messages, err
+		}
+
+		if opts.OnUsage != nil && !resp.Usage.IsZero() {
+			opts.OnUsage(resp.Usage)
 		}
 
 		messages = append(messages, provider.Message{

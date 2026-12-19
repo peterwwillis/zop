@@ -20,7 +20,8 @@ const {
   splitTextForSpeech,
   createSSEParser,
   performSessionMove,
-  populateSelect
+  populateSelect,
+  formatUsage
 } = lib;
 
 // ── escapeHtml ────────────────────────────────────────────────────────────
@@ -483,4 +484,10 @@ test('index.html loads app-lib.js before app.js', () => {
   assert.ok(libAt >= 0, 'index.html must load app-lib.js');
   assert.ok(appAt >= 0, 'index.html must load app.js');
   assert.ok(libAt < appAt, 'app-lib.js must load before app.js (app.js reads window.ZopLib)');
+});
+
+test('formatUsage renders token totals and hides a zero total', () => {
+  assert.equal(formatUsage(0, 0), '');
+  assert.equal(formatUsage(12, 0), '12 in / 0 out tokens');
+  assert.equal(formatUsage(1200, 345), '1200 in / 345 out tokens');
 });

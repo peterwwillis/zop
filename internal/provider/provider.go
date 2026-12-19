@@ -90,6 +90,28 @@ type CompletionRequest struct {
 type CompletionResponse struct {
 	Content   string
 	ToolCalls []ToolCall
+	// Usage holds the token counts the provider reported for this reply. It
+	// is the zero value when the provider sent no usage block.
+	Usage Usage
+}
+
+// Usage reports the token counts of one completion.
+type Usage struct {
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+}
+
+// IsZero reports whether no token count is known.
+func (u Usage) IsZero() bool {
+	return u.InputTokens == 0 && u.OutputTokens == 0
+}
+
+// Add returns the sum of two usage values.
+func (u Usage) Add(other Usage) Usage {
+	return Usage{
+		InputTokens:  u.InputTokens + other.InputTokens,
+		OutputTokens: u.OutputTokens + other.OutputTokens,
+	}
 }
 
 // ModelInfo contains basic information about an available model.

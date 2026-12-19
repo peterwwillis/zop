@@ -32,6 +32,7 @@
         Promise.allSettled([
           ctx.chat.loadConfig(),
           ctx.chat.loadMessages(),
+          ctx.chat.loadUsage(),
           ctx.sessions.load(),
           ctx.sessions.loadCurrentName(),
           ctx.settings.loadSettings()

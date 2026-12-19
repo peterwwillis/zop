@@ -6,5 +6,9 @@
       "name": "get_time",
       "arguments": "{\"tz\":\"UTC\"}"
     }
-  ]
+  ],
+  "Usage": {
+    "input_tokens": 1,
+    "output_tokens": 1
+  }
 }

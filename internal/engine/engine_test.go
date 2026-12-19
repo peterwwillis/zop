@@ -349,3 +349,28 @@ func TestRunAbortedHookErrorKeepsOriginalError(t *testing.T) {
 	require.Len(t, msgs, 2)
 	assert.Equal(t, "part", msgs[1].Content)
 }
+
+// Usage reported by each completion round is passed to OnUsage; rounds without
+// usage report nothing.
+func TestRunReportsUsage(t *testing.T) {
+	prov := &fakeProvider{responses: []provider.CompletionResponse{
+		{Content: "checking", ToolCalls: []provider.ToolCall{{ID: "1", Name: "echo", Arguments: "{}"}},
+			Usage: provider.Usage{InputTokens: 10, OutputTokens: 4}},
+		{Content: "done", Usage: provider.Usage{InputTokens: 12, OutputTokens: 6}},
+	}}
+	reg := tool.NewRegistry()
+	reg.Register(&fakeTool{name: "echo", result: "ok"})
+
+	var total provider.Usage
+	var calls int
+	_, _, err := engine.Run(context.Background(), prov, reg, nil, "hi", engine.Options{
+		ToolsEnabled: true,
+		Hooks: engine.Hooks{OnUsage: func(u provider.Usage) {
+			calls++
+			total = total.Add(u)
+		}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, calls)
+	assert.Equal(t, provider.Usage{InputTokens: 22, OutputTokens: 10}, total)
+}

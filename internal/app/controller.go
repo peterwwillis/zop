@@ -86,6 +86,8 @@ type Controller struct {
 	ttsEnabled   bool
 	mcpClients   []*mcp.Client
 	sessionDir   string // optional override for chat session storage dir
+	// sessionUsage holds the summed token counts per stored session name.
+	sessionUsage map[string]provider.Usage
 	// closed records that Close already released the controller's resources,
 	// so a second Close is a no-op instead of a double close.
 	closed bool
@@ -1041,6 +1043,7 @@ func (c *Controller) SendPromptWithStatus(ctx context.Context, prompt string, st
 		return nil
 	}
 
+	var turnUsage provider.Usage
 	content, _, err := zopengine.Run(ctx, prov, registry, base, finalPrompt, zopengine.Options{
 		Model:        modelCfg,
 		Stream:       streamFunc != nil,
@@ -1061,6 +1064,9 @@ func (c *Controller) SendPromptWithStatus(ctx context.Context, prompt string, st
 			return commit(messages)
 		},
 		Hooks: zopengine.Hooks{
+			OnUsage: func(u provider.Usage) {
+				turnUsage = turnUsage.Add(u)
+			},
 			OnToolRound: func() {
 				// Report the round out of band. Writing a marker into the
 				// stream put "[tool calling...]" inside the assistant
@@ -1071,12 +1077,32 @@ func (c *Controller) SendPromptWithStatus(ctx context.Context, prompt string, st
 			},
 		},
 	})
+	c.mu.Lock()
+	if !turnUsage.IsZero() {
+		if c.sessionUsage == nil {
+			c.sessionUsage = make(map[string]provider.Usage)
+		}
+		key := c.resolveSessionNameLocked(sessionName)
+		c.sessionUsage[key] = c.sessionUsage[key].Add(turnUsage)
+	}
+	c.mu.Unlock()
 	if err != nil {
 		// content carries the partial reply of an aborted turn (empty for
 		// failures that produced no text); the caller still gets the error.
 		return content, err
 	}
 	return content, nil
+}
+
+// SessionUsage returns the summed token counts reported for the current
+// session, including turns from earlier in this process.
+func (c *Controller) SessionUsage() provider.Usage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sessionUsage == nil {
+		return provider.Usage{}
+	}
+	return c.sessionUsage[c.resolveSessionNameLocked(c.sessionBase)]
 }
 
 // Speak converts text to speech and plays it.

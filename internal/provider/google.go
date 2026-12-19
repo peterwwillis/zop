@@ -94,11 +94,26 @@ type googleGenerationConfig struct {
 	TopK            *int     `json:"topK,omitempty"`
 }
 
+// googleUsage is the usageMetadata block of a reply. Fields are omitted by the
+// API when no count is known yet.
+type googleUsage struct {
+	PromptTokenCount     int `json:"promptTokenCount"`
+	CandidatesTokenCount int `json:"candidatesTokenCount"`
+}
+
+func (u *googleUsage) usage() Usage {
+	if u == nil {
+		return Usage{}
+	}
+	return Usage{InputTokens: u.PromptTokenCount, OutputTokens: u.CandidatesTokenCount}
+}
+
 type googleResponse struct {
 	Candidates []struct {
 		Content googleContent `json:"content"`
 	} `json:"candidates"`
-	Error *struct {
+	UsageMetadata *googleUsage `json:"usageMetadata,omitempty"`
+	Error         *struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 		Status  string `json:"status"`
@@ -257,6 +272,7 @@ func (p *googleProvider) Complete(ctx context.Context, req CompletionRequest) (C
 			}
 		}
 	}
+	result.Usage = gResp.UsageMetadata.usage()
 	if result.Content == "" && len(result.ToolCalls) == 0 {
 		return CompletionResponse{}, fmt.Errorf("google returned no content")
 	}
@@ -378,6 +394,11 @@ func (p *googleProvider) streamCompletion(ctx context.Context, gReq googleReques
 		}
 		if chunk.Error != nil {
 			return fmt.Errorf("google API error (%s): %s", chunk.Error.Status, chunk.Error.Message)
+		}
+		// usageMetadata is cumulative: the last chunk that carries it wins,
+		// and it may arrive on a chunk with no candidates.
+		if chunk.UsageMetadata != nil {
+			result.Usage = chunk.UsageMetadata.usage()
 		}
 		if len(chunk.Candidates) == 0 {
 			return nil
