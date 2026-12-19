@@ -430,3 +430,75 @@ func TestMCPNotSpawnedWhenToolsDisabled(t *testing.T) {
 	_, statErr := os.Stat(marker)
 	assert.True(t, os.IsNotExist(statErr), "--no-tools must not spawn the MCP child process")
 }
+
+// ── chat search / chat export (ding-e0a50a95) ─────────────────────────────
+
+func TestChatSearchCommand(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	mgr, err := chat.NewManager("")
+	require.NoError(t, err)
+	require.NoError(t, mgr.Save("s1", []provider.Message{
+		{Role: "user", Content: "find the magic word"},
+		{Role: "assistant", Content: "no idea"},
+	}))
+
+	cmd := newChatSearchCmd(&globalFlags{})
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs([]string{"MAGIC"})
+	require.NoError(t, cmd.Execute())
+
+	assert.Contains(t, out.String(), "SESSION")
+	assert.Contains(t, out.String(), "s1")
+	assert.Contains(t, out.String(), "magic word")
+
+	out.Reset()
+	errOut.Reset()
+	cmd = newChatSearchCmd(&globalFlags{})
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs([]string{"absent"})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, errOut.String(), "No matches.")
+	assert.Empty(t, out.String())
+}
+
+func TestChatExportCommand(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	mgr, err := chat.NewManager("")
+	require.NoError(t, err)
+	require.NoError(t, mgr.Save("s1", []provider.Message{
+		{Role: "user", Content: "question"},
+		{Role: "assistant", Content: "answer"},
+	}))
+
+	cmd := newChatExportCmd(&globalFlags{})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"s1"})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, out.String(), "# s1")
+	assert.Contains(t, out.String(), "## Assistant\n\nanswer")
+
+	// -o writes the file instead of stdout.
+	dest := filepath.Join(t.TempDir(), "s1.md")
+	cmd = newChatExportCmd(&globalFlags{})
+	out.Reset()
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"s1", "-o", dest})
+	require.NoError(t, cmd.Execute())
+	data, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "## User\n\nquestion")
+
+	// A missing session fails.
+	cmd = newChatExportCmd(&globalFlags{})
+	out.Reset()
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"nope"})
+	require.Error(t, cmd.Execute())
+}
