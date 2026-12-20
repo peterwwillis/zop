@@ -44,16 +44,14 @@ if [ -z "${PLAYWRIGHT_WS}" ]; then
 fi
 echo "Playwright WS URI: ${PLAYWRIGHT_WS}"
 
-# 2. Check Playwright container is running (assumed pre-started by user).
-# The default name is the one docker-compose.test.yml gives the browser server
-# (container_name: zop-playwright) and the one scripts/start-playwright.sh
-# prints; the old default 'playwright' matched neither, so a correctly started
-# server failed this pre-flight. PLAYWRIGHT_CONTAINER_NAME still overrides, and
-# a container named 'playwright' (an older setup) is still accepted.
+# 2. Check the Playwright container is running (assumed pre-started by the
+# user). The browser server is the generic `playwright` container started by
+# ~/bin/playwright-server.sh. PLAYWRIGHT_CONTAINER_NAME overrides the name; the
+# older zop-specific name zop-playwright is still accepted.
 RUNNING_CONTAINERS="$($DOCKER ps --format '{{.Names}}')"
 find_playwright_container() {
   local candidate
-  for candidate in "${PLAYWRIGHT_CONTAINER_NAME:-}" zop-playwright playwright; do
+  for candidate in "${PLAYWRIGHT_CONTAINER_NAME:-}" playwright zop-playwright; do
     [ -n "${candidate}" ] || continue
     if grep -qx "${candidate}" <<< "${RUNNING_CONTAINERS}"; then
       PLAYWRIGHT_CONTAINER="${candidate}"
@@ -64,9 +62,9 @@ find_playwright_container() {
 }
 
 if ! find_playwright_container; then
-  echo "FATAL: no Playwright container is running (looked for ${PLAYWRIGHT_CONTAINER_NAME:-zop-playwright})"
+  echo "FATAL: no Playwright container is running (looked for ${PLAYWRIGHT_CONTAINER_NAME:-playwright})"
   echo "FATAL: Start a playwright browser server and set PLAYWRIGHT_WS_URI to the"
-  echo "FATAL: ws URL it prints (scripts/start-playwright.sh prints both)."
+  echo "FATAL: ws URL it prints (~/bin/playwright-server.sh prints both)."
   $DOCKER ps -a --filter "name=playwright" 2>/dev/null || true
   exit 1
 fi

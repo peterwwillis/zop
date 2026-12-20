@@ -1,7 +1,8 @@
-zop-*
 # Root-level binaries built in place: scripts/test-cli.sh (./zop),
 # scripts/build-test-image.sh / build.sh (./zop-test), tts-diagnostic.sh
-# (./zop-linux-amd64).
+# (./zop-linux-amd64), android-apk (./zop-*). The pattern is anchored so a
+# script named scripts/zop-*.sh is not ignored.
+/zop-*
 /zop
 /zop-test
 

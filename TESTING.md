@@ -73,8 +73,7 @@ Variables the scripts read:
 | `ZOP_WEB_PORT` | `test-all.sh`, `test-e2e.sh` | Host port for the `zop web` under test |
 | `ZOP_TEST_LLM_URL`, `ZOP_TEST_MODEL` | `test-all.sh`, `test-integration.sh` | LLM endpoint/model for the integration pass |
 | `PLAYWRIGHT_WS_URI` | `test-all.sh`, `test-e2e.sh`, `playwright.config.ts` | Playwright browser server (`ws://host:port/path`) |
-| `PLAYWRIGHT_CONTAINER_NAME` | `test-all.sh`, `test-e2e.sh` | Container name to check for (default `zop-playwright`, the compose service name `start-playwright.sh` starts; a container named `playwright` is still accepted) |
-| `PLAYWRIGHT_DIR` | `start-playwright.sh` | Directory to start the browser server from (default: this checkout) |
+| `PLAYWRIGHT_CONTAINER_NAME` | `test-all.sh`, `test-e2e.sh` | Container name to check for (default `playwright`, the generic browser server; the older `zop-playwright` name is still accepted) |
 | `ZOP_E2E_DOCKER_CONTEXT`, `ZOP_E2E_NETWORK`, `ZOP_E2E_PLAYWRIGHT_WS`, `ZOP_E2E_WEB_PORT`, `ZOP_E2E_LLM_URL`, `ZOP_E2E_MODEL` | `test-playwright.sh` | Its own docker-compose style setup |
 
 `BUILD_TAGS` (default `whisper tts`) and `TEST_ARGS` are forwarded to the
@@ -275,13 +274,16 @@ when adding voice tests.
 
 ### Running the full suite locally
 
-```bash
-# Starts the browser server from docker-compose.test.yml (service zop-playwright)
-bash scripts/start-playwright.sh
+The Playwright browser server is a generic local service, not a zop script:
+`~/bin/playwright-server.sh {start|stop|status}` manages the `playwright`
+container (compose service `playwright`, port 9222, ws path `/ws`), usually
+through the systemd user unit `zop-playwright.service`.
 
-# The endpoint and container name the next two lines need:
+```bash
+~/bin/playwright-server.sh start      # or: systemctl --user start zop-playwright
+
+# The endpoint the test scripts need:
 export PLAYWRIGHT_WS_URI=ws://localhost:9222/ws
-export PLAYWRIGHT_CONTAINER_NAME=zop-playwright
 
 make test-e2e                         # or: make test-playwright, which manages its own volumes
 ```
@@ -342,20 +344,20 @@ part of the Docker test image passes, because they need no C++ libraries.
 
 ---
 
-`scripts/start-playwright.sh` runs
-`docker compose -f docker-compose.test.yml up -d zop-playwright`, i.e. it starts
-only the browser service of the test compose file (not the `zop-test` service).
-The compose file publishes the server's `/ws` path on host port 9222 and names
-the container `zop-playwright`, so `PLAYWRIGHT_WS_URI=ws://localhost:9222/ws` and
-`PLAYWRIGHT_CONTAINER_NAME=zop-playwright` match it. `PLAYWRIGHT_DIR` is only
-needed for a directory other than this checkout that starts a server itself
-through a compose file or a `make up` target.
+The browser server is the generic `playwright` container started by
+`~/bin/playwright-server.sh` (the compose file's `playwright` service). The
+compose file publishes the server's `/ws` path on host port 9222, so
+`PLAYWRIGHT_WS_URI=ws://localhost:9222/ws` and the container name `playwright`
+match it. The server is not zop-specific: it just runs Playwright's
+`launch-server` and can serve any test suite. `scripts/zop-playwright-mockrun`
+is the zop helper that runs the browser specs against the mock LLM without a
+live model.
 
 `scripts/test-e2e.sh` starts `zop web` in a container on `ZOP_DOCKER_NETWORK`,
 waits for `/api/health`, and runs `/playwright/run.sh` with the WebSocket URI
-rewritten for container-to-host access. It looks for the browser container under
-the compose name `zop-playwright` (override with `PLAYWRIGHT_CONTAINER_NAME`; a
-container named `playwright` from an older setup is still accepted). It runs
+rewritten for container-to-host access. It looks for the browser container
+`playwright` (override with `PLAYWRIGHT_CONTAINER_NAME`; the older
+`zop-playwright` name is still accepted). It runs
 whatever the server it started can answer, so give it a config whose provider
 resolves — the real llama-swap or the mock LLM.
 
@@ -394,7 +396,9 @@ Rotate the printed admin password to the e2e password (log in through the UI,
 or `POST /api/password`), start a browser server:
 
 ```bash
-docker run -d --name zop-playwright --network host \
+~/bin/playwright-server.sh start
+# or manually:
+docker run -d --name playwright --network host \
   -e PW_VERSION=1.58.2 -e PW_PORT=3000 \
   mcr.microsoft.com/playwright:v1.58.2-noble \
   bash -c 'printf "{\"port\":%s,\"wsPath\":\"/ws\"}" "${PW_PORT}" > /tmp/launch.json && exec npx -y "playwright@${PW_VERSION}" launch-server --browser chromium --config /tmp/launch.json'
@@ -403,7 +407,7 @@ docker run -d --name zop-playwright --network host \
 If the Playwright browser server is not reachable, the test script exits with an error.
 
 The same browser server is available as a compose service (`docker compose -f
-docker-compose.test.yml up -d zop-playwright`), which publishes it on
+docker-compose.test.yml up -d playwright`), which publishes it on
 `ws://localhost:9222/ws` (host 9222 → container 3000; `launch-server` has no
 `--port` flag, so the port comes from the JSON `--config`). That service also
 resolves `host.docker.internal`, so a `zop web` started on the host is reachable
@@ -450,7 +454,7 @@ and `make test-js` run directly on the host.
 | `scripts/test-e2e.sh` | Run Playwright E2E tests in Docker |
 | `scripts/test-playwright.sh` | Run Playwright E2E with dedicated docker-compose setup |
 | `scripts/test-cli.sh` | Run CLI functional tests |
-| `scripts/start-playwright.sh` | Start the Playwright browser server container |
+| `scripts/zop-playwright-mockrun` | Run the Playwright suite against the mock LLM and local zop web container |
 
 ---
 

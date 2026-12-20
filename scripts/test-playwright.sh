@@ -66,11 +66,12 @@ if [ -z "${ZOP_E2E_PLAYWRIGHT_WS}" ]; then
   echo "Playwright browser server: ${ZOP_E2E_PLAYWRIGHT_WS}"
 fi
 
-# The browser runs inside the zop-playwright container and must resolve the web
+# The browser runs inside the `playwright` container (the generic local browser
+# server, started with ~/bin/playwright-server.sh) and must resolve the web
 # UI under test as http://zop-e2e:8080, but that container only sits on the
 # zop-test network. Attach it to the e2e network too, or every spec fails with
 # net::ERR_NAME_NOT_RESOLVED for zop-e2e.
-BROWSER_CONTAINER="${PLAYWRIGHT_CONTAINER_NAME:-zop-playwright}"
+BROWSER_CONTAINER="${PLAYWRIGHT_CONTAINER_NAME:-playwright}"
 if $DOCKER ps --format '{{.Names}}' | grep -qx "${BROWSER_CONTAINER}"; then
   $DOCKER network connect "${ZOP_E2E_NETWORK}" "${BROWSER_CONTAINER}" 2>/dev/null || true
 fi

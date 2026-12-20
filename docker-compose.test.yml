@@ -19,9 +19,13 @@ services:
     # Override default CMD to keep container alive for E2E tests
     command: ["sleep", "3600"]
 
-  zop-playwright:
+  # Generic browser server (service/container `playwright`), started by the
+  # host-side ~/bin/playwright-server.sh and the systemd user service, not by
+  # the zop test scripts. The container name is fixed because the test scripts
+  # and the browser-side URLs refer to it.
+  playwright:
     image: mcr.microsoft.com/playwright:v1.58.2-noble
-    container_name: zop-playwright
+    container_name: playwright
     # The browser inside this container resolves the web UI under test and the
     # mock LLM by name on the zop-test network; a `zop web` started on the HOST
     # (the quickest local loop) is reached as host.docker.internal:8080.
@@ -57,7 +61,7 @@ services:
   # (playwright-tests/mock-llm/render-config.sh writes such a config).
   zop-mock-llm:
     # Same image as the browser server: it ships node and is already pulled for
-    # zop-playwright, so a mock run costs no extra download.
+    # playwright service, so a mock run costs no extra download.
     image: mcr.microsoft.com/playwright:v1.58.2-noble
     container_name: zop-mock-llm
     entrypoint: ["node", "/mock-llm/server.js"]

@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# zop-playwright-mockrun — run the zop Playwright suite against a host `zop web`
+# container using the repo's mock LLM (no live model needed) and the generic
+# local Playwright browser server (container `playwright`, started with
+# ~/bin/playwright-server.sh or its systemd user service).
+#
+# Usage:
+#   zop-playwright-mockrun up            # start mock LLM + zop web + creds
+#   zop-playwright-mockrun run [args]    # run playwright (args passed through)
+#   zop-playwright-mockrun down          # stop zop-e2e and mock LLM
+set -euo pipefail
+
+PROJECT_DIR="${ZOP_PROJECT_DIR:-/home/peterw/git/PERSONAL/zop}"
+CONTEXT="${ZOP_DOCKER_CONTEXT:-colima-ai-agent-1}"
+NETWORK=zop-test
+WEB_PORT=18580
+E2E_USER=admin
+E2E_PASS='e2e-test-password!2025'
+
+DOCKER=(docker --context "${CONTEXT}")
+
+# zop-e2e (web UI) and the runner live on zop-test, the same network as the
+# browser container, so the browser resolves the web UI as http://zop-e2e:8080
+# and the runner resolves the browser server as ws://playwright:3000/ws.
+
+cmd_up() {
+  local rendered
+  rendered="$(mktemp -d "${HOME}/.cache/tmp/zop-pw.XXXXXXXXXX")"
+  MOCK_LLM_URL="http://zop-mock-llm:18080/v1" \
+    bash "${PROJECT_DIR}/playwright-tests/mock-llm/render-config.sh" "${rendered}/config.toml"
+
+  if ! "${DOCKER[@]}" ps --format '{{.Names}}' | grep -qx playwright; then
+    echo "FATAL: Playwright browser server (container 'playwright') is not running" >&2
+    echo "       start it with: ~/bin/playwright-server.sh start" >&2
+    return 1
+  fi
+  # The browser must share the mock stack's network to resolve zop-e2e.
+  "${DOCKER[@]}" network connect "${NETWORK}" playwright 2>/dev/null || true
+
+  echo "=== Starting mock LLM ==="
+  "${DOCKER[@]}" compose -f "${PROJECT_DIR}/docker-compose.test.yml" up -d zop-mock-llm
+
+  echo "=== Seeding config volume ==="
+  "${DOCKER[@]}" rm -f zop-e2e >/dev/null 2>&1 || true
+  "${DOCKER[@]}" volume rm zop-e2e-config >/dev/null 2>&1 || true
+  "${DOCKER[@]}" volume create zop-e2e-config >/dev/null
+  "${DOCKER[@]}" run --rm -i -v zop-e2e-config:/cfg --entrypoint sh zop-e2e \
+    -c 'cat > /cfg/config.toml' < "${rendered}/config.toml"
+  rm -r "${rendered}"
+
+  echo "=== Starting zop web (zop-e2e) ==="
+  "${DOCKER[@]}" run -d --rm --name zop-e2e \
+    --network "${NETWORK}" \
+    -p "${WEB_PORT}:8080" \
+    -v zop-e2e-config:/root/.config/zop \
+    -v zop-e2e-cache:/root/.cache/zop \
+    -e ZOP_TEST_API_KEY=na \
+    zop-e2e \
+    web --log-file /root/.config/zop/zop.log --addr 0.0.0.0:8080 >/dev/null
+
+  for i in $(seq 1 60); do
+    if curl -s --max-time 1 "http://localhost:${WEB_PORT}/api/health" >/dev/null 2>&1; then
+      echo "Server ready."
+      return 0
+    fi
+    sleep 1
+  done
+  echo "FATAL: zop web did not become healthy" >&2
+  "${DOCKER[@]}" logs zop-e2e | tail -20
+  return 1
+}
+
+cmd_creds() {
+  local tmpd jar gen
+  tmpd="$(mktemp -d "${HOME}/.cache/tmp/zop-pw-creds.XXXXXXXXXX")"
+  jar="${tmpd}/cookies.txt"
+  login_ok() {
+    curl -s -c "$jar" -H 'Content-Type: application/json' \
+      -d "{\"username\":\"$1\",\"password\":\"$2\"}" \
+      "http://localhost:${WEB_PORT}/api/login" | grep -q '"status":"ok"'
+  }
+  if ! login_ok "${E2E_USER}" "${E2E_PASS}"; then
+    gen="$("${DOCKER[@]}" logs zop-e2e 2>&1 | grep -oP 'generated password: \K\S+' | head -1)"
+    [ -n "${gen}" ] || { echo "FATAL: no generated password in logs" >&2; rm -r "${tmpd}"; return 1; }
+    login_ok "${E2E_USER}" "${gen}" || { echo "FATAL: login with generated password failed" >&2; rm -r "${tmpd}"; return 1; }
+    curl -s -b "$jar" -H 'Content-Type: application/json' \
+      -d "{\"current_password\":\"${gen}\",\"new_password\":\"${E2E_PASS}\"}" \
+      "http://localhost:${WEB_PORT}/api/password" >/dev/null
+    login_ok "${E2E_USER}" "${E2E_PASS}" || { echo "FATAL: password provisioning failed" >&2; rm -r "${tmpd}"; return 1; }
+  fi
+  rm -r "${tmpd}"
+  echo "Test credentials ready."
+}
+
+cmd_run() {
+  cmd_creds
+  echo "=== Running Playwright tests ==="
+  mkdir -p "${HOME}/.cache/tmp" >/dev/null 2>&1 || true
+  "${DOCKER[@]}" run --rm \
+    --network "${NETWORK}" \
+    -e PLAYWRIGHT_WS_URI="ws://playwright:3000/ws" \
+    -e ZOP_WEB_URL="http://zop-e2e:8080" \
+    --workdir /playwright-tests \
+    zop-test \
+    npx playwright test --config=playwright.config.ts "$@"
+}
+
+cmd_down() {
+  "${DOCKER[@]}" stop zop-e2e 2>/dev/null || true
+  "${DOCKER[@]}" stop zop-mock-llm 2>/dev/null || true
+}
+
+case "${1:-}" in
+  up)   shift; cmd_up "$@" ;;
+  run)  shift; cmd_run "$@" ;;
+  creds) cmd_creds ;;
+  down) cmd_down ;;
+  *) echo "usage: $(basename "$0") {up|creds|run [playwright args]|down}" >&2; exit 2 ;;
+esac
