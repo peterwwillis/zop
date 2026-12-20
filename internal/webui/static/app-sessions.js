@@ -86,6 +86,18 @@
               newChatInFolder(folder.name);
             });
             header.appendChild(addBtn);
+            const deleteBtn = document.createElement('button');
+            deleteBtn.className = 'folder-delete';
+            deleteBtn.textContent = 'Del';
+            deleteBtn.title = 'Delete folder';
+            deleteBtn.setAttribute('aria-label', 'Delete folder ' + folder.name);
+            deleteBtn.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              if (confirm('Delete folder "' + folder.name + '"? Its sessions are kept and become ungrouped.')) {
+                await deleteFolder(folder.name);
+              }
+            });
+            header.appendChild(deleteBtn);
             folderEl.appendChild(header);
           }
           (folder.sessions || []).forEach(sess => {
@@ -203,6 +215,27 @@
         } catch (e) {
           console.error('delete session', e);
           setStatus('Error deleting session: ' + e.message, 'error');
+        }
+      }
+
+      // deleteFolder removes the folder and unfiles its sessions; the
+      // session files stay on disk and reappear in the ungrouped bucket.
+      async function deleteFolder(name) {
+        try {
+          setStatus('Deleting folder...', 'busy');
+          const res = await fetch('/api/folders/' + encodeURIComponent(name), {
+            method: 'DELETE'
+          });
+          if (!res.ok) {
+            setStatus('Error deleting folder: ' + await apiError(res, 'Failed to delete folder'), 'error');
+            return;
+          }
+          if (selectedFolder === name) selectedFolder = '';
+          setStatus('Ready', 'idle');
+          load();
+        } catch (e) {
+          console.error('delete folder', e);
+          setStatus('Error deleting folder: ' + e.message, 'error');
         }
       }
 
@@ -346,6 +379,7 @@
         newChatInFolder,
         moveSessionToFolder,
         deleteSession,
+        deleteFolder,
         switchSession,
         loadCurrentName
       };

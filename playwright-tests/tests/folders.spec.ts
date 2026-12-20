@@ -114,3 +114,68 @@ test('add chat from a folder keeps the session in that folder after reload', asy
 
   await page.screenshot({ path: './screenshots/folders-add-chat--after-reload.png', fullPage: true });
 });
+
+// ding-2ea951eb: deleting a folder through the UI removes it from the sidebar
+// without a reload and keeps its sessions, ungrouped, including after reload
+// (which rebuilds the server-side controller from disk).
+test('delete folder keeps its session ungrouped after reload', async ({ page, context }) => {
+  await waitForAppReady(page);
+  const folder = 'delete-folder';
+
+  page.once('dialog', async (dialog) => {
+    expect(dialog.type()).toBe('prompt');
+    await dialog.accept(folder);
+  });
+  await page.click('#new-folder-btn');
+
+  const folderRow = page.locator(`.folder:has(.folder-name:has-text("${folder}"))`);
+  await expect(folderRow.locator('.folder-name')).toBeVisible({ timeout: 10000 });
+
+  // Create a chat in the folder and persist a transcript so it is a real
+  // session file on disk.
+  const created = page.waitForResponse(
+    r => r.request().method() === 'POST' && r.url().endsWith('/api/sessions')
+  );
+  await folderRow.locator('.folder-add').click();
+  const resp = await created;
+  expect(resp.status()).toBe(200);
+  const sessionName = (await resp.json()).session;
+  expect(sessionName).toBeTruthy();
+  await expect(folderRow.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible({ timeout: 10000 });
+
+  await persistSession(page);
+  await expect(folderRow.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible({ timeout: 10000 });
+  await page.screenshot({ path: './screenshots/folders-delete--before.png', fullPage: true });
+
+  page.once('dialog', async (dialog) => {
+    expect(dialog.type()).toBe('confirm');
+    expect(dialog.message()).toContain(folder);
+    await dialog.accept();
+  });
+  const deleted = page.waitForResponse(
+    r => r.request().method() === 'DELETE' && r.url().endsWith(`/api/folders/${encodeURIComponent(folder)}`)
+  );
+  await folderRow.locator('.folder-delete').click();
+  expect((await deleted).status()).toBe(200);
+
+  // The folder row is gone without a reload; its session is still listed in
+  // the ungrouped bucket.
+  await expect(folderRow).toHaveCount(0, { timeout: 10000 });
+  const ungroupedRow = page.locator('.folder').filter({ hasNot: page.locator('.folder-name') });
+  await expect(ungroupedRow.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible({ timeout: 10000 });
+  await page.screenshot({ path: './screenshots/folders-delete--after.png', fullPage: true });
+
+  // Reload with a fresh server-side controller: the folder stays gone and the
+  // session is still present, ungrouped.
+  await context.clearCookies();
+  await page.reload();
+  await page.fill('#login-pass', 'e2e-test-password!2025');
+  await page.click('#login-form button[type="submit"]');
+  await expect(page.locator('#chat-title')).toBeVisible({ timeout: 10000 });
+  await waitForAppReady(page);
+
+  await expect(page.locator(`.folder:has(.folder-name:has-text("${folder}"))`)).toHaveCount(0);
+  const reloadedUngrouped = page.locator('.folder').filter({ hasNot: page.locator('.folder-name') });
+  await expect(reloadedUngrouped.locator(`.chat-item:has-text("${sessionName}")`)).toBeVisible({ timeout: 10000 });
+  await page.screenshot({ path: './screenshots/folders-delete--after-reload.png', fullPage: true });
+});

@@ -191,3 +191,66 @@ func TestFolderOnlyChatRenamesWithinFolder(t *testing.T) {
 	assert.Equal(t, newStored, listing.Current)
 	assert.Empty(t, sessionFiles(t, srv))
 }
+
+// ding-2ea951eb: deleting a folder must remove the folder and its assignments
+// from the store file on disk, but keep the sessions assigned to it. They
+// become ungrouped (listed under the "" bucket), survive a controller rebuild,
+// and their transcript files are untouched.
+func TestDeleteFolderKeepsSessionsUngrouped(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	ctrl := sessionController(t, srv, cookie)
+	agent := ctrl.ActiveAgent()
+	ctrl.SetProvider(&streamingMockProvider{content: "hello back"})
+
+	rec := sessionRequest(t, srv, cookie, http.MethodPost, "/api/folders",
+		map[string]string{"name": "work"})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = sessionRequest(t, srv, cookie, http.MethodPost, "/api/sessions",
+		map[string]string{"name": "chat", "folder": "work"})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	stored := "chat-" + agent
+
+	// Give the session a real transcript on disk.
+	_, err := ctrl.SendPrompt(context.Background(), "hello", nil)
+	require.NoError(t, err)
+	require.FileExists(t, sessionFilePath(srv, "admin", stored))
+	listing := listFolders(t, srv, cookie)
+	require.Contains(t, listing.sessionsIn("work"), stored)
+
+	// Delete the folder through the API.
+	rec = sessionRequest(t, srv, cookie, http.MethodDelete, "/api/folders/work", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// The folder and assignment are gone from the persisted store file...
+	data, err := os.ReadFile(srv.folderStore.path)
+	require.NoError(t, err)
+	var storedFile folderStoreFile
+	require.NoError(t, json.Unmarshal(data, &storedFile))
+	assert.NotContains(t, storedFile.Folders["admin"], "work")
+	assert.NotContains(t, storedFile.Assignments, folderKey("admin", stored))
+
+	// ...and reloading the store from disk confirms it.
+	fs2, err := newFolderStore(srv.folderStore.path)
+	require.NoError(t, err)
+	assert.NotContains(t, fs2.ListFolders("admin"), "work")
+	assert.Empty(t, fs2.GetFolder("admin", stored))
+
+	// The session itself must not vanish: file on disk and ungrouped listing.
+	require.FileExists(t, sessionFilePath(srv, "admin", stored), "deleting a folder must keep session transcripts")
+	listing = listFolders(t, srv, cookie)
+	assert.NotContains(t, listing.sessionsIn("work"), stored)
+	assert.Empty(t, listing.sessionsIn("work"))
+	assert.Contains(t, listing.sessionsIn(""), stored)
+	assert.Contains(t, listing.Sessions, stored)
+	assert.Equal(t, stored, listing.Current)
+
+	// A controller rebuild (reload/restart) keeps the same ungrouped state.
+	forgetController(t, srv, cookie)
+	listing = listFolders(t, srv, cookie)
+	assert.Empty(t, listing.sessionsIn("work"))
+	assert.Contains(t, listing.sessionsIn(""), stored)
+	assert.Contains(t, listing.Sessions, stored)
+	require.FileExists(t, sessionFilePath(srv, "admin", stored))
+}

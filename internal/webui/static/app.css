@@ -137,7 +137,7 @@ html, body { height: 100%; font-family: system-ui, -apple-system, sans-serif; ba
 }
 .folder-name:hover { background: var(--hover); }
 .folder.selected .folder-name { background: var(--hover); color: var(--accent); }
-.folder-add {
+.folder-add, .folder-delete {
   background: transparent;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -148,7 +148,8 @@ html, body { height: 100%; font-family: system-ui, -apple-system, sans-serif; ba
   white-space: nowrap;
   opacity: 0.75;
 }
-.folder-add:hover { opacity: 1; }
+.folder-add:hover, .folder-delete:hover { opacity: 1; }
+.folder-delete:hover { color: #ef4444; }
 .chat-item {
   padding: 6px 12px;
   border-radius: 4px;
