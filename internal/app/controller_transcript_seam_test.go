@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/peterwwillis/zop/internal/chat"
 	"github.com/peterwwillis/zop/internal/config"
 	"github.com/peterwwillis/zop/internal/provider"
 	"github.com/stretchr/testify/assert"
@@ -32,18 +33,20 @@ type fakeRename struct{ old, new string }
 // fakeTranscriptStore is an in-memory transcriptStore. It implements the whole
 // seam, so a controller wired to it needs no filesystem at all.
 type fakeTranscriptStore struct {
-	mu      sync.Mutex
-	saves   []fakeSave
-	renames []fakeRename
-	deletes []string
-	exists  map[string]bool
-	history map[string][]provider.Message
+	mu       sync.Mutex
+	saves    []fakeSave
+	renames  []fakeRename
+	deletes  []string
+	exists   map[string]bool
+	history  map[string][]provider.Message
+	metadata map[string]chat.SessionMetadata
 }
 
 func newFakeTranscriptStore() *fakeTranscriptStore {
 	return &fakeTranscriptStore{
-		exists:  make(map[string]bool),
-		history: make(map[string][]provider.Message),
+		exists:   make(map[string]bool),
+		history:  make(map[string][]provider.Message),
+		metadata: make(map[string]chat.SessionMetadata),
 	}
 }
 
@@ -59,6 +62,24 @@ func (f *fakeTranscriptStore) Get(name string) ([]provider.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]provider.Message(nil), f.history[name]...), nil
+}
+
+func (f *fakeTranscriptStore) GetMetadata(name string) (*chat.SessionMetadata, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	meta, ok := f.metadata[name]
+	if !ok {
+		return nil, nil
+	}
+	copy := meta
+	return &copy, nil
+}
+
+func (f *fakeTranscriptStore) SaveMetadata(name string, meta chat.SessionMetadata) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.metadata[name] = meta
+	return nil
 }
 
 func (f *fakeTranscriptStore) List() ([]string, error) {
@@ -83,6 +104,10 @@ func (f *fakeTranscriptStore) Rename(oldName, newName string) error {
 	f.renames = append(f.renames, fakeRename{old: oldName, new: newName})
 	delete(f.exists, oldName)
 	f.exists[newName] = true
+	if meta, ok := f.metadata[oldName]; ok {
+		delete(f.metadata, oldName)
+		f.metadata[newName] = meta
+	}
 	return nil
 }
 
@@ -90,6 +115,7 @@ func (f *fakeTranscriptStore) Delete(name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletes = append(f.deletes, name)
+	delete(f.metadata, name)
 	return nil
 }
 

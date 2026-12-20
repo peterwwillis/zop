@@ -367,9 +367,17 @@ func (s *Server) handleAgentSwitch(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err)
 		return
 	}
+	before := uc.ctrl.CurrentSession()
 	if err := uc.ctrl.SetAgent(req.Agent); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// Record the chosen agent on the session the user was in and on the
+	// session namespace the agent switch opened, so reopening restores it.
+	for _, name := range []string{before, uc.ctrl.CurrentSession()} {
+		if err := uc.ctrl.SaveSessionMetadata(name); err != nil {
+			log.Printf("[webui] warning: failed to persist agent change on session %q: %v", name, err)
+		}
 	}
 	writeJSON(w, map[string]string{"status": "ok", "agent": uc.ctrl.ActiveAgent()})
 }
@@ -400,6 +408,10 @@ func (s *Server) handleProviderSwitch(w http.ResponseWriter, r *http.Request) {
 	if err := persistAgentField(uc.ctrl, "provider", req.Provider); err != nil {
 		log.Printf("[webui] warning: failed to persist provider change: %v", err)
 	}
+	// Record the choice on the current session so reopening it restores it.
+	if err := uc.ctrl.SaveSessionMetadata(uc.ctrl.CurrentSession()); err != nil {
+		log.Printf("[webui] warning: failed to persist provider on session: %v", err)
+	}
 	writeJSON(w, map[string]string{"status": "ok", "provider": req.Provider})
 }
 
@@ -428,6 +440,10 @@ func (s *Server) handleModelSwitch(w http.ResponseWriter, r *http.Request) {
 	// Persist model change to config so it survives controller recreation.
 	if err := persistAgentField(uc.ctrl, "model", req.Model); err != nil {
 		log.Printf("[webui] warning: failed to persist model change: %v", err)
+	}
+	// Record the choice on the current session so reopening it restores it.
+	if err := uc.ctrl.SaveSessionMetadata(uc.ctrl.CurrentSession()); err != nil {
+		log.Printf("[webui] warning: failed to persist model on session: %v", err)
 	}
 	writeJSON(w, map[string]string{"status": "ok", "model": req.Model})
 }

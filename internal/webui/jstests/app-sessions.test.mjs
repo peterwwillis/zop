@@ -97,6 +97,8 @@ function setup(folders, current = 'mobile-default') {
   const requests = [];
   const statuses = [];
   let cleared = 0;
+  let configLoads = 0;
+  let messagesLoaded = 0;
   globalThis.document = { createElement: makeEl };
 
   const previousFetch = globalThis.fetch;
@@ -109,6 +111,9 @@ function setup(folders, current = 'mobile-default') {
     }
     if (url === '/api/sessions' && method === 'POST') {
       return jsonRes({ status: 'ok', session: (body && body.name ? body.name : 'chat') + '-default' });
+    }
+    if (url.startsWith('/api/sessions/') && url.endsWith('/switch') && method === 'POST') {
+      return jsonRes({ status: 'ok', session: (body && body.name) || '' });
     }
     if (url === '/api/chat/clear' && method === 'POST') {
       return jsonRes({ status: 'ok' });
@@ -125,7 +130,10 @@ function setup(folders, current = 'mobile-default') {
     },
     chat: {
       isSending: () => false,
-      clearMessages: () => { cleared++; }
+      clearMessages: () => { cleared++; },
+      loadMessages: () => { messagesLoaded++; },
+      loadUsage: () => {},
+      loadConfig: () => { configLoads++; }
     }
   };
   const sessions = sessionsModule.init(ctx);
@@ -135,7 +143,12 @@ function setup(folders, current = 'mobile-default') {
     delete globalThis.document;
   }
 
-  return { dom, ctx, sessions, requests, statuses, cleanup, clearedCount: () => cleared };
+  return {
+    dom, ctx, sessions, requests, statuses, cleanup,
+    clearedCount: () => cleared,
+    configLoadCount: () => configLoads,
+    messagesLoadedCount: () => messagesLoaded
+  };
 }
 
 // ── folder controls ───────────────────────────────────────────────────────
@@ -248,6 +261,27 @@ test('a selected folder that no longer exists is forgotten on reload', async () 
     await trigger(h.dom.newChatBtn, 'click');
     assert.ok(h.requests.some(r => r.url === '/api/chat/clear'),
       'a deleted folder must not receive the next chat');
+  } finally {
+    h.cleanup();
+  }
+});
+
+// ding-7be19635: the header selectors are per session, so switching sessions
+// must reload /api/config (not just the title and messages).
+test('switching sessions reloads the config selectors', async () => {
+  const h = setup([
+    { name: 'work', sessions: [] },
+    { name: '', sessions: ['one-default', 'two-default'] }
+  ]);
+  try {
+    await h.sessions.load();
+    await h.sessions.switchSession('two-default');
+
+    const sw = h.requests.find(r => r.method === 'POST' && r.url === '/api/sessions/two-default/switch');
+    assert.ok(sw, 'switchSession must POST the switch endpoint');
+    assert.equal(h.configLoadCount(), 1, 'switchSession must reload /api/config for the header selectors');
+    assert.equal(h.messagesLoadedCount(), 1, 'switchSession must load the session messages');
+    assert.equal(h.dom.chatTitle.value, 'two-default');
   } finally {
     h.cleanup();
   }

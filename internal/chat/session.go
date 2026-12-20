@@ -34,6 +34,8 @@ type autoSessionState struct {
 type SessionMetadata struct {
 	SessionID   string  `json:"session_id"`
 	Agent       string  `json:"agent"`
+	Provider    string  `json:"provider,omitempty"`
+	Model       string  `json:"model,omitempty"`
 	ConfigFile  string  `json:"config_file,omitempty"`
 	Verbose     bool    `json:"verbose,omitempty"`
 	Debug       bool    `json:"debug,omitempty"`

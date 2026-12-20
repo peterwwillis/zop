@@ -749,10 +749,49 @@ func (c *Controller) ListSessions() ([]string, error) {
 	return c.sessionMgr.List()
 }
 
+// applyAgentRuntime switches the provider runtime to another agent without
+// changing session naming or loading history. SwitchSession uses it to restore
+// the agent recorded on a session; the caller owns the session switch.
+func (c *Controller) applyAgentRuntime(name string) error {
+	c.mu.Lock()
+	if _, ok := c.cfg.Agents[name]; !ok {
+		c.mu.Unlock()
+		return fmt.Errorf("agent %q not found in config", name)
+	}
+	if c.agentName == name {
+		c.mu.Unlock()
+		return nil
+	}
+	cfg := cloneConfigLocked(c.cfg)
+	configPath := c.configPath
+	c.mu.Unlock()
+
+	// Build the new agent's runtime outside the lock: it lists models and
+	// connects MCP servers over the network (ding-c79b784d).
+	rt, err := buildRuntime(context.Background(), cfg, configPath, name)
+	if err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	oldClients := c.installRuntimeLocked(rt)
+	c.agentName = name
+	err = c.refreshSystemPromptLocked()
+	c.mu.Unlock()
+
+	closeMCPClients(oldClients)
+	return err
+}
+
 // SwitchSession switches to a different chat session, loading its history.
 // A switch while a turn is streaming is refused with ErrSendInProgress: the
 // in-flight turn owns the current transcript and would otherwise overwrite
 // the transcript of the session being switched to.
+//
+// A session's metadata sidecar records the agent, provider and model it was
+// last used with; switching applies those values so the header selectors show
+// the session's own selection. A session without metadata keeps the current
+// selection.
 func (c *Controller) SwitchSession(name string) error {
 	release, err := c.tryBeginCurrentSessionMutation("switch session")
 	if err != nil {
@@ -761,13 +800,113 @@ func (c *Controller) SwitchSession(name string) error {
 	defer release()
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	if c.sessionMgr == nil {
+		c.mu.Unlock()
 		return fmt.Errorf("session manager not available")
 	}
-	c.sessionBase = name
+	target := c.resolveSwitchTargetLocked(name)
+	meta, metaErr := c.sessionMgr.GetMetadata(target)
+	if metaErr != nil {
+		fmt.Fprintf(os.Stderr, "[zop] could not read session metadata %q: %v\n", target, metaErr)
+		meta = nil
+	}
+	c.mu.Unlock()
+
+	if meta != nil {
+		c.applySessionMetadata(meta)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sessionBase = target
 	return c.loadHistoryLocked()
+}
+
+// applySessionMetadata applies the selection stored on a session to the live
+// controller. Values that no longer resolve are logged and skipped: a stale
+// sidecar must not stop the user from opening the session.
+func (c *Controller) applySessionMetadata(meta *chat.SessionMetadata) {
+	if meta.Agent != "" {
+		if err := c.applyAgentRuntime(meta.Agent); err != nil {
+			fmt.Fprintf(os.Stderr, "[zop] session agent %q not applied: %v\n", meta.Agent, err)
+		}
+	}
+	if meta.Provider != "" && meta.Provider != c.CurrentProviderName() {
+		if err := c.SetProviderByName(meta.Provider); err != nil {
+			fmt.Fprintf(os.Stderr, "[zop] session provider %q not applied: %v\n", meta.Provider, err)
+		}
+	}
+	if meta.Model != "" && meta.Model != c.CurrentModelKey() {
+		if err := c.SetModel(meta.Model); err != nil {
+			fmt.Fprintf(os.Stderr, "[zop] session model %q not applied: %v\n", meta.Model, err)
+		}
+	}
+}
+
+// sessionSelection is the header selector state recorded on a session.
+type sessionSelection struct {
+	agent    string
+	provider string
+	model    string
+}
+
+// selectionLocked snapshots the active agent's selector values. Caller must
+// hold c.mu.
+func (c *Controller) selectionLocked() sessionSelection {
+	sel := sessionSelection{agent: c.agentName, model: c.modelKey}
+	if c.cfg != nil {
+		if agent, err := c.cfg.GetAgent(c.agentName); err == nil {
+			sel.provider = agent.Provider
+		}
+	}
+	if sel.model == "" {
+		sel.model = c.modelConfig.ModelID
+	}
+	return sel
+}
+
+// saveSessionSelection writes the selection into a session's metadata sidecar,
+// preserving fields other tools stored there (CLI flags, TTS settings, ...).
+func saveSessionSelection(mgr transcriptStore, name string, sel sessionSelection) error {
+	if mgr == nil || name == "" {
+		return nil
+	}
+	meta, err := mgr.GetMetadata(name)
+	if err != nil {
+		return err
+	}
+	if meta == nil {
+		meta = &chat.SessionMetadata{}
+	}
+	meta.Agent = sel.agent
+	meta.Provider = sel.provider
+	meta.Model = sel.model
+	return mgr.SaveMetadata(name, *meta)
+}
+
+// SaveSessionMetadata records the controller's active agent, provider and model
+// on the named session's metadata sidecar. name must be the stored
+// (agent-suffixed) session name, as returned by CurrentSession.
+func (c *Controller) SaveSessionMetadata(name string) error {
+	if name == "" {
+		return nil
+	}
+	c.mu.Lock()
+	mgr := c.sessionMgr
+	sel := c.selectionLocked()
+	c.mu.Unlock()
+	return saveSessionSelection(mgr, name, sel)
+}
+
+// resolveSwitchTargetLocked resolves a switch target to its stored session
+// name. An existing transcript or metadata sidecar under the given name wins,
+// which lets a cross-agent session (whose file name carries another agent's
+// suffix) be opened by its stored name. Caller must hold c.mu.
+func (c *Controller) resolveSwitchTargetLocked(name string) string {
+	if c.sessionKnownLocked(name) {
+		return name
+	}
+	return c.resolveSessionNameLocked(name)
 }
 
 // ResetSession resets the controller to a fresh default session without
@@ -821,6 +960,23 @@ func (c *Controller) sessionExistsLocked(name string) bool {
 	}
 	ok, err := c.sessionMgr.Exists(name)
 	return err == nil && ok
+}
+
+// sessionMetadataExistsLocked reports whether a metadata sidecar is stored
+// under name. A metadata-only session (created but given no message yet) keeps
+// its stored name across agent switches. Caller must hold c.mu.
+func (c *Controller) sessionMetadataExistsLocked(name string) bool {
+	if c.sessionMgr == nil || name == "" {
+		return false
+	}
+	meta, err := c.sessionMgr.GetMetadata(name)
+	return err == nil && meta != nil
+}
+
+// sessionKnownLocked reports whether either a transcript or a metadata sidecar
+// pins name as a stored session name. Caller must hold c.mu.
+func (c *Controller) sessionKnownLocked(name string) bool {
+	return c.sessionExistsLocked(name) || c.sessionMetadataExistsLocked(name)
 }
 
 // RenameSession renames a session file from old to new.
@@ -944,7 +1100,14 @@ func (c *Controller) SaveCurrentSession() error {
 		return nil
 	}
 	// Session files never store the system prefix (see buildSystemMessagesLocked).
-	return c.sessionMgr.Save(c.sessionNameLocked(), zopengine.WithoutSystemMessages(c.messages))
+	name := c.sessionNameLocked()
+	if err := c.sessionMgr.Save(name, zopengine.WithoutSystemMessages(c.messages)); err != nil {
+		return err
+	}
+	if err := saveSessionSelection(c.sessionMgr, name, c.selectionLocked()); err != nil {
+		fmt.Fprintf(os.Stderr, "[zop] warning: could not save session metadata: %v\n", err)
+	}
+	return nil
 }
 
 // buildSystemMessagesLocked builds the fresh system-role prefix of the
@@ -1017,6 +1180,7 @@ func (c *Controller) SendPromptWithStatus(ctx context.Context, prompt string, st
 	configPath := c.configPath
 	cfgSnap := cloneConfigLocked(c.cfg)
 	agentName := c.agentName
+	selection := c.selectionLocked()
 	c.mu.Unlock()
 
 	st := promptState{cfg: cfgSnap, configPath: configPath, agentName: agentName, modelCfg: modelCfg}
@@ -1055,6 +1219,9 @@ func (c *Controller) SendPromptWithStatus(ctx context.Context, prompt string, st
 			// in-memory transcript keeps the full prefix for the next send.
 			if err := sessionMgr.Save(sessionName, zopengine.WithoutSystemMessages(messages)); err != nil {
 				return err
+			}
+			if err := saveSessionSelection(sessionMgr, sessionName, selection); err != nil {
+				fmt.Fprintf(os.Stderr, "[zop] warning: could not save session metadata: %v\n", err)
 			}
 		}
 		c.mu.Lock()
@@ -1281,11 +1448,11 @@ func (c *Controller) namerLocked() sessionNamer {
 // second, empty session. Caller must hold c.mu.
 func (c *Controller) sessionNameLocked() string {
 	stored := c.namerLocked().stored()
-	if c.sessionExistsLocked(stored) {
+	if c.sessionKnownLocked(stored) {
 		return stored
 	}
 	base := c.namerLocked().validBase()
-	if base != stored && c.sessionExistsLocked(base) {
+	if base != stored && c.sessionKnownLocked(base) {
 		return base
 	}
 	return stored

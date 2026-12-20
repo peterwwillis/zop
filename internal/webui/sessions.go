@@ -481,9 +481,13 @@ func (s *Server) handleSessionList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, map[string]interface{}{
-		"sessions": sessions,
-		"current":  current,
-		"folders":  folders,
+		"sessions":          sessions,
+		"current":           current,
+		"folders":           folders,
+		"active_agent":      uc.ctrl.ActiveAgent(),
+		"current_provider":  uc.ctrl.CurrentProviderName(),
+		"current_model":     uc.ctrl.CurrentModelName(),
+		"current_model_key": uc.ctrl.CurrentModelKey(),
 	})
 }
 

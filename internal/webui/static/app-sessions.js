@@ -228,6 +228,9 @@
           dom.chatTitle.value = name;
           ctx.chat.loadMessages();
           ctx.chat.loadUsage();
+          // The session's stored agent/provider/model is now the controller's
+          // selection: reload the header selectors so they show it.
+          await ctx.chat.loadConfig();
           load();
         } catch (e) {
           console.error('switchSession', e);

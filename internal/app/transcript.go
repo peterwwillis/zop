@@ -25,6 +25,11 @@ type transcriptStore interface {
 	// Get loads the message history of a session. A missing session yields
 	// (nil, nil), so an unpersisted session is not an error.
 	Get(name string) ([]provider.Message, error)
+	// GetMetadata loads a session's metadata sidecar. A missing sidecar
+	// yields (nil, nil).
+	GetMetadata(name string) (*chat.SessionMetadata, error)
+	// SaveMetadata writes a session's metadata sidecar.
+	SaveMetadata(name string, meta chat.SessionMetadata) error
 	// List returns the names of all stored sessions.
 	List() ([]string, error)
 	// Exists reports whether a session is already on disk.
