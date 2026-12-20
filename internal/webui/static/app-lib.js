@@ -316,6 +316,29 @@
     return names;
   }
 
+  // manualModelOptions builds the option values for the chat header's manual
+  // mode model dropdown. Unlike modelOptions (used by the Settings agent
+  // editor, which has provider-tagged config entries), the header only knows
+  // the flat configured model names from GET /api/config, so those are listed
+  // alongside the detected model ids fetched for the selected provider. The
+  // result is sorted and deduplicated; an unknown current value is appended so
+  // a current selection stays selectable, and an empty current value keeps a
+  // leading empty choice.
+  function manualModelOptions(configured, detected, current) {
+    const names = [];
+    function add(value) {
+      const name = value === null || value === undefined ? '' : String(value).trim();
+      if (name && !names.includes(name)) names.push(name);
+    }
+    (Array.isArray(configured) ? configured : []).forEach(add);
+    detectedModelIds(detected).forEach(add);
+    names.sort();
+    const cur = current === null || current === undefined ? '' : String(current).trim();
+    if (cur === '') return ['', ...names];
+    if (!names.includes(cur)) names.push(cur);
+    return names;
+  }
+
   // configSelectorState normalises a GET /api/config payload into the item
   // list and selected value for each chat header selector. Missing or
   // malformed lists become empty arrays so a partial payload cannot crash the
@@ -494,6 +517,7 @@
     nextSessionName,
     providerOptions,
     modelOptions,
+    manualModelOptions,
     configSelectorState,
     populateSelect,
     formatUsage,

@@ -23,6 +23,7 @@ const {
   nextSessionName,
   providerOptions,
   modelOptions,
+  manualModelOptions,
   configSelectorState,
   populateSelect,
   formatUsage,
@@ -515,6 +516,40 @@ test('modelOptions tolerates missing inputs and odd values', () => {
   assert.deepEqual(modelOptions(null, null, null, null), ['']);
   assert.deepEqual(modelOptions({ '': {}, a: { provider: 'p' } }, { p: null }, 'p', undefined), ['', 'a']);
   assert.deepEqual(modelOptions({ a: { provider: 'p' } }, { p: 'str' }, 'p', 'x'), ['a', 'x']);
+});
+
+// ── manualModelOptions ───────────────────────────────────────────────────
+
+test('manualModelOptions merges configured and detected models sorted', () => {
+  assert.deepEqual(
+    manualModelOptions(['mock'], [{ id: 'zeta' }, 'alpha', { name: 'named' }], 'mock'),
+    ['alpha', 'mock', 'named', 'zeta']
+  );
+});
+
+test('manualModelOptions deduplicates and keeps the current selection', () => {
+  assert.deepEqual(
+    manualModelOptions(['mock', 'shared'], ['shared', 'detected'], 'shared'),
+    ['detected', 'mock', 'shared']
+  );
+  // An unknown current value is appended so it stays selectable.
+  assert.deepEqual(
+    manualModelOptions(['mock'], ['detected'], 'manual-value'),
+    ['detected', 'mock', 'manual-value']
+  );
+});
+
+test('manualModelOptions keeps an empty leading choice when current is empty', () => {
+  assert.deepEqual(manualModelOptions(['mock'], ['detected'], ''), ['', 'detected', 'mock']);
+  assert.deepEqual(manualModelOptions([], [], ''), ['']);
+  assert.deepEqual(manualModelOptions([], [], 'manual-value'), ['manual-value']);
+});
+
+test('manualModelOptions tolerates missing or odd inputs', () => {
+  assert.deepEqual(manualModelOptions(undefined, undefined, undefined), ['']);
+  assert.deepEqual(manualModelOptions(null, null, null), ['']);
+  assert.deepEqual(manualModelOptions('not-a-list', 'not-a-list', ''), ['']);
+  assert.deepEqual(manualModelOptions([' mock '], [{ id: '  ' }, null, ' det '], 'mock'), ['det', 'mock']);
 });
 
 // ── configSelectorState ──────────────────────────────────────────────────

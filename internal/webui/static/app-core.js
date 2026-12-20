@@ -232,6 +232,14 @@
       let currentAbortCtrl = null;
       let mode = 'agent'; // 'agent' or 'manual'
 
+      // Models known to the manual mode pickers: the configured model names
+      // from GET /api/config plus the detected model ids last fetched for each
+      // provider from GET /api/providers/<name>/models. The cache lets a
+      // config reload keep the detected options visible until the refresh
+      // request answers (ding-23c8adc9).
+      let configuredModels = [];
+      const detectedByProvider = {};
+
       // Markdown rendering (optional, off switch in Settings → Tools)
 
       function renderMarkdownEnabled() {
@@ -416,7 +424,17 @@
 
       // Chat header: agent/manual mode and the provider/model pickers
 
-      function setMode(newMode) {
+      // manualModelItems merges the configured models with the detected models
+      // cached for the provider and keeps the current selection when valid.
+      function manualModelItems(providerName, current) {
+        return lib.manualModelOptions(
+          configuredModels,
+          providerName ? detectedByProvider[providerName] : [],
+          current
+        );
+      }
+
+      async function setMode(newMode) {
         mode = newMode;
         if (mode === 'agent') {
           dom.agentControls.style.display = '';
@@ -430,15 +448,18 @@
           dom.manualControlsModel.style.display = '';
           dom.modeToggle.textContent = 'Manual';
           dom.modeToggle.classList.add('manual');
+          // Fill the model dropdown for the current provider right away; do
+          // not wait for the user to pick the provider again (ding-23c8adc9).
+          await loadModelsForProvider(dom.providerSelect.value, dom.modelSelect.value);
         }
       }
 
-      dom.modeToggle.addEventListener('click', () => {
+      dom.modeToggle.addEventListener('click', async () => {
         if (isSending) {
           setStatus('Wait for the current response', 'idle');
           return;
         }
-        setMode(mode === 'agent' ? 'manual' : 'agent');
+        await setMode(mode === 'agent' ? 'manual' : 'agent');
         // Reload dropdowns for the new mode
         loadConfig();
         loadMessages();
@@ -453,9 +474,17 @@
           }
           const data = await res.json();
           const state = lib.configSelectorState(data);
+          configuredModels = state.models.items;
           lib.populateSelect(dom.agentSelect, state.agents.items, state.agents.selected);
           lib.populateSelect(dom.providerSelect, state.providers.items, state.providers.selected);
-          lib.populateSelect(dom.modelSelect, state.models.items, state.models.selected);
+          const providerName = state.providers.selected || dom.providerSelect.value;
+          const model = state.models.selected;
+          lib.populateSelect(dom.modelSelect, manualModelItems(providerName, model), model);
+          // In manual mode the detected models for the selected provider must
+          // be present too; fetch them when this provider has nothing cached.
+          if (mode === 'manual' && providerName && !detectedByProvider[providerName]) {
+            loadModelsForProvider(providerName, dom.modelSelect.value);
+          }
         } catch (e) {
           console.error('loadConfig', e);
         }
@@ -463,15 +492,23 @@
 
       async function loadModelsForProvider(providerName, currentModel) {
         if (!providerName) return;
+        const current = currentModel === undefined || currentModel === null
+          ? dom.modelSelect.value : currentModel;
         try {
           const res = await fetch('/api/providers/' + encodeURIComponent(providerName) + '/models');
           if (!res.ok) {
             setStatus('Error loading models: ' + await util.apiError(res), 'error');
+            if (dom.providerSelect.value === providerName) {
+              lib.populateSelect(dom.modelSelect, manualModelItems(providerName, current), current);
+            }
             return;
           }
           const data = await res.json();
-          const models = lib.detectedModelIds(data.models || []);
-          lib.populateSelect(dom.modelSelect, models, currentModel || '');
+          detectedByProvider[providerName] = lib.detectedModelIds(data.models || []);
+          // A slower answer for a provider the user already left must not
+          // overwrite the dropdown of the newly selected provider.
+          if (dom.providerSelect.value && dom.providerSelect.value !== providerName) return;
+          lib.populateSelect(dom.modelSelect, manualModelItems(providerName, current), current);
         } catch (e) {
           console.error('loadModelsForProvider', e);
         }
@@ -492,13 +529,10 @@
           const data = await res.json();
           const models = data.models || [];
           setStatus('Loaded ' + (data.discovered || 0) + ' models from ' + providerName, 'idle');
+          detectedByProvider[providerName] = lib.detectedModelIds(models);
           if (dom.providerSelect.value === providerName) {
-            const ids = lib.detectedModelIds(models);
-            if (ids.length) {
-              lib.populateSelect(dom.modelSelect, ids, dom.modelSelect.value);
-            } else {
-              loadModelsForProvider(providerName, dom.modelSelect.value);
-            }
+            const current = dom.modelSelect.value;
+            lib.populateSelect(dom.modelSelect, manualModelItems(providerName, current), current);
           }
           return models;
         } catch (e) {
@@ -539,7 +573,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ provider: providerName })
           });
-          loadModelsForProvider(providerName, dom.modelSelect.value);
+          await loadModelsForProvider(providerName, dom.modelSelect.value);
         } catch (e) {
           console.error('switch provider', e);
         }
