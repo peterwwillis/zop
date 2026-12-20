@@ -316,6 +316,25 @@
     return names;
   }
 
+  // configSelectorState normalises a GET /api/config payload into the item
+  // list and selected value for each chat header selector. Missing or
+  // malformed lists become empty arrays so a partial payload cannot crash the
+  // refresh. The model selection prefers current_model_key because the model
+  // selector lists config keys, while current_model is the resolved model id.
+  function configSelectorState(data) {
+    const d = data && typeof data === 'object' ? data : {};
+    const list = v => (Array.isArray(v) ? v : []);
+    const str = v => (v === null || v === undefined ? '' : String(v));
+    return {
+      agents: { items: list(d.agents), selected: str(d.active_agent) },
+      providers: { items: list(d.providers), selected: str(d.current_provider) },
+      models: {
+        items: list(d.models),
+        selected: str(d.current_model_key || d.current_model)
+      }
+    };
+  }
+
   // populateSelect fills a <select> and restores the selection: an explicit
   // selection wins, otherwise the previous value is kept if still present.
   function populateSelect(select, items, selected) {
@@ -475,6 +494,7 @@
     nextSessionName,
     providerOptions,
     modelOptions,
+    configSelectorState,
     populateSelect,
     formatUsage,
     detectedModelIds,

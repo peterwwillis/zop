@@ -452,9 +452,10 @@
             return;
           }
           const data = await res.json();
-          lib.populateSelect(dom.agentSelect, data.agents || [], data.active_agent);
-          lib.populateSelect(dom.providerSelect, data.providers || [], data.current_provider);
-          lib.populateSelect(dom.modelSelect, data.models || [], data.current_model_key || data.current_model || '');
+          const state = lib.configSelectorState(data);
+          lib.populateSelect(dom.agentSelect, state.agents.items, state.agents.selected);
+          lib.populateSelect(dom.providerSelect, state.providers.items, state.providers.selected);
+          lib.populateSelect(dom.modelSelect, state.models.items, state.models.selected);
         } catch (e) {
           console.error('loadConfig', e);
         }

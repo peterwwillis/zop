@@ -23,6 +23,7 @@ const {
   nextSessionName,
   providerOptions,
   modelOptions,
+  configSelectorState,
   populateSelect,
   formatUsage,
   detectedModelIds,
@@ -516,6 +517,60 @@ test('modelOptions tolerates missing inputs and odd values', () => {
   assert.deepEqual(modelOptions({ a: { provider: 'p' } }, { p: 'str' }, 'p', 'x'), ['a', 'x']);
 });
 
+// ── configSelectorState ──────────────────────────────────────────────────
+
+test('configSelectorState extracts the header selector items and selections', () => {
+  const state = configSelectorState({
+    agents: ['default', 'newagent'],
+    active_agent: 'default',
+    providers: ['llamaswap'],
+    current_provider: 'llamaswap',
+    models: ['mock'],
+    current_model_key: 'mock',
+    current_model: 'mock-model-id'
+  });
+  assert.deepEqual(state.agents, { items: ['default', 'newagent'], selected: 'default' });
+  assert.deepEqual(state.providers, { items: ['llamaswap'], selected: 'llamaswap' });
+  assert.deepEqual(state.models, { items: ['mock'], selected: 'mock' });
+});
+
+test('configSelectorState prefers the model config key over the resolved id', () => {
+  const state = configSelectorState({
+    models: ['key1', 'key2'],
+    current_model_key: 'key2',
+    current_model: 'resolved-id'
+  });
+  assert.equal(state.models.selected, 'key2');
+});
+
+test('configSelectorState falls back to current_model when no key is reported', () => {
+  const state = configSelectorState({ models: ['resolved-id'], current_model: 'resolved-id' });
+  assert.equal(state.models.selected, 'resolved-id');
+  assert.equal(configSelectorState({ current_model_key: '', current_model: 'id' }).models.selected, 'id');
+});
+
+test('configSelectorState tolerates missing, malformed and odd payloads', () => {
+  const blank = {
+    agents: { items: [], selected: '' },
+    providers: { items: [], selected: '' },
+    models: { items: [], selected: '' }
+  };
+  assert.deepEqual(configSelectorState(undefined), blank);
+  assert.deepEqual(configSelectorState(null), blank);
+  // Non-array lists are replaced with empty arrays instead of breaking forEach.
+  assert.deepEqual(configSelectorState({ agents: 'nope', providers: {}, models: null }), blank);
+  // Scalar selections are stringified; null/undefined become empty strings.
+  assert.deepEqual(configSelectorState({
+    agents: ['a'], active_agent: 0,
+    providers: ['p'], current_provider: null,
+    models: ['m'], current_model_key: undefined, current_model: 7
+  }), {
+    agents: { items: ['a'], selected: '0' },
+    providers: { items: ['p'], selected: '' },
+    models: { items: ['m'], selected: '7' }
+  });
+});
+
 // ── populateSelect ────────────────────────────────────────────────────────
 
 test('populateSelect fills options and selects the requested item', () => {
@@ -592,7 +647,7 @@ test('app-lib.js exports window.ZopLib in a browser-shaped context', () => {
   assert.equal(typeof sandbox.ZopLib, 'object');
   for (const name of ['escapeHtml', 'renderMarkdown', 'formatAssistantText',
     'splitTextForSpeech', 'createSSEParser', 'performSessionMove', 'providerOptions',
-    'populateSelect', 'detectedModelIds', 'renderDetectedModels',
+    'configSelectorState', 'populateSelect', 'detectedModelIds', 'renderDetectedModels',
     'mergeModelList', 'modelMetadataSummary']) {
     assert.equal(typeof sandbox.ZopLib[name], 'function', name + ' missing from window.ZopLib');
   }

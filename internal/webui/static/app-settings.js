@@ -675,8 +675,11 @@
           dom.settingsSaveStatus.textContent = 'Saved successfully';
           dom.settingsSaveStatus.className = 'success';
           setStatus('Configuration saved', 'idle');
-          // Reload TTS status in case config changed
-          await loadSettings();
+          // Refresh the header agent/provider/model selectors from the saved
+          // config, and reload TTS status in case config changed. Both run
+          // even if the other fails: a saved config must never leave the
+          // header selectors showing the old list.
+          await Promise.allSettled([ctx.chat.loadConfig(), loadSettings()]);
         } catch (e) {
           dom.settingsSaveStatus.textContent = 'Error: ' + e.message;
           dom.settingsSaveStatus.className = 'error';
