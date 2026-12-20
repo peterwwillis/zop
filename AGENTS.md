@@ -1,5 +1,22 @@
 # Agent Guidelines
 
+## Files Outside This Repository
+
+- **NEVER edit, create, delete, move or chmod any file outside this repository
+  without asking the user first.** This includes home-directory scripts
+  (`~/bin`, `~/.local/bin`), systemd user units (`~/.config/systemd/user`),
+  dotfiles, `.env`-style config in other projects, and anything under `~` or
+  `/etc`.
+- The same applies to changing outside state: enabling, disabling, starting or
+  stopping systemd user services, removing containers, and killing processes
+  that were not started for this task. Report the problem and propose the exact
+  command instead; let the user approve or run it.
+- Downgrade only if the user explicitly asks you to change that file or state.
+  A helper script, systemd unit or service the user set up is the user's file,
+  even when it points at this repository's compose file.
+- Proposed changes to outside files belong in your report (file path, current
+  text, proposed text), never applied directly.
+
 ## Before Finishing Any Task
 
 1. **Always make sure there are tests to cover every use case you are asked to implement**
