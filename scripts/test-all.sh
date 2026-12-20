@@ -120,31 +120,21 @@ echo ""
 echo "=== Pass 3: E2E Tests ==="
 
 # Playwright is optional tooling here: skip this pass (exit 0) instead of
-# hard-failing when the browser server is simply not running.
-# The browser server is the generic `playwright` container started by
-# ~/bin/playwright-server.sh (docker-compose.test.yml: container_name:
-# playwright). PLAYWRIGHT_CONTAINER_NAME overrides the name; the older
-# zop-playwright name is still accepted.
-PLAYWRIGHT_CONTAINER=""
-for candidate in "${PLAYWRIGHT_CONTAINER_NAME:-}" playwright zop-playwright; do
-  [ -n "${candidate}" ] || continue
-  if $DOCKER ps --format '{{.Names}}' | grep -qx "${candidate}"; then
-    PLAYWRIGHT_CONTAINER="${candidate}"
-    break
-  fi
-done
+# hard-failing when the browser server is simply not running. The browser runs
+# in the default docker context on host loopback (127.0.0.1:9222), reachable
+# from Colima as host.docker.internal:9222.
 E2E_SKIP=""
 if [ -z "${PLAYWRIGHT_WS}" ]; then
   E2E_SKIP="PLAYWRIGHT_WS_URI is not set"
-elif [ -z "${PLAYWRIGHT_CONTAINER}" ]; then
-  E2E_SKIP="no Playwright container is running (looked for ${PLAYWRIGHT_CONTAINER_NAME:-playwright})"
+elif ! curl -s --max-time 3 "http://localhost:9222/json" | grep -q wsEndpointPath; then
+  E2E_SKIP="Playwright browser server is not answering on 127.0.0.1:9222"
 fi
 
 if [ -n "${E2E_SKIP}" ]; then
   check_skip "E2E tests (${E2E_SKIP})"
-  echo "  Start a browser server and re-run with PLAYWRIGHT_WS_URI set to the"
-  echo "  ws URL it prints; the exact command is in .github/workflows/test.yml"
-  echo "  (webui-e2e job, \"Start Playwright browser server\")."
+  echo "  Start a browser server (~/bin/playwright-server.sh start) and set"
+  echo "  PLAYWRIGHT_WS_URI=ws://localhost:9222/ws; the exact command is in"
+  echo "  .github/workflows/test.yml (webui-e2e job, \"Start Playwright browser server\")."
 else
   if bash "${SCRIPT_DIR}/test-e2e.sh"; then
     check_pass "E2E tests"

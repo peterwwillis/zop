@@ -4,12 +4,12 @@ set -euo pipefail
 # Args: $1 = zop web UI base URL (e.g. http://localhost:8080)
 
 ZOP_WEB_URL="${1:-http://localhost:8080}"
-PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI:-ws://host.docker.internal:3000/}"
-PLAYWRIGHT_HTTP="$(echo "${PLAYWRIGHT_WS}" | sed 's|^ws|http|')"
+PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI:-ws://host.docker.internal:9222/ws}"
+# Health probe goes to the bare host:port (/json), not the /ws path.
+PLAYWRIGHT_HTTP="$(echo "${PLAYWRIGHT_WS}" | sed -E 's|^ws|http|; s#^(https?://[^/]+).*#\1#')"
 TEST_DIR="/playwright-tests"
 
-if ! curl -s --max-time 5 "${PLAYWRIGHT_HTTP}json" >/dev/null 2>&1 && \
-   ! curl -s --max-time 5 "${PLAYWRIGHT_HTTP}" >/dev/null 2>&1; then
+if ! curl -s --max-time 5 "${PLAYWRIGHT_HTTP}/json" | grep -q wsEndpointPath; then
   echo "ERROR: Playwright browser server not reachable at ${PLAYWRIGHT_WS}"
   echo "Set PLAYWRIGHT_WS_URI to the correct WebSocket endpoint."
   exit 1

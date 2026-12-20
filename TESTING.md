@@ -73,7 +73,6 @@ Variables the scripts read:
 | `ZOP_WEB_PORT` | `test-all.sh`, `test-e2e.sh` | Host port for the `zop web` under test |
 | `ZOP_TEST_LLM_URL`, `ZOP_TEST_MODEL` | `test-all.sh`, `test-integration.sh` | LLM endpoint/model for the integration pass |
 | `PLAYWRIGHT_WS_URI` | `test-all.sh`, `test-e2e.sh`, `playwright.config.ts` | Playwright browser server (`ws://host:port/path`) |
-| `PLAYWRIGHT_CONTAINER_NAME` | `test-all.sh`, `test-e2e.sh` | Container name to check for (default `playwright`, the generic browser server; the older `zop-playwright` name is still accepted) |
 | `ZOP_E2E_DOCKER_CONTEXT`, `ZOP_E2E_NETWORK`, `ZOP_E2E_PLAYWRIGHT_WS`, `ZOP_E2E_WEB_PORT`, `ZOP_E2E_LLM_URL`, `ZOP_E2E_MODEL` | `test-playwright.sh` | Its own docker-compose style setup |
 
 `BUILD_TAGS` (default `whisper tts`) and `TEST_ARGS` are forwarded to the
@@ -276,17 +275,33 @@ when adding voice tests.
 
 The Playwright browser server is a generic local service, not a zop script:
 `~/bin/playwright-server.sh {start|stop|status}` manages the `playwright`
-container (compose service `playwright`, port 9222, ws path `/ws`), usually
-through the systemd user unit `zop-playwright.service`.
+container (compose service `playwright`), usually through the systemd user
+unit `playwright.service`.
+
+The test stack uses a **split Docker topology, loopback only**:
+
+| Piece | Docker context | Bind address | Reached from the other side at |
+|-------|----------------|--------------|-------------------------------|
+| Playwright browser | default (host docker) | `127.0.0.1:9222` (host networking, launch config `host: 127.0.0.1`) | `ws://host.docker.internal:9222/ws` from Colima |
+| `zop web` / test runner | Colima | host `127.0.0.1:18580` (compose port `127.0.0.1:18580:8080`) | `http://127.0.0.1:18580` from the host-networked browser |
+
+Nothing binds `0.0.0.0`; the LAN and internet cannot reach either side. Colima
+reaches host loopback through `host.docker.internal` (Lima maps host loopback
+to `192.168.5.2`).
 
 ```bash
-~/bin/playwright-server.sh start      # or: systemctl --user start zop-playwright
+~/bin/playwright-server.sh start      # or: systemctl --user start playwright
 
-# The endpoint the test scripts need:
+# The host-side endpoint for checks (scripts use the Colima-side URL themselves):
 export PLAYWRIGHT_WS_URI=ws://localhost:9222/ws
 
 make test-e2e                         # or: make test-playwright, which manages its own volumes
 ```
+
+Verify listeners are loopback-only: `ss -ltn | grep -E '9222|18580'` must show
+only `127.0.0.1`. To keep Colima wildcard publishes off the LAN permanently,
+the Lima override in `~/.config/colima/_lima/_config/override.yaml` pins them
+to `127.0.0.1` (takes effect after `colima stop && colima start`).
 
 ### Web UI JavaScript Unit Tests (node --test)
 
@@ -345,21 +360,20 @@ part of the Docker test image passes, because they need no C++ libraries.
 ---
 
 The browser server is the generic `playwright` container started by
-`~/bin/playwright-server.sh` (the compose file's `playwright` service). The
-compose file publishes the server's `/ws` path on host port 9222, so
-`PLAYWRIGHT_WS_URI=ws://localhost:9222/ws` and the container name `playwright`
-match it. The server is not zop-specific: it just runs Playwright's
-`launch-server` and can serve any test suite. `scripts/zop-playwright-mockrun`
-is the zop helper that runs the browser specs against the mock LLM without a
-live model.
+`~/bin/playwright-server.sh`. It runs with host networking in the default
+Docker context and `launch-server` binds `127.0.0.1:9222`, so
+`PLAYWRIGHT_WS_URI=ws://localhost:9222/ws` works on the host and Colima reaches
+it at `ws://host.docker.internal:9222/ws`. The server is not zop-specific: it
+just runs Playwright's `launch-server` and can serve any test suite.
+`scripts/zop-playwright-mockrun` is the zop helper that runs the browser specs
+against the mock LLM without a live model.
 
-`scripts/test-e2e.sh` starts `zop web` in a container on `ZOP_DOCKER_NETWORK`,
-waits for `/api/health`, and runs `/playwright/run.sh` with the WebSocket URI
-rewritten for container-to-host access. It looks for the browser container
-`playwright` (override with `PLAYWRIGHT_CONTAINER_NAME`; the older
-`zop-playwright` name is still accepted). It runs
-whatever the server it started can answer, so give it a config whose provider
-resolves — the real llama-swap or the mock LLM.
+`scripts/test-e2e.sh` starts `zop web` in a Colima container published on host
+`127.0.0.1`, waits for `/api/health`, and runs `/playwright/run.sh` from
+Colima; the browser opens `http://127.0.0.1:<port>` and the runner connects to
+`ws://host.docker.internal:9222/ws`. It runs whatever the server it started can
+answer, so give it a config whose provider resolves — the real llama-swap or
+the mock LLM.
 
 ### Running the suite locally against the mock LLM
 

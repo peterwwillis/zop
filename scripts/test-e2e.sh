@@ -27,8 +27,8 @@ PLAYWRIGHT_WS="${PLAYWRIGHT_WS_URI}"
 
 DOCKER="docker --context ${CONTEXT}"
 
-# When running inside Docker on the ai-agent-lab network, reach Playwright
-# by its container name ("playwright"), not localhost.
+# PLAYWRIGHT_WS_URI is the host-side view (ws://localhost:9222/ws); the runner
+# gets the Colima-side view (ws://host.docker.internal:9222/ws) below.
 # Derive the check host from PLAYWRIGHT_WS (strip scheme and path).
 CHECK_HOST="$(echo "${PLAYWRIGHT_WS}" | sed -E 's#^(wss?|https?)://##' | cut -d: -f1)"
 CHECK_PORT="$(echo "${PLAYWRIGHT_WS}" | sed -E 's#^(wss?|https?)://##' | cut -d: -f2 | cut -d/ -f1)"
@@ -44,41 +44,15 @@ if [ -z "${PLAYWRIGHT_WS}" ]; then
 fi
 echo "Playwright WS URI: ${PLAYWRIGHT_WS}"
 
-# 2. Check the Playwright container is running (assumed pre-started by the
-# user). The browser server is the generic `playwright` container started by
-# ~/bin/playwright-server.sh. PLAYWRIGHT_CONTAINER_NAME overrides the name; the
-# older zop-specific name zop-playwright is still accepted.
-RUNNING_CONTAINERS="$($DOCKER ps --format '{{.Names}}')"
-find_playwright_container() {
-  local candidate
-  for candidate in "${PLAYWRIGHT_CONTAINER_NAME:-}" playwright zop-playwright; do
-    [ -n "${candidate}" ] || continue
-    if grep -qx "${candidate}" <<< "${RUNNING_CONTAINERS}"; then
-      PLAYWRIGHT_CONTAINER="${candidate}"
-      return 0
-    fi
-  done
-  return 1
-}
-
-if ! find_playwright_container; then
-  echo "FATAL: no Playwright container is running (looked for ${PLAYWRIGHT_CONTAINER_NAME:-playwright})"
-  echo "FATAL: Start a playwright browser server and set PLAYWRIGHT_WS_URI to the"
-  echo "FATAL: ws URL it prints (~/bin/playwright-server.sh prints both)."
-  $DOCKER ps -a --filter "name=playwright" 2>/dev/null || true
+# 2. Check the Playwright browser server is reachable on host loopback. The
+# browser runs in the DEFAULT docker context with host networking and binds
+# 127.0.0.1 only; Colima containers reach it via host.docker.internal.
+if ! curl -s --max-time 5 "http://${CHECK_HOST}:${CHECK_PORT}/json" | grep -q wsEndpointPath; then
+  echo "FATAL: Playwright browser server not reachable at ${CHECK_HOST}:${CHECK_PORT}"
+  echo "FATAL: start it with ~/bin/playwright-server.sh start"
   exit 1
 fi
-echo "Playwright container '${PLAYWRIGHT_CONTAINER}' is running"
-
-# 3. Check Playwright WS endpoint is reachable
-if ! curl -s --max-time 5 "http://${CHECK_HOST}:${CHECK_PORT}" >/dev/null 2>&1 && \
-   ! curl -s --max-time 5 "http://${CHECK_HOST}:${CHECK_PORT}/json" >/dev/null 2>&1; then
-  echo "FATAL: Playwright not reachable at ${CHECK_HOST}:${CHECK_PORT}"
-  echo "FATAL: Check that the Playwright browser server is running and WS endpoint is accessible"
-  echo "FATAL: Set PLAYWRIGHT_WS_URI to the correct WebSocket endpoint"
-  exit 1
-fi
-echo "Playwright WebSocket endpoint is reachable at ${CHECK_HOST}:${CHECK_PORT}"
+echo "Playwright browser server is reachable at ${CHECK_HOST}:${CHECK_PORT}"
 
 echo ""
 echo "=== E2E Tests (Playwright) ==="
@@ -90,7 +64,8 @@ bash "${SCRIPT_DIR}/lib/check-vendored-trees.sh" "${PROJECT_DIR}" || exit 1
 # Build test image (skip TTS CGO since sherpa-onnx libs aren't needed for web UI tests)
 $DOCKER build --target test -t "${IMAGE}" --build-arg BUILD_TAGS="" "${PROJECT_DIR}"
 
-# Start zop web server on the shared network. The config is copied in through
+# Start zop web server on the shared network. Its port is published on host
+# loopback only. The config is copied in through
 # a docker volume seeded from stdin, not a bind mount (colima served stale
 # bind-mounted files).
 echo "Starting zop web server..."
@@ -101,7 +76,7 @@ $DOCKER run --rm -i -v zop-e2e-server-config:/cfg --entrypoint sh "${IMAGE}" \
 $DOCKER run -d --rm \
   --name zop-e2e-server \
   --network "${NETWORK}" \
-  -p "${HOST_PORT}:8080" \
+  -p "127.0.0.1:${HOST_PORT}:8080" \
   -v zop-e2e-server-config:/root/.config/zop \
   -e ZOP_TEST_API_KEY=na \
   "${IMAGE}" \
@@ -124,31 +99,21 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
-# Derive Docker-side Playwright WS URI (localhost -> host.docker.internal)
-# from inside a container, localhost is the container itself, not the host.
-DOCKER_PLAYWRIGHT_WS="${PLAYWRIGHT_WS}"
-if echo "${DOCKER_PLAYWRIGHT_WS}" | grep -q '//localhost'; then
-  DOCKER_PLAYWRIGHT_WS="$(echo "${DOCKER_PLAYWRIGHT_WS}" | sed 's|//localhost|//host.docker.internal|')"
-fi
-
-# Translate http:// to ws:// for the Playwright test runner (playwright expects ws://)
-# but keep the http:// prefix for curl-based pre-flight checks.
-DOCKER_PLAYWRIGHT_WS="$(echo "${DOCKER_PLAYWRIGHT_WS}" | sed 's|^http://|ws://|')"
-if echo "${DOCKER_PLAYWRIGHT_WS}" | grep -q '/ws$'; then
-  DOCKER_PLAYWRIGHT_WS="${DOCKER_PLAYWRIGHT_WS%/ws}"
-fi
+# The Colima test runner reaches the host-networked browser server through
+# host.docker.internal (Lima maps that to host loopback). The browser itself
+# opens http://127.0.0.1:<HOST_PORT>, where Colima forwards the zop web UI.
+RUNNER_PLAYWRIGHT_WS="${ZOP_E2E_PLAYWRIGHT_WS:-ws://host.docker.internal:9222/ws}"
+BROWSER_WEB_URL="http://127.0.0.1:${HOST_PORT}"
 
 # Run Playwright tests inside Docker, connecting to remote WS.
-# Both containers are on ai-agent-lab network, so the test container
-# reaches zop-e2e-server by its container name (port 8080, internal).
 # The runner's exit status is propagated: a failing spec must fail this pass.
 RC=0
 $DOCKER run --rm \
   --network "${NETWORK}" \
-  -e PLAYWRIGHT_WS_URI="${DOCKER_PLAYWRIGHT_WS}" \
-  -e ZOP_WEB_URL="http://zop-e2e-server:8080" \
+  -e PLAYWRIGHT_WS_URI="${RUNNER_PLAYWRIGHT_WS}" \
+  -e ZOP_WEB_URL="${BROWSER_WEB_URL}" \
   "${IMAGE}" \
-  bash /playwright/run.sh "http://zop-e2e-server:8080" 2>&1 || RC=$?
+  bash /playwright/run.sh "${BROWSER_WEB_URL}" 2>&1 || RC=$?
 
 echo ""
 echo "E2E tests complete (rc=${RC})."

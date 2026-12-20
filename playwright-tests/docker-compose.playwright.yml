@@ -6,7 +6,9 @@ services:
       target: runtime
     container_name: zop-e2e
     ports:
-      - "${ZOP_E2E_WEB_PORT:-18580}:8080"
+      # Loopback only: the host-networked Playwright browser reaches it at
+      # http://127.0.0.1:<port>; nothing is exposed to the LAN.
+      - "127.0.0.1:${ZOP_E2E_WEB_PORT:-18580}:8080"
     networks:
       - ai-agent-lab
     extra_hosts:

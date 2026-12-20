@@ -43,38 +43,20 @@ $DOCKER build --target runtime -t zop-e2e "${PROJECT_DIR}"
 # specs (avoids colima bind-mount staleness for frequently-edited files).
 $DOCKER build --target test -t zop-test "${PROJECT_DIR}"
 
-# Locate the Playwright browser server via the network gateway (its port is
-# published on the Docker host) instead of a hardcoded container IP.
-# A configured ZOP_E2E_PLAYWRIGHT_WS is honored, but if it is unreachable
-# (e.g. a stale container IP in .env), fall back to gateway discovery.
-if [ -n "${ZOP_E2E_PLAYWRIGHT_WS}" ]; then
-  WS_HTTP="$(echo "${ZOP_E2E_PLAYWRIGHT_WS}" | sed 's|^ws|http|')"
-  if ! curl -s --max-time 3 "${WS_HTTP%/}/json" >/dev/null 2>&1 && \
-     ! curl -s --max-time 3 "${WS_HTTP}" >/dev/null 2>&1; then
-    echo "WARNING: Playwright browser server at ${ZOP_E2E_PLAYWRIGHT_WS} unreachable; discovering via network gateway"
-    ZOP_E2E_PLAYWRIGHT_WS=""
-  fi
+# Playwright runs in the DEFAULT docker context with host networking and binds
+# 127.0.0.1:9222 (never 0.0.0.0). Its browser reaches the Colima zop web UI at
+# http://127.0.0.1:<port>. The Colima test runner reaches the browser through
+# host.docker.internal:9222 (Lima maps host loopback to 192.168.5.2).
+if ! curl -s --max-time 3 http://127.0.0.1:9222/json | grep -q wsEndpointPath; then
+  echo "FATAL: Playwright browser server is not answering on 127.0.0.1:9222"
+  echo "FATAL: start it with ~/bin/playwright-server.sh start"
+  exit 1
 fi
-if [ -z "${ZOP_E2E_PLAYWRIGHT_WS}" ]; then
-  GW=$($DOCKER network inspect "${ZOP_E2E_NETWORK}" --format '{{(index .IPAM.Config 0).Gateway}}')
-  # 9222 is the host port docker-compose.test.yml publishes for the browser
-  # server (container port 3000). Discovering 3000 hit whatever else listened on
-  # host port 3000 instead of the browser server. The URI must use the ws://
-  # scheme with the /ws path: an http:// URI makes Playwright fetch that URL and
-  # parse the reply as JSON, which fails against the server's plain-text answer.
-  ZOP_E2E_PLAYWRIGHT_WS="ws://${GW}:9222/ws"
-  echo "Playwright browser server: ${ZOP_E2E_PLAYWRIGHT_WS}"
-fi
-
-# The browser runs inside the `playwright` container (the generic local browser
-# server, started with ~/bin/playwright-server.sh) and must resolve the web
-# UI under test as http://zop-e2e:8080, but that container only sits on the
-# zop-test network. Attach it to the e2e network too, or every spec fails with
-# net::ERR_NAME_NOT_RESOLVED for zop-e2e.
-BROWSER_CONTAINER="${PLAYWRIGHT_CONTAINER_NAME:-playwright}"
-if $DOCKER ps --format '{{.Names}}' | grep -qx "${BROWSER_CONTAINER}"; then
-  $DOCKER network connect "${ZOP_E2E_NETWORK}" "${BROWSER_CONTAINER}" 2>/dev/null || true
-fi
+# The runner container resolves host.docker.internal to the host loopback. An
+# explicit ZOP_E2E_PLAYWRIGHT_WS overrides the runner-side URI.
+ZOP_E2E_PLAYWRIGHT_WS="${ZOP_E2E_PLAYWRIGHT_WS:-ws://host.docker.internal:9222/ws}"
+echo "Playwright browser server (runner view): ${ZOP_E2E_PLAYWRIGHT_WS}"
+echo "Web UI (browser view): http://127.0.0.1:${ZOP_E2E_WEB_PORT}"
 
 echo "=== Starting zop-e2e ==="
 # Seed config volume via stdin so colima's stale-file cache can't serve an
@@ -163,7 +145,7 @@ RC=0
 $DOCKER run --rm \
   --network "${ZOP_E2E_NETWORK}" \
   -e PLAYWRIGHT_WS_URI="${ZOP_E2E_PLAYWRIGHT_WS}" \
-  -e ZOP_WEB_URL="http://zop-e2e:8080" \
+  -e ZOP_WEB_URL="http://127.0.0.1:${ZOP_E2E_WEB_PORT}" \
   --workdir /playwright-tests \
   zop-test \
   bash -c "npx playwright test --config=playwright.config.ts" 2>&1 || RC=$?
