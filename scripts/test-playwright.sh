@@ -57,8 +57,22 @@ if [ -n "${ZOP_E2E_PLAYWRIGHT_WS}" ]; then
 fi
 if [ -z "${ZOP_E2E_PLAYWRIGHT_WS}" ]; then
   GW=$($DOCKER network inspect "${ZOP_E2E_NETWORK}" --format '{{(index .IPAM.Config 0).Gateway}}')
-  ZOP_E2E_PLAYWRIGHT_WS="http://${GW}:3000/"
+  # 9222 is the host port docker-compose.test.yml publishes for the browser
+  # server (container port 3000). Discovering 3000 hit whatever else listened on
+  # host port 3000 instead of the browser server. The URI must use the ws://
+  # scheme with the /ws path: an http:// URI makes Playwright fetch that URL and
+  # parse the reply as JSON, which fails against the server's plain-text answer.
+  ZOP_E2E_PLAYWRIGHT_WS="ws://${GW}:9222/ws"
   echo "Playwright browser server: ${ZOP_E2E_PLAYWRIGHT_WS}"
+fi
+
+# The browser runs inside the zop-playwright container and must resolve the web
+# UI under test as http://zop-e2e:8080, but that container only sits on the
+# zop-test network. Attach it to the e2e network too, or every spec fails with
+# net::ERR_NAME_NOT_RESOLVED for zop-e2e.
+BROWSER_CONTAINER="${PLAYWRIGHT_CONTAINER_NAME:-zop-playwright}"
+if $DOCKER ps --format '{{.Names}}' | grep -qx "${BROWSER_CONTAINER}"; then
+  $DOCKER network connect "${ZOP_E2E_NETWORK}" "${BROWSER_CONTAINER}" 2>/dev/null || true
 fi
 
 echo "=== Starting zop-e2e ==="
