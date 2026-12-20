@@ -286,6 +286,36 @@ test('createSSEParser parses several events from one chunk in order', () => {
   assert.deepEqual(events, [['status', 'tool round'], ['chunk', 'a'], ['done', '']]);
 });
 
+test('createSSEParser keeps leading empty data lines (newline-only chunk)', () => {
+  // A streamed chunk that is only a newline is sent as empty data: lines
+  // (`data: \ndata: \n`). Counting data lines instead of testing the
+  // accumulated text keeps the leading newline: the old check dropped it and
+  // every paragraph break in a streamed reply vanished (ding-0dee6bab).
+  const { events, parser } = collect();
+  parser.push('event: chunk\ndata: \ndata: \n\n');
+  parser.flush();
+  assert.deepEqual(events, [['chunk', '\n']]);
+
+  const blank = collect();
+  blank.parser.push('event: chunk\ndata: \ndata: \ndata: \n\n');
+  blank.parser.flush();
+  assert.deepEqual(blank.events, [['chunk', '\n\n']]);
+
+  const leading = collect();
+  leading.parser.push('event: chunk\ndata: \ndata: after\n\n');
+  leading.parser.flush();
+  assert.deepEqual(leading.events, [['chunk', '\nafter']]);
+});
+
+test('createSSEParser keeps an empty data line-only event alongside a named one', () => {
+  // Event names still dispatch with empty data, and the data counter resets
+  // between events so a later event is not joined to the previous one.
+  const { events, parser } = collect();
+  parser.push('event: chunk\ndata: a\n\nevent: chunk\ndata: \ndata: \ndata: b\n\nevent: done\ndata: \n\n');
+  parser.flush();
+  assert.deepEqual(events, [['chunk', 'a'], ['chunk', '\n\nb'], ['done', '']]);
+});
+
 test('createSSEParser keeps the SSE contract used by Go sse_contract_test.go', () => {
   // internal/webui/sse_contract_test.go parses the server output with these
   // same rules; a real server frame must produce exactly one chunk event.

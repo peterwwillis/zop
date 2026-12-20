@@ -144,6 +144,13 @@
   // push() takes decoded chunks of any size; flush() dispatches whatever is
   // buffered once the stream ends.
   //
+  // EVERY data: line of an event counts, including empty ones: the join uses a
+  // data-line counter, not the accumulated text. Checking `eventData` instead
+  // dropped the newline of a leading empty data line, so a chunk that was only
+  // "\n" or "\n\n" (how streaming LLMs send paragraph breaks) arrived empty
+  // and was discarded, collapsing the whole streamed reply into one paragraph
+  // until a reload re-rendered the stored text (ding-0dee6bab).
+  //
   // Contract, deliberately fixed here rather than changed: push() only acts on
   // COMPLETE lines, so a stream that stops mid-line (no closing "\n") leaves
   // that last line unparsed and flush() dispatches only the event accumulated
@@ -156,12 +163,14 @@
     let buffer = '';
     let eventName = '';
     let eventData = '';
+    let dataLines = 0;
 
     function dispatch() {
-      if (!eventName && !eventData) return;
+      if (!eventName && dataLines === 0) return;
       onEvent(eventName, eventData);
       eventName = '';
       eventData = '';
+      dataLines = 0;
     }
 
     return {
@@ -178,7 +187,8 @@
           } else if (line.startsWith('event:')) {
             eventName = line.slice(6).trim();
           } else if (line.startsWith('data:')) {
-            eventData += (eventData ? '\n' : '') + line.slice(5).replace(/^ /, '');
+            eventData += (dataLines > 0 ? '\n' : '') + line.slice(5).replace(/^ /, '');
+            dataLines++;
           }
         }
       },

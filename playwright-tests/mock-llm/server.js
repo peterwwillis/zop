@@ -15,6 +15,8 @@
 //   MOCK_LLM_HOST     listen address         (default 127.0.0.1)
 //   MOCK_LLM_MODEL    model id served        (default the id in test-config.toml)
 //   MOCK_LLM_REPLY    text streamed back     (default a fixed sentence)
+//                     A prompt containing the word "markdown" streams
+//                     MARKDOWN_REPLY instead (paragraphs, list, code fence).
 //   MOCK_LLM_DELAY_MS delay between chunks   (default 10)
 //   MOCK_LLM_LOG      "1" logs every request (default off)
 
@@ -32,9 +34,50 @@ const REPLY =
 const CHUNK_DELAY_MS = Number(process.env.MOCK_LLM_DELAY_MS || 10);
 const LOG_REQUESTS = process.env.MOCK_LLM_LOG === '1';
 
-/** Split a reply into small deltas so the UI sees a real stream. */
+// MARKDOWN_REPLY answers a prompt that mentions "markdown". Blank lines, a
+// list and a code fence make the live streaming render observable: with
+// newlines lost the whole reply collapses into one paragraph
+// (ding-0dee6bab).
+const MARKDOWN_REPLY = [
+  'Here are two paragraphs.',
+  '',
+  'The second one starts after a blank line.',
+  '',
+  '- first item',
+  '- second item',
+  '',
+  '```',
+  'code line',
+  '```',
+].join('\n');
+
+/**
+ * Split a reply into small deltas so the UI sees a real stream. Whitespace
+ * runs (including "\n" and "\n\n") are their own deltas, the way a real
+ * tokenizer sends paragraph breaks.
+ */
 function splitIntoChunks(text) {
-  return text.match(/\S+\s*/g) || [text];
+  return text.match(/\S+|\s+/g) || [text];
+}
+
+/**
+ * pickReply returns the reply text for one chat request: the markdown fixture
+ * when the last user message mentions "markdown", otherwise the fixed REPLY.
+ */
+function pickReply(request) {
+  const messages = Array.isArray(request.messages) ? request.messages : [];
+  const lastUser = [...messages].reverse().find(m => m && m.role === 'user');
+  let content = '';
+  if (lastUser) {
+    if (typeof lastUser.content === 'string') content = lastUser.content;
+    else if (Array.isArray(lastUser.content)) {
+      content = lastUser.content
+        .map(part => (part && typeof part.text === 'string' ? part.text : ''))
+        .join(' ');
+    }
+  }
+  if (content.toLowerCase().includes('markdown')) return MARKDOWN_REPLY;
+  return REPLY;
 }
 
 /** Write one SSE event. */
@@ -95,16 +138,17 @@ function handleChatCompletions(req, res) {
       res.end(JSON.stringify({ error: { message: 'invalid JSON body' } }));
       return;
     }
+    const reply = pickReply(request);
     if (request.stream) {
-      streamReply(req, res);
+      streamReply(req, res, reply);
     } else {
-      completeReply(res);
+      completeReply(res, reply);
     }
   });
 }
 
 /** Non-streaming reply: the same text in one JSON body. */
-function completeReply(res) {
+function completeReply(res, reply) {
   const payload = JSON.stringify({
     id: 'chatcmpl-mock',
     object: 'chat.completion',
@@ -113,7 +157,7 @@ function completeReply(res) {
     choices: [
       {
         index: 0,
-        message: { role: 'assistant', content: REPLY },
+        message: { role: 'assistant', content: reply },
         finish_reason: 'stop',
       },
     ],
@@ -131,14 +175,14 @@ function completeReply(res) {
  * The timer stops writing when the client goes away (the specs abort streams
  * on purpose).
  */
-function streamReply(req, res) {
+function streamReply(req, res, reply) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
     Connection: 'keep-alive',
   });
 
-  const chunks = splitIntoChunks(REPLY);
+  const chunks = splitIntoChunks(reply);
   let index = 0;
   let closed = false;
   res.on('close', () => {

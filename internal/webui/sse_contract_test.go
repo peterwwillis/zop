@@ -156,6 +156,51 @@ func TestChatSendSSEContractChunked(t *testing.T) {
 	assert.True(t, sawDone, "stream must end with a done event")
 }
 
+// TestChatSendSSEContractNewlineOnlyChunks pins the frame format for chunks
+// that carry a newline and nothing else. Streaming LLMs send paragraph breaks
+// as their own delta chunk ("\n", "\n\n"), which sseWriter turns into empty
+// `data:` lines; the client must see those newlines intact or streamed
+// markdown collapses into one paragraph (ding-0dee6bab).
+func TestChatSendSSEContractNewlineOnlyChunks(t *testing.T) {
+	srv := newTestServer(t)
+	cookie := login(t, srv)
+	ctrl := controllerForCookie(t, srv, cookie)
+
+	chunks := []string{
+		"First paragraph.\n",
+		"\n",
+		"Second paragraph.\n",
+		"\n",
+		"- item one\n",
+		"- item two",
+	}
+	want := strings.Join(chunks, "")
+	ctrl.SetProvider(&streamingMockProvider{chunks: chunks, content: want})
+
+	rec := postChatSend(t, srv, cookie, "hi")
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// The raw stream must carry the empty data lines for the newline-only
+	// chunks: a chunk of "\n" is two empty `data:` lines, and a chunk of
+	// "First paragraph.\n" is the text line plus one empty line.
+	body := rec.Body.String()
+	assert.Contains(t, body, "event: chunk\ndata: First paragraph.\ndata: \n\n")
+	assert.Contains(t, body, "event: chunk\ndata: \ndata: \n\n")
+
+	var got []string
+	for _, ev := range parseSSE(t, body) {
+		if ev.name == "chunk" {
+			got = append(got, ev.data)
+		}
+	}
+	require.Len(t, got, len(chunks))
+	for i, chunk := range chunks {
+		assert.Equal(t, chunk, got[i], "chunk %d must survive the wire format verbatim", i)
+	}
+	assert.Equal(t, want, strings.Join(got, ""),
+		"concatenated chunks must equal the saved assistant text")
+}
+
 func TestChatSendSSEContractError(t *testing.T) {
 	srv := newTestServer(t)
 	cookie := login(t, srv)
