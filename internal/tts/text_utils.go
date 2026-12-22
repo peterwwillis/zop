@@ -6,15 +6,15 @@ import (
 )
 
 var (
-	reCodeBlock      = regexp.MustCompile("(?s)```.*?```")
-	reImage          = regexp.MustCompile(`!\[(.*?)\]\(.*?\)`)
-	reLink           = regexp.MustCompile(`\[(.*?)\]\(.*?\)|<(.*?)>`)
-	reLinkInner      = regexp.MustCompile(`\[(.*?)\]\(.*?\)`)
-	reBacktick       = regexp.MustCompile("`")
-	reHeading        = regexp.MustCompile(`(?m)^#{1,6}\s+`)
-	reBold1          = regexp.MustCompile(`\*\*([^*]+)\*\*`)
-	reBold2          = regexp.MustCompile(`__([^_]+)__`)
-	reItalic1        = regexp.MustCompile(`\*([^*]+)\*`)
+	reCodeBlock = regexp.MustCompile("(?s)```.*?```")
+	reImage     = regexp.MustCompile(`!\[(.*?)\]\(.*?\)`)
+	reLink      = regexp.MustCompile(`\[(.*?)\]\(.*?\)|<(.*?)>`)
+	reLinkInner = regexp.MustCompile(`\[(.*?)\]\(.*?\)`)
+	reBacktick  = regexp.MustCompile("`")
+	reHeading   = regexp.MustCompile(`(?m)^#{1,6}\s+`)
+	reBold1     = regexp.MustCompile(`\*\*([^*]+)\*\*`)
+	reBold2     = regexp.MustCompile(`__([^_]+)__`)
+	reItalic1   = regexp.MustCompile(`\*([^*]+)\*`)
 	// Italic underscores only count when not flanked by word characters, so
 	// snake_case identifiers (e.g. my_var_name) are left intact.
 	reItalic2        = regexp.MustCompile(`(^|[^\w])_([^_]+)_([^\w]|$)`)

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Warn — never block — when main carries commits no release covers, so pushing
+# a fix immediately shows what is still unpublished.
+# Installed with scripts/install-hooks.sh (core.hooksPath=scripts/hooks).
+set -uo pipefail
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+[ -n "$root" ] || exit 0
+[ -x "$root/scripts/publish.sh" ] || exit 0
+
+# --no-fetch: a push hook must not stall on the network. Local refs are enough
+# to see that the newest commits are past the highest tag.
+if ! out="$(cd "$root" && scripts/publish.sh --check --no-fetch 2>&1)"; then
+    printf '\n--- zop release check %s\n' '----------------------------------------' >&2
+    printf '%s\n' "$out" >&2
+    printf '%s\n' 'warning only, nothing was blocked. Run scripts/publish.sh to cut and publish.' >&2
+    printf '%s\n\n' '------------------------------------------------------------------' >&2
+fi
+exit 0

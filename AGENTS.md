@@ -24,6 +24,19 @@
 3. **Always build the binary**: `make build` or `make build-bin`
 4. **Verify the changes work** by testing the specific functionality that was modified
 
+## Changelog and Decision Records
+
+- **Keep `CHANGELOG.md` current.** Every landed change must be represented there.
+  Release sections are generated from conventional-commit subjects by
+  `scripts/bump.sh` / `scripts/publish.sh` (see [RELEASING.md](RELEASING.md));
+  commit with a conventional subject (`feat:`, `fix:`, `docs:`, `test:`,
+  `chore:`, …) so the change is classified correctly. Do not hand-edit a
+  published release section — fix the commit or the drift.
+- **Record architecture decisions in `docs/adrs/`.** One numbered markdown file
+  per decision (`docs/adrs/NNNN-short-title.md`) using the template in
+  [docs/adrs/README.md](docs/adrs/README.md), and add it to the index there.
+  Supersede instead of deleting.
+
 ## After Finishing Any Task
 - Commit landed changes
 

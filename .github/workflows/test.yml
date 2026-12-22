@@ -23,97 +23,27 @@ env:
   ANDROID_ARCH: arm64
 
 jobs:
-  # The Go suite runs DIRECTLY on the runner (no Docker): scripts/test-all.sh
-  # needs a colima docker context, a pre-started Playwright browser server and a
-  # live LLM, so it can never pass here — it stays the local full-stack path.
-  test:
-    name: Test (Go suite)
+  # The gate: make gate runs scripts/gate.sh inside the Docker test image
+  # (gofmt, go vet, JS tests, Go tests through tools/testjson with skip
+  # enforcement, and the binary build). A release only comes out of this command.
+  gate:
+    name: Gate (make gate)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Download dependencies
-        run: make deps
-
-      - name: Ensure ffmpeg is available
-        # internal/webui/tts_engine_test.go (tts build tag) decodes the generated
-        # audio with ffmpeg; the ubuntu-latest image ships it, but do not assume.
+      - name: Prepare vendored build trees
+        # The voice libraries are gitignored; the Dockerfile COPYs both trees
+        # (the test stage builds them from source inside the image).
         run: |
-          if ! command -v ffmpeg > /dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y ffmpeg
-          fi
+          set -euo pipefail
+          git clone --depth 1 --branch "${WHISPER_CPP_VERSION}" \
+            https://github.com/ggerganov/whisper.cpp internal/whisper/whisper.cpp
+          mkdir -p internal/tts/_lib
 
-      # --- Pass 1: untagged suite (no whisper/tts tags, no vendored trees) ---
-      - name: Vet (untagged)
-        run: go vet ./...
-
-      - name: Build (untagged, no voice)
-        run: CGO_ENABLED=0 go build ./...
-
-      - name: Test (untagged, race + coverage)
-        run: go test -race -coverprofile=coverage.out ./...
-
-      - name: Coverage report (untagged)
-        run: go tool cover -func=coverage.out
-
-      - name: Upload coverage
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: coverage.out
-          retention-days: 7
-
-      # --- Pass 2: whisper+tts tagged packages -------------------------------
-      # The Docker test stage used to hide these tags behind scripts/test-all.sh;
-      # the two dedicated jobs that fetched them are folded in here so the
-      # fetch/build/test steps run once instead of three times.
-      - name: Fetch and build whisper.cpp
-        run: make whisper-fetch
-
-      - name: Fetch and build sherpa-onnx
-        run: make tts-fetch
-
-      - name: Vet (whisper+tts)
-        run: CGO_ENABLED=1 go vet -tags "whisper tts" ./...
-
-      - name: Build (whisper+tts)
-        run: CGO_ENABLED=1 go build -tags "whisper tts" ./...
-
-      - name: Test (voice-tagged packages, race + coverage)
-        # Only the packages with tag-gated test files: internal/whisper
-        # (whisper build tag), internal/tts and internal/webui (tts build tag),
-        # plus internal/app, whose controller_tts_stub_test.go is !tts-tagged,
-        # so the tagged run proves the package also builds and tests with voice
-        # enabled. Everything else is already covered by the untagged pass.
-        run: |
-          CGO_ENABLED=1 go test -race -tags "whisper tts" \
-            -coverprofile=coverage-voice.out \
-            ./internal/whisper/ ./internal/tts/ ./internal/webui/ ./internal/app/
-
-      - name: Coverage report (voice-tagged)
-        run: go tool cover -func=coverage-voice.out
-
-      - name: Upload coverage (voice-tagged)
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-voice
-          path: coverage-voice.out
-          retention-days: 7
-
-      # --- Pass 3: Fyne mobile UI (headless: the "ci" tag has no GL deps) ----
-      - name: Test (fyne mobile UI)
-        run: go test -tags fyne ./internal/mobileui/
-
-      - name: Build (fyne headless)
-        run: go build -tags 'fyne ci' -o "${RUNNER_TEMP}/zop-mobile" ./cmd/zop-mobile/
+      - name: make gate
+        run: make gate
 
   # Browser-level coverage of the whole web UI. A mock OpenAI-compatible LLM
   # (playwright-tests/mock-llm) stands in for a real model, so the specs that
@@ -337,113 +267,55 @@ jobs:
           done
           docker rm -f zop-playwright > /dev/null 2>&1 || true
 
-  release-dry-run-build:
-    name: Release dry run build (${{ matrix.goos }}/${{ matrix.goarch }})
+  release-dry-run:
+    name: Release dry run build (${{ matrix.key }})
     if: github.event_name == 'pull_request'
-    needs: [test]
+    needs: [gate]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - goos: linux
-            goarch: amd64
-            cgo: "1"
-            tags: "whisper"
-            suffix: ""
+          - key: linux-amd64
             runner: ubuntu-latest
-          - goos: linux
-            goarch: amd64
-            cgo: "0"
-            tags: ""
-            suffix: "-nowhisper"
+            targets: linux-amd64,linux-amd64-whisperonly,linux-amd64-novoice
+            android: false
+          - key: linux-arm64
+            runner: ubuntu-24.04-arm
+            targets: linux-arm64,linux-arm64-whisperonly,linux-arm64-novoice
+            android: false
+          - key: android-arm64
             runner: ubuntu-latest
-          - goos: linux
-            goarch: arm64
-            cgo: "1"
-            tags: "whisper"
-            suffix: ""
-            runner: ubuntu-24.04-arm
-          - goos: linux
-            goarch: arm64
-            cgo: "0"
-            tags: ""
-            suffix: "-nowhisper"
-            runner: ubuntu-24.04-arm
-
+            targets: android-arm64
+            android: true
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Go
+      - name: Set up Go (Android build needs fyne-cross)
+        if: matrix.android
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Download dependencies
-        run: make deps
-
-      - name: Set binary name
-        id: binary
-        shell: bash
-        run: |
-          NAME="zop-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.suffix }}"
-          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
-
-      - name: Fetch whisper.cpp
-        # The Docker go-builder stage COPYs internal/whisper/whisper.cpp and
-        # internal/tts/_lib unconditionally, so both gitignored trees must exist
-        # in the build context even for entries whose tags exclude them
-        # (ding-65de9540).
-        run: make whisper-fetch
-
-      - name: Fetch sherpa-onnx
-        run: make tts-fetch
-
-      - name: Build
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: ${{ matrix.cgo }}
-        run: |
-          make build-bin \
-            GOOS="${{ matrix.goos }}" \
-            GOARCH="${{ matrix.goarch }}" \
-            CGO_ENABLED="${{ matrix.cgo }}" \
-            BUILD_TAGS="${{ matrix.tags }}" \
-            VERSION="pr-dry-run" \
-            BINARY="${{ steps.binary.outputs.name }}"
-
-  release-dry-run-android:
-    name: Release dry run Android APK
-    if: github.event_name == 'pull_request'
-    needs: [test]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Enable KVM for Android hardware acceleration
+      - name: Enable KVM for the Android emulator tooling
+        if: matrix.android
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Download dependencies
-        run: make deps
-
-      - name: Install fyne-cross
+      - name: Prepare vendored build trees
         run: |
-          go install github.com/fyne-io/fyne-cross@latest
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          git clone --depth 1 --branch "${WHISPER_CPP_VERSION}" \
+            https://github.com/ggerganov/whisper.cpp internal/whisper/whisper.cpp
+          mkdir -p internal/tts/_lib
 
-      - name: Build APK
-        run: make android-apk ANDROID_APP_ID="$ANDROID_APP_ID" ANDROID_ARCH="$ANDROID_ARCH"
+      - name: Build artifacts through the release builder
+        run: |
+          set -euo pipefail
+          scripts/build-dist.sh "v0.0.0-pr${{ github.run_number }}" "dist/pr" --targets "${{ matrix.targets }}"
 
   screenshot:
     name: Capture UI screenshot

@@ -1,5 +1,16 @@
 name: Release
 
+# Thin wrapper around the local release tooling (see RELEASING.md):
+#   1. resolve the tag commit
+#   2. run the same gate developers run (`make gate`)
+#   3. build each artifact set on a matching runner (scripts/build-dist.sh)
+#   4. publish from the staged artifacts with scripts/publish.sh --prebuilt,
+#      which owns asset enumeration, the manifest, upload order and verification.
+#
+# The publisher never cuts a tag here: the tag must already exist on origin/main.
+# Cut one locally with scripts/bump.sh and push main + tag atomically, or push an
+# existing tag with `git push origin refs/tags/vX.Y.Z`.
+
 on:
   push:
     tags:
@@ -7,11 +18,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (e.g. v1.2.3). If missing, it will be created automatically."
+        description: "Existing release tag to publish (e.g. v0.5.0), reachable from origin/main"
         required: true
         type: string
 
-# Only allow one release workflow per tag to run at a time.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
@@ -19,14 +29,18 @@ concurrency:
 permissions:
   contents: write
 
+env:
+  WHISPER_CPP_VERSION: v1.8.3
+  ANDROID_APP_ID: com.zop.app
+  ANDROID_ARCH: arm64
+
 jobs:
   resolve-tag:
     name: Resolve release tag
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
-      checkout_ref: ${{ steps.ensure.outputs.checkout_ref }}
-      target_commitish: ${{ steps.ensure.outputs.target_commitish }}
+      commit: ${{ steps.verify.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,9 +54,9 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            # Validate: must be non-empty and contain only safe tag characters
-            if [ -z "$INPUT_TAG" ] || printf '%s' "$INPUT_TAG" | grep -qE '[^a-zA-Z0-9._/\-]'; then
-              echo "Error: tag input contains invalid characters." >&2
+            if [ -z "$INPUT_TAG" ] || printf '%s' "$INPUT_TAG" | grep -qE '[^a-zA-Z0-9._/-]' || \
+                ! printf '%s' "$INPUT_TAG" | grep -qE '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+              echo "Error: tag input must be a stable vX.Y.Z tag." >&2
               exit 1
             fi
             printf 'tag=%s\n' "$INPUT_TAG" >> "$GITHUB_OUTPUT"
@@ -50,360 +64,145 @@ jobs:
             printf 'tag=%s\n' "$REF_NAME" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Resolve checkout ref and commitish
-        id: ensure
+      - name: Verify the tag exists on main
+        id: verify
         env:
-          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
-          EVENT_NAME: ${{ github.event_name }}
-          GITHUB_SHA: ${{ github.sha }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          if git rev-parse --verify "refs/tags/${RELEASE_TAG}" > /dev/null 2>&1; then
-            echo "Tag '${RELEASE_TAG}' already exists."
-            TAG_SHA=$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")
-            printf 'checkout_ref=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-            printf 'target_commitish=%s\n' "$TAG_SHA" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
-            echo "Error: tag '${RELEASE_TAG}' does not exist in the repository." >&2
+          set -euo pipefail
+          git fetch --quiet origin main --tags
+          if ! git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}" > /dev/null; then
+            echo "Error: tag ${TAG} does not exist on origin. Cut and push it first." >&2
             exit 1
           fi
+          commit="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "Error: ${TAG} points at ${commit}, which is not reachable from origin/main." >&2
+            exit 1
+          fi
+          subject="$(git log -1 --pretty=%s "$commit")"
+          if [ "$subject" != "chore: release ${TAG}" ]; then
+            echo "Error: ${TAG} points at a commit that is not 'chore: release ${TAG}': ${subject}" >&2
+            exit 1
+          fi
+          if ! grep -qE "^## ${TAG//./\\.}( |$)" CHANGELOG.md; then
+            echo "Error: CHANGELOG.md has no '## ${TAG}' section." >&2
+            exit 1
+          fi
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+          echo "${TAG} -> ${commit}"
 
-          echo "Tag '${RELEASE_TAG}' does not exist; release creation will create it at ${GITHUB_SHA}."
-          printf 'checkout_ref=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          printf 'target_commitish=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-
-  test:
-    name: Test before release
+  gate:
+    name: Gate (make gate)
     needs: resolve-tag
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.resolve-tag.outputs.checkout_ref }}
+          ref: ${{ needs.resolve-tag.outputs.commit }}
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
+      - name: Prepare vendored build trees
+        # The voice libraries are gitignored; the Dockerfile COPYs both trees
+        # (the test stage builds them from source inside the image). Only the
+        # whisper.cpp checkout has to be real on the host; the sherpa-onnx tree
+        # just has to exist as a COPY source.
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${WHISPER_CPP_VERSION}" \
+            https://github.com/ggerganov/whisper.cpp internal/whisper/whisper.cpp
+          mkdir -p internal/tts/_lib
 
-      - name: Download dependencies
-        run: make deps
-
-      - name: Fetch whisper.cpp
-        run: make whisper-fetch
-
-      - name: Fetch sherpa-onnx
-        run: make tts-fetch
-
-      - name: Vet
-        run: make vet BUILD_TAGS="whisper tts"
-
-      - name: Test
-        run: make test BUILD_TAGS="whisper tts"
+      - name: make gate
+        run: make gate VERSION="${{ needs.resolve-tag.outputs.tag }}"
 
   build:
-    name: Build (${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.suffix }})
-    needs: [resolve-tag, test]
+    name: Build (${{ matrix.targets }})
+    needs: [resolve-tag, gate]
     runs-on: ${{ matrix.runner }}
     strategy:
+      fail-fast: false
       matrix:
-        # goarm is a matrix field on every entry (empty here) because the name,
-        # build and verify steps reference it; GOARM only applies to GOARCH=arm
-        # (32-bit), and this matrix builds amd64/arm64 (ding-65de9540).
         include:
-          # Linux amd64
-          - goos: linux
-            goarch: amd64
-            goarm: ""
-            cgo: "1"
-            tags: "whisper tts"
-            suffix: ""
-            whisper: true
-            tts: true
-            static: true
+          - key: linux-amd64
             runner: ubuntu-latest
-          - goos: linux
-            goarch: amd64
-            goarm: ""
-            cgo: "1"
-            tags: "whisper"
-            suffix: "-whisperonly"
-            whisper: true
-            tts: false
-            static: true
+            targets: linux-amd64,linux-amd64-whisperonly,linux-amd64-novoice
+            android: false
+          - key: linux-arm64
+            runner: ubuntu-24.04-arm
+            targets: linux-arm64,linux-arm64-whisperonly,linux-arm64-novoice
+            android: false
+          - key: android-arm64
             runner: ubuntu-latest
-          - goos: linux
-            goarch: amd64
-            goarm: ""
-            cgo: "0"
-            tags: ""
-            suffix: "-novoice"
-            whisper: false
-            tts: false
-            static: false
-            runner: ubuntu-latest
-
-          # Linux arm64
-          - goos: linux
-            goarch: arm64
-            goarm: ""
-            cgo: "1"
-            tags: "whisper tts"
-            suffix: ""
-            whisper: true
-            tts: true
-            static: true
-            runner: ubuntu-24.04-arm
-          - goos: linux
-            goarch: arm64
-            goarm: ""
-            cgo: "1"
-            tags: "whisper"
-            suffix: "-whisperonly"
-            whisper: true
-            tts: false
-            static: true
-            runner: ubuntu-24.04-arm
-          - goos: linux
-            goarch: arm64
-            goarm: ""
-            cgo: "0"
-            tags: ""
-            suffix: "-novoice"
-            whisper: false
-            tts: false
-            static: false
-            runner: ubuntu-24.04-arm
-
-          # Darwin entries were REMOVED (ding-e76c138a): this job builds cgo
-          # binaries (whisper.cpp + sherpa-onnx) inside a Debian container, which
-          # cannot produce darwin binaries (no osxcross toolchain), so every
-          # "darwin" artifact was really a linux binary with the wrong name.
-          # A native macOS job (macos runner + `make whisper-fetch tts-fetch` +
-          # native `go build`/`make build-static`, see `make setup-darwin`) is
-          # tracked as ding-65de9540; until that lands, do not re-add darwin
-          # entries to this matrix.
-
+            targets: android-arm64
+            android: true
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.resolve-tag.outputs.checkout_ref }}
+          ref: ${{ needs.resolve-tag.outputs.commit }}
 
-      - name: Set up Go
+      - name: Set up Go (Android build needs fyne-cross)
+        if: matrix.android
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Download dependencies
-        run: make deps
-
-      - name: Set binary name
-        id: binary
-        shell: bash
+      - name: Enable KVM for the Android emulator tooling
+        if: matrix.android
         run: |
-          NAME="zop-${{ matrix.goos }}-${{ matrix.goarch }}"
-          if [ "${{ matrix.goarm }}" != "" ]; then
-            NAME="${NAME}v${{ matrix.goarm }}"
-          fi
-          if [ "${{ matrix.suffix }}" != "" ]; then
-            NAME="${NAME}${{ matrix.suffix }}"
-          fi
-          if [ "${{ matrix.goos }}" = "windows" ]; then
-            NAME="${NAME}.exe"
-          fi
-          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
 
-      - name: Fetch whisper.cpp
-        if: ${{ matrix.whisper }}
-        run: make whisper-fetch
-
-      - name: Fetch sherpa-onnx
-        if: ${{ matrix.tts }}
-        run: make tts-fetch
-
-      - name: Build
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          GOARM: ${{ matrix.goarm }}
-          CGO_ENABLED: ${{ matrix.cgo }}
+      - name: Prepare vendored build trees
         run: |
-          NAME="${{ steps.binary.outputs.name }}"
-          VERSION="${{ needs.resolve-tag.outputs.tag }}"
+          set -euo pipefail
+          git clone --depth 1 --branch "${WHISPER_CPP_VERSION}" \
+            https://github.com/ggerganov/whisper.cpp internal/whisper/whisper.cpp
+          mkdir -p internal/tts/_lib
 
-          if [ "${{ matrix.static }}" = "true" ]; then
-            # Fully static cgo build, natively on the runner (same arch).
-            make build-static \
-              GOOS="${{ matrix.goos }}" \
-              GOARCH="${{ matrix.goarch }}" \
-              GOARM="${{ matrix.goarm }}" \
-              CGO_ENABLED="${{ matrix.cgo }}" \
-              BUILD_TAGS="${{ matrix.tags }}" \
-              VERSION="${VERSION}" \
-              BINARY="${NAME}"
-            # build-static writes BINARY-static; rename to the release name.
-            mv "${NAME}-static" "${NAME}"
-          elif [ "${{ matrix.cgo }}" = "0" ]; then
-            # cgo-free build (no whisper/tts): nothing needs system libraries, so
-            # build natively instead of inside the Docker go-builder stage.
-            CGO_ENABLED=0 go build \
-              -tags "" \
-              -trimpath \
-              -ldflags "-s -w -X github.com/peterwwillis/zop/internal/cli.Version=${VERSION}" \
-              -o "${NAME}" \
-              ./cmd/zop
-          else
-            # Non-static cgo build through the Docker go-builder stage.
-            # build.sh forwards GOOS/GOARCH/GOARM/BUILD_TAGS/VERSION into the
-            # container; the container toolchain cannot cross-compile cgo code,
-            # so GOOS/GOARCH must match the runner.
-            make build-bin \
-              GOOS="${{ matrix.goos }}" \
-              GOARCH="${{ matrix.goarch }}" \
-              GOARM="${{ matrix.goarm }}" \
-              CGO_ENABLED="${{ matrix.cgo }}" \
-              BUILD_TAGS="${{ matrix.tags }}" \
-              VERSION="${VERSION}" \
-              BINARY="${NAME}"
-          fi
-
-          test -s "${NAME}"
-          file "${NAME}" || true
-
-      # Catch a binary that was silently built for the wrong platform, without
-      # the requested features, or without version injection (ding-e76c138a).
-      - name: Verify binary
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
+      - name: Build release artifacts
         run: |
-          NAME="${{ steps.binary.outputs.name }}"
-          VERSION="${{ needs.resolve-tag.outputs.tag }}"
+          set -euo pipefail
+          TAG="${{ needs.resolve-tag.outputs.tag }}"
+          scripts/build-dist.sh "$TAG" "dist/${TAG}" --targets "${{ matrix.targets }}"
 
-          OUT="$(./"${NAME}" version)"
-          echo "${NAME}: ${OUT}"
-
-          case "${OUT}" in
-            *" ${VERSION} "*) ;;
-            *) echo "::error::${NAME} does not report version ${VERSION}: ${OUT}"; exit 1 ;;
-          esac
-          case "${OUT}" in
-            *"(${GOOS}/${GOARCH})"*) ;;
-            *) echo "::error::${NAME} was not built for ${GOOS}/${GOARCH}: ${OUT}"; exit 1 ;;
-          esac
-          if [ "${{ matrix.tags }}" = "" ]; then
-            # A no-tag build must contain neither cgo engine. Both markers are
-            # string literals that only exist when the engine is linked in:
-            # 'huggingface.co/csukuangfj' comes from the sherpa-onnx C API static
-            # libs (build tag tts), 'huggingface.co/ggerganov/whisper.cpp' from
-            # whisper_cgo.go and the whisper.cpp libs (build tag whisper).
-            # Verified against real builds: present in whisper+tts, absent in
-            # a CGO_ENABLED=0 BUILD_TAGS="" build (ding-65de9540).
-            for marker in 'huggingface.co/csukuangfj' 'huggingface.co/ggerganov/whisper.cpp'; do
-              if grep -aqF "${marker}" "${NAME}"; then
-                echo "::error::${NAME} is a -novoice artifact but contains '${marker}'"
-                exit 1
-              fi
-            done
-          fi
-
-      - name: Upload artifact
+      - name: Upload staged artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.binary.outputs.name }}
-          path: ${{ steps.binary.outputs.name }}
+          name: release-${{ matrix.key }}
+          path: dist/${{ needs.resolve-tag.outputs.tag }}/
           if-no-files-found: error
           retention-days: 1
 
-  android:
-    name: Build Android APK
-    needs: [resolve-tag, test]
-    runs-on: ubuntu-latest
-    # Kept tolerant so the desktop binaries are still published when the APK
-    # build breaks (KVM/emulator flakes). The release job verifies that every
-    # expected artifact exists, so a missing APK still fails the workflow red
-    # instead of shipping a release with silently-missing files.
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.resolve-tag.outputs.checkout_ref }}
-
-      - name: Enable KVM for Android hardware acceleration
-        run: |
-          make setup-linux-android
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Download dependencies
-        run: make deps
-
-      - name: Build APK
-        run: make android-apk ANDROID_APP_ID="com.zop.app" ANDROID_ARCH="arm64"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: zop-android-arm64.apk
-          path: zop-android-arm64.apk
-          if-no-files-found: error
-          retention-days: 1
-
-  release:
-    name: Create GitHub Release
-    needs: [resolve-tag, build, android]
+  publish:
+    name: Publish release
+    needs: [resolve-tag, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.resolve-tag.outputs.commit }}
           fetch-depth: 0
-          ref: ${{ needs.resolve-tag.outputs.checkout_ref }}
 
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4.1.8
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          path: dist/
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download staged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist/${{ needs.resolve-tag.outputs.tag }}
           merge-multiple: true
 
-      - name: List artifacts
-        run: ls -lh dist/
-
-      # Never publish a release with silently-missing binaries: the build
-      # matrix is allowed no slack here (kept in sync with the matrix above).
-      - name: Verify artifacts
+      - name: Publish (verify staged set, create release, upload, verify remote)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TOOLCHAIN_JSON: '{"source":"github-actions-matrix","note":"artifacts built by the release workflow build jobs"}'
         run: |
-          missing=0
-          for name in \
-            zop-linux-amd64 \
-            zop-linux-amd64-whisperonly \
-            zop-linux-amd64-novoice \
-            zop-linux-arm64 \
-            zop-linux-arm64-whisperonly \
-            zop-linux-arm64-novoice \
-            zop-android-arm64.apk; do
-            if [ -s "dist/${name}" ]; then
-              echo "ok: ${name}"
-            else
-              echo "::error::missing or empty release artifact: ${name}"
-              missing=1
-            fi
-          done
-          exit ${missing}
-
-      - name: Create release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.resolve-tag.outputs.tag }}
-          target_commitish: ${{ needs.resolve-tag.outputs.target_commitish }}
-          files: dist/*
-          generate_release_notes: true
-          draft: false
-          prerelease: ${{ contains(needs.resolve-tag.outputs.tag, '-') }}
+          set -euo pipefail
+          scripts/publish.sh --only "${{ needs.resolve-tag.outputs.tag }}" --prebuilt

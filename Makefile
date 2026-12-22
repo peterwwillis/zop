@@ -99,7 +99,7 @@ _tts_dep     = $(if $(filter tts,$(BUILD_TAGS)),tts-fetch,)
 # Phony targets
 # ==============================================================
 
-.PHONY: all deps vet build clean test test-host test-unit test-integration test-e2e \
+.PHONY: all deps vet build gate clean test publish release release-plan release-check bump hooks test-host test-unit test-integration test-e2e \
          test-cli test-js test-image-build build-image build-bin build-static \
          build-bin-static \
          whisper-fetch whisper-clean \
@@ -160,6 +160,35 @@ build-bin-clean:
 ## test: Run all tests (unit → integration → e2e) via scripts/test-all.sh
 test:
 	bash scripts/test-all.sh
+
+## gate: Run the release gate (fmt, vet, JS tests, Go tests with skip
+##   enforcement, binary build) in the Docker test image via scripts/gate.sh
+##   A green release only ever comes out of this command.
+gate:
+	bash scripts/gate.sh
+
+## publish: Cut, gate, build, push and publish everything pending
+##   (scripts/publish.sh; see RELEASING.md)
+publish:
+	scripts/publish.sh
+
+release: publish
+
+## release-plan: Show what publishing would do; changes nothing
+release-plan:
+	@scripts/publish.sh --plan
+
+## release-check: Report pending work and drift (exit 0/1/2)
+release-check:
+	@scripts/publish.sh --check
+
+## bump: Cut changelog section + release commit + tag locally (nothing pushed)
+bump:
+	scripts/bump.sh
+
+## hooks: Install the versioned release hooks (commit-msg, pre-push)
+hooks:
+	scripts/install-hooks.sh
 
 ## test-unit: Run unit tests only via scripts/test-unit.sh
 test-unit:

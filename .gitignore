@@ -60,6 +60,8 @@ playwright-tests/test-results/
 playwright-tests/.auth/
 # scratch
 .tmp*
+# release staging (scripts/publish.sh, scripts/build-dist.sh)
+/dist/
 # per-ticket agent worktrees
 .wt/
 # dingles issue storage cache
