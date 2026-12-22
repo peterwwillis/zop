@@ -33,6 +33,7 @@ import "C"
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -48,6 +49,26 @@ import (
 
 	"github.com/gen2brain/malgo"
 )
+
+// ErrNotBuiltIn is never returned when the whisper tag is set, but it is
+// exported so callers can test for it uniformly.
+var ErrNotBuiltIn = errors.New("whisper support not compiled in (download a whisper-enabled release or rebuild with -tags whisper)")
+
+// ErrTranscriptionInProgress is returned when a transcription is already
+// running in this process. Each transcription loads its own Whisper model
+// context (tens to hundreds of MB), so a second concurrent caller fails fast
+// instead of double-loading the model.
+var ErrTranscriptionInProgress = errors.New("transcription already in progress")
+
+// ErrRecordingAborted is returned when a recording was interrupted by a
+// signal (Ctrl-C / SIGTERM) instead of being stopped normally. The partial
+// buffer is discarded rather than transcribed.
+var ErrRecordingAborted = errors.New("recording aborted by signal")
+
+// whisperDownloadTimeout bounds the model download so a stalled connection
+// cannot hang the CLI forever mid --voice. It mirrors the TTS downloader
+// (internal/tts downloadHTTPTimeout).
+var whisperDownloadTimeout = 30 * time.Minute
 
 // defaultModelURL is where the base English Whisper model is fetched when the
 // local file is absent.
@@ -75,8 +96,15 @@ func ensureModel(path string) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil // already present
 	}
+	return downloadModel(context.Background(), path, defaultModelURL)
+}
 
-	fmt.Fprintf(os.Stderr, "[zop] Whisper model not found at %q – downloading from %s …\n", path, defaultModelURL)
+// downloadModel fetches url into path. The download is bounded by
+// whisperDownloadTimeout (request context and client timeout) so a stalled
+// connection fails instead of hanging forever, and it is written to a temp
+// file first so a partial download is never used.
+func downloadModel(ctx context.Context, path, url string) error {
+	fmt.Fprintf(os.Stderr, "[zop] Whisper model not found at %q – downloading from %s …\n", path, url)
 
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("creating model directory: %w", err)
@@ -90,7 +118,16 @@ func ensureModel(path string) error {
 	}
 	defer func() { _ = os.Remove(tmp) }()
 
-	resp, err := http.Get(defaultModelURL) //nolint:gosec // URL is a compile-time constant
+	dlCtx, cancel := context.WithTimeout(ctx, whisperDownloadTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, url, nil)
+	if err != nil {
+		_ = f.Close()
+		return fmt.Errorf("downloading model: %w", err)
+	}
+	client := &http.Client{Timeout: whisperDownloadTimeout}
+	resp, err := client.Do(req)
 	if err != nil {
 		_ = f.Close()
 		return fmt.Errorf("downloading model: %w", err)
@@ -99,7 +136,7 @@ func ensureModel(path string) error {
 
 	if resp.StatusCode != http.StatusOK {
 		_ = f.Close()
-		return fmt.Errorf("downloading model: HTTP %d from %s", resp.StatusCode, defaultModelURL)
+		return fmt.Errorf("downloading model: HTTP %d from %s", resp.StatusCode, url)
 	}
 
 	if _, err := io.Copy(f, resp.Body); err != nil {
@@ -133,6 +170,11 @@ const (
 	captureChannels         = 1
 	captureMaxDuration      = 30 * time.Second
 	captureStopAfterSilence = 1200 * time.Millisecond
+
+	// manualCaptureMaxDuration is the cap used when silence auto-stop is off
+	// (--voice-manual). Zero means no cap at all: the user ends the recording
+	// with Ctrl-D, so a fixed cap would silently truncate long dictation.
+	manualCaptureMaxDuration = time.Duration(0)
 
 	// Adaptive VAD constants.
 	//
@@ -193,29 +235,35 @@ func recordAndTranscribe(progress func(string), stopOnSilence bool) (string, err
 	recordCtx, stopRecording := context.WithCancel(context.Background())
 	defer stopRecording()
 
-	// Handle SIGTERM so the OS can cleanly stop a recording in progress.
-	sigCtx, sigStop := signal.NotifyContext(recordCtx, syscall.SIGTERM)
+	// Handle SIGTERM and SIGINT so a kill (or Ctrl-C, as the comments below
+	// claim) cleanly stops a recording in progress instead of either being
+	// swallowed mid-inference or terminating the whole process.
+	sigCtx, sigStop := signal.NotifyContext(recordCtx, syscall.SIGTERM, syscall.SIGINT)
 	defer sigStop()
 
 	// Watch for Ctrl+D (EOF on stdin) to stop recording without exiting.
-	go func() {
-		b := make([]byte, 1)
-		for {
-			if _, err := os.Stdin.Read(b); err != nil {
-				stopRecording()
-				return
-			}
-		}
-	}()
+	// Only real terminals are watched: pipes/files hitting EOF or /dev/null
+	// (as on mobile) would otherwise abort the recording instantly, and an
+	// unwatchable-but-blocking read leaks a goroutine per recording. The
+	// watcher polls with read deadlines so it always exits with the capture.
+	if isTerminalStdin() {
+		stdinWatchDone := make(chan struct{})
+		defer close(stdinWatchDone)
+		go watchStdinEOF(os.Stdin, stdinWatchDone, stopRecording)
+	}
 
 	if stopOnSilence {
 		fmt.Fprintln(os.Stderr, "Recording… calibrating noise floor briefly, then speak (Ctrl-D to stop).")
 	} else {
 		fmt.Fprintln(os.Stderr, "Recording… silence auto-stop disabled; press Ctrl-D when ready.")
 	}
-	pcm, err := captureAudioPCM(sigCtx, captureMaxDuration, captureStopAfterSilence, stopOnSilence)
+	pcm, err := captureAudioPCM(sigCtx, captureMaxDurationFor(stopOnSilence), captureStopAfterSilence, stopOnSilence)
 	if err != nil {
 		return "", fmt.Errorf("capturing audio: %w", err)
+	}
+	// Ctrl-C / SIGTERM must abort the turn, not transcribe the partial buffer.
+	if err := captureAbortErr(sigCtx, recordCtx); err != nil {
+		return "", err
 	}
 	if len(pcm) == 0 {
 		return "", fmt.Errorf("no audio captured")
@@ -256,6 +304,114 @@ func recordAndTranscribe(progress func(string), stopOnSilence bool) (string, err
 	return text, nil
 }
 
+// singleFlight is a non-blocking mutual-exclusion guard: a second caller is
+// refused immediately instead of queueing behind the first.
+type singleFlight struct {
+	mu   sync.Mutex
+	busy bool
+}
+
+func (g *singleFlight) tryAcquire() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.busy {
+		return false
+	}
+	g.busy = true
+	return true
+}
+
+func (g *singleFlight) release() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.busy = false
+}
+
+func (g *singleFlight) active() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.busy
+}
+
+// transcribeGate makes TranscribePCM single-flight within the process.
+var transcribeGate singleFlight
+
+// transcribePCM is the implementation seam used by TranscribePCM; tests
+// replace it to exercise the single-flight guard without a model.
+var transcribePCM = transcribePCMWithModel
+
+// TranscribePCM transcribes pre-recorded 16 kHz mono float32 PCM audio using
+// the local Whisper model. If the model file does not exist it is downloaded
+// first.
+//
+// Only one transcription runs at a time (ErrTranscriptionInProgress): every
+// call loads its own model context, so two parallel uploads would otherwise
+// load two copies of the model into memory.
+func TranscribePCM(samples []float32) (string, error) {
+	if !transcribeGate.tryAcquire() {
+		return "", ErrTranscriptionInProgress
+	}
+	defer transcribeGate.release()
+
+	return transcribePCM(samples)
+}
+
+// transcribePCMWithModel loads the model and runs inference. Callers must
+// hold transcribeGate.
+func transcribePCMWithModel(samples []float32) (string, error) {
+	modelPath := defaultModelPath()
+
+	if err := ensureModel(modelPath); err != nil {
+		return "", fmt.Errorf("whisper model setup: %w", err)
+	}
+	configureWhisperNativeLogging()
+
+	cModel := C.CString(modelPath)
+	defer C.free(unsafe.Pointer(cModel))
+
+	params := C.whisper_context_default_params()
+	ctx := C.whisper_init_from_file_with_params(cModel, params)
+	if ctx == nil {
+		return "", fmt.Errorf("failed to initialize whisper context from %q", modelPath)
+	}
+	defer C.whisper_free(ctx)
+
+	if len(samples) == 0 {
+		return "", fmt.Errorf("no audio data")
+	}
+
+	wparams := C.whisper_full_default_params(C.WHISPER_SAMPLING_GREEDY)
+	wparams.print_progress = false
+	wparams.print_realtime = false
+	wparams.print_timestamps = false
+	wparams.translate = false
+	wparams.no_context = true
+	wparams.single_segment = false
+
+	if rc := C.whisper_full(ctx, wparams, (*C.float)(unsafe.Pointer(&samples[0])), C.int(len(samples))); rc != 0 {
+		return "", fmt.Errorf("whisper inference failed (code %d)", int(rc))
+	}
+
+	var out strings.Builder
+	segments := int(C.whisper_full_n_segments(ctx))
+	for i := 0; i < segments; i++ {
+		seg := strings.TrimSpace(C.GoString(C.whisper_full_get_segment_text(ctx, C.int(i))))
+		if seg == "" {
+			continue
+		}
+		if out.Len() > 0 {
+			out.WriteByte(' ')
+		}
+		out.WriteString(seg)
+	}
+
+	text := strings.TrimSpace(out.String())
+	if text == "" {
+		return "", fmt.Errorf("no speech recognized")
+	}
+	return text, nil
+}
+
 // bytesToFloat32View creates a zero-allocation float32 view over a byte slice.
 // The returned slice is only valid as long as the underlying byte slice is valid.
 // It is safe to use within the callback as we copy the data out before returning.
@@ -264,6 +420,37 @@ func bytesToFloat32View(b []byte) []float32 {
 		return nil
 	}
 	return unsafe.Slice((*float32)(unsafe.Pointer(&b[0])), len(b)/4)
+}
+
+// captureMaxDurationFor returns the recording cap for the given stop mode.
+// Silence auto-stop keeps the current 30s cap; manual mode (Ctrl-D to stop)
+// must not truncate long dictation, so it has no cap.
+func captureMaxDurationFor(stopOnSilence bool) time.Duration {
+	if stopOnSilence {
+		return captureMaxDuration
+	}
+	return manualCaptureMaxDuration
+}
+
+// captureWaitContext derives the context that unblocks the capture wait. A
+// non-positive maxDuration means "no cap", so no timeout is applied (a 0
+// timeout would stop the capture immediately).
+func captureWaitContext(ctx context.Context, maxDuration time.Duration) (context.Context, context.CancelFunc) {
+	if maxDuration <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, maxDuration)
+}
+
+// captureAbortErr reports ErrRecordingAborted when the capture ended because
+// of a signal. The signal context is derived from stopCtx, which the Ctrl-D
+// watcher and the deferred cleanup cancel, so stopCtx being cancelled means
+// the recording was stopped normally.
+func captureAbortErr(sigCtx, stopCtx context.Context) error {
+	if sigCtx.Err() == nil || stopCtx.Err() != nil {
+		return nil
+	}
+	return ErrRecordingAborted
 }
 
 func captureAudioPCM(ctx context.Context, maxDuration, silenceDuration time.Duration, stopOnSilence bool) ([]float32, error) {
@@ -418,7 +605,7 @@ func captureAudioPCM(ctx context.Context, maxDuration, silenceDuration time.Dura
 				lastDebugSample = totalSamples
 			}
 
-			reachedMaxDuration := elapsedSinceStart >= maxDuration
+			reachedMaxDuration := maxDuration > 0 && elapsedSinceStart >= maxDuration
 			reachedSilenceStop := stopOnSilence && detectedSpeech && !speechActive && elapsedSinceLastSpeech >= silenceDuration
 			shouldStop := reachedMaxDuration || reachedSilenceStop
 			mu.Unlock()
@@ -442,7 +629,8 @@ func captureAudioPCM(ctx context.Context, maxDuration, silenceDuration time.Dura
 	// Enforce maxDuration even if no audio callbacks are delivered by using a
 	// context with timeout for the blocking wait below. This ensures we don't
 	// hang indefinitely when the device is started but never produces data.
-	waitCtx, cancel := context.WithTimeout(ctx, maxDuration)
+	// In manual mode maxDuration is 0 (no cap) and only ctx/stop can unblock.
+	waitCtx, cancel := captureWaitContext(ctx, maxDuration)
 	defer cancel()
 
 	select {

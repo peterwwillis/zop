@@ -1,3 +1,4 @@
+
 # ==============================================================
 # Host platform detection
 # Used for Go toolchain download and as fallback defaults for GOOS/GOARCH.
@@ -67,6 +68,12 @@ GOARCH ?= $(_HOST_ARCH)
 # Optional ARM version (e.g. GOARM=7); leave empty for arm64
 GOARM  ?=
 
+# build-static links against static system libraries, which in practice means a
+# Linux toolchain, so it defaults to linux/amd64 instead of the host platform.
+# A GOOS/GOARCH given on the command line or in the environment still wins.
+_static_goos   = $(if $(filter command line environment,$(origin GOOS)),$(GOOS),linux)
+_static_goarch = $(if $(filter command line environment,$(origin GOARCH)),$(GOARCH),amd64)
+
 # ==============================================================
 # Computed variables (lazily evaluated so command-line overrides apply)
 # ==============================================================
@@ -92,14 +99,17 @@ _tts_dep     = $(if $(filter tts,$(BUILD_TAGS)),tts-fetch,)
 # Phony targets
 # ==============================================================
 
-.PHONY: all deps vet build clean test \
-        whisper-fetch whisper-clean \
-        tts-fetch tts-clean \
-        vet-whisper build-whisper test-whisper \
-        build-bin build-bin-clean android-apk screenshot \
-        setup-go setup-go-clean go-env
+.PHONY: all deps vet build gate clean test publish release release-plan release-check bump hooks test-host test-unit test-integration test-e2e \
+         test-cli test-js test-image-build build-image build-bin build-static \
+         build-bin-static \
+         whisper-fetch whisper-clean \
+         tts-fetch tts-clean \
+         vet-whisper build-whisper test-whisper \
+         build-bin-clean android-apk screenshot \
+         setup-go setup-go-clean go-env \
+         fyne-cross-install setup-darwin
 
-all: build
+all: build-bin-static
 
 # ==============================================================
 # Standard Go targets
@@ -119,10 +129,104 @@ vet: $(_whisper_dep) $(_tts_dep)
 build: $(_whisper_dep) $(_tts_dep)
 	CGO_ENABLED=$(CGO_ENABLED) go build $(_tag_args) ./...
 
-## test: Run tests (respects BUILD_TAGS and TEST_ARGS; fetches whisper.cpp when BUILD_TAGS=whisper)
-##   Example: make test TEST_ARGS="-race -coverprofile=coverage.out"
-test: $(_whisper_dep) $(_tts_dep)
+## build-bin: Build the zop CLI binary in Docker and copy to local directory
+##   Target platform and version are forwarded into the container build.
+build-bin:
+	BINARY=$(BINARY) GOOS=$(GOOS) GOARCH=$(GOARCH) GOARM=$(GOARM) \
+	BUILD_TAGS='$(BUILD_TAGS)' CGO_ENABLED=$(CGO_ENABLED) \
+	VERSION='$(VERSION)' bash scripts/build.sh
+
+## build-bin-static: Build a fully static Linux binary in Docker (runs on any glibc/musl host)
+build-bin-static:
+	BINARY=$(BINARY)-static STATIC=1 GOOS=$(GOOS) GOARCH=$(GOARCH) GOARM=$(GOARM) \
+	BUILD_TAGS='$(BUILD_TAGS)' CGO_ENABLED=$(CGO_ENABLED) \
+	VERSION='$(VERSION)' bash scripts/build.sh
+
+## build-static: Build a fully static CLI binary (Linux only, requires static system libs).
+##   GOOS/GOARCH/GOARM/BUILD_TAGS/CGO_ENABLED/VERSION are forwarded like build-bin;
+##   GOOS/GOARCH default to linux/amd64 when not given explicitly.
+build-static: $(_whisper_dep) $(_tts_dep)
+	CGO_ENABLED=$(CGO_ENABLED) \
+	GOOS=$(_static_goos) GOARCH=$(_static_goarch) GOARM=$(GOARM) \
+	go build \
+		$(_tag_args) \
+		-ldflags='-s -w -extldflags "-static" -X github.com/peterwwillis/zop/internal/cli.Version=$(VERSION)' \
+		-o $(BINARY)-static \
+		./cmd/zop
+
+build-bin-clean:
+	rm -f zop-*
+
+## test: Run all tests (unit → integration → e2e) via scripts/test-all.sh
+test:
+	bash scripts/test-all.sh
+
+## gate: Run the release gate (fmt, vet, JS tests, Go tests with skip
+##   enforcement, binary build) in the Docker test image via scripts/gate.sh
+##   A green release only ever comes out of this command.
+gate:
+	bash scripts/gate.sh
+
+## publish: Cut, gate, build, push and publish everything pending
+##   (scripts/publish.sh; see RELEASING.md)
+publish:
+	scripts/publish.sh
+
+release: publish
+
+## release-plan: Show what publishing would do; changes nothing
+release-plan:
+	@scripts/publish.sh --plan
+
+## release-check: Report pending work and drift (exit 0/1/2)
+release-check:
+	@scripts/publish.sh --check
+
+## bump: Cut changelog section + release commit + tag locally (nothing pushed)
+bump:
+	scripts/bump.sh
+
+## hooks: Install the versioned release hooks (commit-msg, pre-push)
+hooks:
+	scripts/install-hooks.sh
+
+## test-unit: Run unit tests only via scripts/test-unit.sh
+test-unit:
+	bash scripts/test-unit.sh
+
+## test-integration: Run integration tests only via scripts/test-integration.sh
+test-integration:
+	bash scripts/test-integration.sh
+
+## test-e2e: Run E2E tests only via scripts/test-e2e.sh
+test-e2e:
+	bash scripts/test-e2e.sh
+
+## test-playwright: Run Playwright E2E tests using dedicated docker-compose setup
+test-playwright:
+	bash scripts/test-playwright.sh
+
+## test-host: Run Go tests directly on the host (requires whisper.cpp + sherpa-onnx built)
+test-host: $(_whisper_dep) $(_tts_dep)
 	CGO_ENABLED=$(CGO_ENABLED) go test $(_tag_args) $(TEST_ARGS) ./...
+
+## test-cli: Run CLI functional tests (builds binary, runs commands)
+test-cli:
+	bash scripts/test-cli.sh
+
+## test-js: Run web UI JavaScript unit tests (node --test; no browser, no npm deps)
+##   Covers the pure helpers in internal/webui/static/app-lib.js.
+##   Needs only node >= 18 on the host; runs outside Docker on purpose.
+test-js:
+	node --test internal/webui/jstests/*.test.mjs
+
+## test-image-build: Build the Docker test image via scripts/build-test-image.sh
+test-image-build:
+	bash scripts/build-test-image.sh
+
+## build-image: Build the Docker runtime image via scripts/build-runtime-image.sh
+build-image:
+	bash scripts/build-runtime-image.sh
 
 # ==============================================================
 # Whisper.cpp support
@@ -202,43 +306,13 @@ tts-clean:
 	rm -rf $(SHERPA_ONNX_DIR)
 
 # ==============================================================
-# Release build
-# ==============================================================
-
-## build-bin: Build the zop CLI binary for a specific platform.
-##   Defaults to the current host platform; override any variable as needed.
-##   Examples:
-##     make build-bin
-##     make build-bin GOOS=linux GOARCH=amd64 CGO_ENABLED=1 BUILD_TAGS=whisper VERSION=v1.0.0
-##     make build-bin GOOS=linux GOARCH=amd64 CGO_ENABLED=0 BINARY_SUFFIX=-nowhisper VERSION=v1.0.0
-##     make build-bin BINARY=custom-name VERSION=v1.0.0
-build-bin:
-	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) GOARM=$(GOARM) \
-	go build \
-		$(_tag_args) \
-		-ldflags="-s -w -X github.com/peterwwillis/zop/internal/cli.Version=$(VERSION)" \
-		-o $(BINARY) \
-		./cmd/zop
-
-## build-static: Build a fully static CLI binary (Linux only, requires static system libs).
-build-static: $(_whisper_dep) $(_tts_dep)
-	CGO_ENABLED=1 GOOS=linux GOARCH=$(GOARCH) \
-	go build \
-		$(_tag_args) \
-		-ldflags='-s -w -extldflags "-static" -X github.com/peterwwillis/zop/internal/cli.Version=$(VERSION)' \
-		-o $(BINARY)-static \
-		./cmd/zop
-
-build-bin-clean:
-	rm -f zop-*
-
-# ==============================================================
 # Android APK
 # ==============================================================
 
 ## android-apk: Build Android APK via fyne-cross; requires Docker.
 ##   Output: zop-android-$(ANDROID_ARCH).apk
-android-apk:
+android-apk: fyne-cross-install
+	@export PATH="$(shell go env GOPATH)/bin:$$PATH" GOTOOLCHAIN=local; \
 	fyne-cross android \
 		-app-id $(ANDROID_APP_ID) \
 		-arch $(ANDROID_ARCH) \
@@ -248,6 +322,14 @@ android-apk:
 		echo "APK not found under fyne-cross/dist" >&2; exit 1; \
 	fi; \
 	cp "$$APK_PATH" "zop-android-$(ANDROID_ARCH).apk"
+
+# ==============================================================
+# Android APK tools
+# ==============================================================
+
+## fyne-cross-install: Install fyne-cross (required for android-apk)
+fyne-cross-install:
+	go install github.com/fyne-io/fyne-cross@latest
 
 # ==============================================================
 # Mobile UI screenshot
@@ -283,7 +365,7 @@ setup-go:
 		fi; \
 		rm -rf "$$tmpdir"; \
 		echo "Go $(GO_VERSION) installed to $(GO_INSTALL_DIR)"; \
-		echo "Activate with: eval \$$(make go-env -s)"; \
+		echo "Activate with: eval \$\$(make go-env -s)"; \
 	fi
 
 ## setup-go-clean: Remove the Go toolchain installed by setup-go
@@ -296,3 +378,32 @@ setup-go-clean:
 go-env:
 	@printf 'export PATH="%s/bin:$$PATH"\n' "$(GO_INSTALL_DIR)"
 	@printf 'export GOROOT="%s"\n' "$(GO_INSTALL_DIR)"
+
+# ==============================================================
+# macOS build setup
+# ==============================================================
+
+## setup-darwin: Install build dependencies for macOS builds.
+##   Installs Xcode Command Line Tools if needed and creates a build environment.
+##   Run before make build-bin or make android-apk on macOS.
+setup-darwin:
+	@if ! command -v clang >/dev/null 2>&1; then \
+		echo "Installing Xcode Command Line Tools..."; \
+		xcode-select --install; \
+		echo "After installation, re-run this command."; \
+		exit 0; \
+	fi
+	@if [ ! -d "$$(brew --prefix)/opt/llvm" ]; then \
+		echo "Warning: LLVM not found. Install with: brew install llvm"; \
+	fi
+	@echo "macOS build dependencies ready."
+
+## setup-linux-android: Setup KVM on Linux for Android emulator.
+##	 Sets up host to pass-through KVM so QEMU is not unbearably slow.
+setup-linux-android:
+	echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+	sudo udevadm control --reload-rules
+	sudo udevadm trigger --name-match=kvm
+
+web:
+	 ./zop web --verbose --debug --addr 127.0.0.1:1337

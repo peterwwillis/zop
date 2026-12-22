@@ -1,0 +1,303 @@
+# zop default configuration file
+# Copy to ~/.config/zop/config.toml and customize
+
+# ─────────────────────────────────────────────
+# Agents – each agent binds a provider + model
+# ─────────────────────────────────────────────
+[agents.default]
+provider = "openai"
+model    = "gpt4o"
+# system_prompt = "You are a helpful assistant."
+
+[agents.claude]
+provider = "anthropic"
+model    = "claude-sonnet"
+
+[agents.gemini]
+provider = "google"
+model    = "gemini-pro"
+
+[agents.openrouter]
+provider = "openrouter"
+model    = "openrouter-default"
+
+[agents.summarizer]
+provider = "openai"
+model    = "gpt4o"
+prompt_template = "summarizer"
+
+[agents.ollama]
+provider = "ollama"
+model    = "llama3"
+
+# ─────────────────────────────────────────────
+# Templates – reusable Go templates for system/user prompts
+# Data available: .Input, .Config, .Agent, .Model, .Env
+# Functions available: now, date, time, upper, lower, trim, indent
+#
+# .Env is an allowlist, not the whole environment: a template may only read
+# variables listed in [prompt_templates] allowed_env below.
+# ─────────────────────────────────────────────
+
+# Environment variables prompt templates may read through {{.Env.NAME}}.
+# Empty by default, so a template cannot read API keys or tokens. A template
+# that needs a value must name the variable here, for example the shipped
+# "shell" template needs: allowed_env = ["SHELL"]
+# Readable variables render their value; any other name renders as the
+# empty string and logs one warning.
+[prompt_templates]
+allowed_env = []
+
+[templates.expert]
+system_prompt = "You are an expert in your field. The current date is {{date}}."
+prompt = "Please explain the following in great detail: {{.Input}}"
+
+[templates.summarizer]
+system_prompt = "You are a helpful assistant that summarizes text concisely."
+prompt = "Summarize the following text:\n\n{{.Input}}"
+aliases = ["sum"]
+
+[templates.shell]
+system_prompt = "Provide only {{.Env.SHELL}} commands for {{.Env.OS}} without any description.\nIf there is a lack of details, provide most logical solution.\nEnsure the output is a valid shell command.\nIf multiple steps required try to combine them together using &&.\nProvide only plain text without Markdown formatting.\nDo not provide markdown formatting such as ```."
+prompt = "{{.Input}}"
+aliases = ["sh"]
+
+[templates.describe_shell]
+system_prompt = "Provide a terse, single sentence description of the given shell command.\nDescribe each argument and option of the command.\nProvide short responses in about 80 words.\nApply Markdown formatting when possible."
+prompt = "Describe this command: {{.Input}}"
+aliases = ["dsh"]
+
+[templates.code]
+system_prompt = "Provide only code as output without any description.\nProvide only code in plain text format without Markdown formatting.\nDo not include symbols such as ``` or ```python.\nIf there is a lack of details, provide most logical solution.\nYou are not allowed to ask for more details."
+prompt = "{{.Input}}"
+aliases = ["c"]
+
+[templates.default]
+system_prompt = "You are programming and system administration assistant.\nYou are managing {{.Env.OS}} operating system with {{.Env.SHELL}} shell.\nProvide short responses in about 100 words, unless you are specifically asked for more details.\nIf you need to store any data, assume it will be stored in the conversation.\nApply Markdown formatting when possible."
+prompt = "{{.Input}}"
+aliases = ["def"]
+
+# ─────────────────────────────────────────────
+# Providers
+# ─────────────────────────────────────────────
+# The "engine" field specifies the backend and must be one of:
+#   openai, openrouter, ollama, anthropic, google, azure
+# If engine is omitted it defaults to the provider's own name, so
+# [providers.ollama] needs no engine line at all. A provider whose name is not
+# itself an engine (e.g. [providers.my-local]) must set engine explicitly.
+# Plain OpenAI-compatible servers that are not one of the engines above
+# (llama.cpp, llama-swap, vLLM, LM Studio, ...) use engine = "openai" with
+# base_url.
+
+[providers.openai]
+api_key_env = "OPENAI_API_KEY"
+# engine = "openai"  # default if not specified
+# base_url = "https://api.openai.com/v1"  # default; override if needed
+
+[providers.anthropic]
+api_key_env = "ANTHROPIC_API_KEY"
+# engine = "anthropic"  # default if not specified
+
+[providers.google]
+api_key_env = "GOOGLE_API_KEY"
+# engine = "google"  # default if not specified
+
+[providers.openrouter]
+api_key_env = "OPENROUTER_API_KEY"
+engine = "openai"
+base_url = "https://openrouter.ai/api/v1"
+
+[providers.ollama]
+# No API key required for local Ollama
+engine = "openai"
+base_url = "http://localhost:11434/v1"
+
+# Example: multiple custom OpenAI-compatible providers
+# [providers.my-ollama]
+# engine = "openai"
+# base_url = "http://192.168.1.100:11434/v1"
+# api_key_env = "MY_OLLAMA_KEY"
+
+# Example: Azure OpenAI. engine "azure" is required: it adds the
+# /openai/deployments/<model> path and the api-key header, and base_url must be
+# the resource endpoint without /openai or /v1. engine = "openai" with an
+# Azure URL would talk plain OpenAI to the Azure host and fail. The model name
+# is the DEPLOYMENT name from the Azure portal, not the OpenAI model id.
+# [providers.azure]
+# engine = "azure"
+# base_url = "https://my-resource.openai.azure.com"
+# api_key_env = "AZURE_OPENAI_KEY"
+# api_version = "2024-02-01"
+#
+# [agents.azure]
+# provider = "azure"
+# model = "my-gpt4o-deployment"
+
+# ─────────────────────────────────────────────
+# MCP Servers – Model Context Protocol tools
+# ─────────────────────────────────────────────
+
+# [mcp_servers.everything]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-everything"]
+
+# [mcp_servers.sqlite]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-sqlite", "--db", "zop.db"]
+
+# [mcp_servers.memory]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-memory"]
+
+# [mcp_servers.remote]
+# url = "http://localhost:8080/mcp/sse"
+
+# ─────────────────────────────────────────────
+# Models
+# ─────────────────────────────────────────────
+
+[models.gpt4o]
+model_id    = "gpt-4o"
+max_tokens  = 4096
+temperature = 1.0
+top_p       = 1.0
+# system_prompt = "You are a helpful assistant."
+
+[models.gpt4o-mini]
+model_id    = "gpt-4o-mini"
+max_tokens  = 4096
+temperature = 1.0
+top_p       = 1.0
+
+[models.gpt35]
+model_id    = "gpt-3.5-turbo"
+max_tokens  = 2048
+temperature = 1.0
+top_p       = 1.0
+
+[models.claude-sonnet]
+model_id    = "claude-3-5-sonnet-20241022"
+max_tokens  = 8192
+temperature = 1.0
+top_p       = 1.0
+
+[models.claude-haiku]
+model_id    = "claude-3-5-haiku-20241022"
+max_tokens  = 8192
+temperature = 1.0
+top_p       = 1.0
+
+[models.gemini-pro]
+model_id    = "gemini-1.5-pro"
+max_tokens  = 8192
+temperature = 1.0
+top_p       = 1.0
+
+[models.openrouter-default]
+model_id    = "openai/gpt-4o"
+max_tokens  = 4096
+temperature = 1.0
+top_p       = 1.0
+
+[models.llama3]
+model_id    = "llama3"
+max_tokens  = 4096
+temperature = 0.8
+top_p       = 0.95
+
+[models.mistral]
+model_id    = "mistral"
+max_tokens  = 4096
+temperature = 0.8
+top_p       = 0.95
+
+# ─────────────────────────────────────────────
+# Tool policy – which tool calls the model may make
+# ─────────────────────────────────────────────
+# Three states decide whether tools can run at all, highest precedence first:
+#   1. allow_all = true           → every tool is allowed (deny_list still wins)
+#   2. allow_list has entries     → only the listed calls are allowed
+#   3. allow_list empty or absent → nothing is allowed
+# disable_tools = true (global or per agent) and `zop --no-tools` switch tools
+# off whatever the policy says. A per-agent [agents.<name>.tool_policy] section
+# replaces this whole policy for that agent, allow_all included.
+
+[tool_policy]
+allow_all = false
+
+# Deny rules are checked first and win, even when allow_all = true.
+deny_list = []
+
+# Tag filtering applies to the allow_list and deny_list entries below.
+# allow_tags = ["read"]
+# deny_tags  = ["network"]
+
+# Conservative read-only set so a fresh install can use the run_command tool.
+# Each entry names the tool and constrains its command words; replace these
+# with your own rules to tighten or widen the set. Delete the entries (or set
+# allow_list = []) to allow nothing.
+
+# Directory and file metadata inspection.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^(ls|pwd|stat|file|du|df|tree)$"]
+tags        = ["read", "fs"]
+
+# Reading file contents.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^(cat|head|tail|nl|wc)$"]
+tags        = ["read", "fs"]
+
+# Search and compare. find, sed and awk are left out on purpose: options such
+# as find -exec, sed's e command and awk's system() run other programs.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^(grep|rg|diff)$"]
+tags        = ["read", "fs"]
+
+# Text and data helpers that print to stdout.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^(echo|printf|sort|uniq|cut|tr|jq|seq)$"]
+tags        = ["read", "text"]
+
+# System information.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^(date|whoami|id|uname|hostname|which|type|env|printenv|ps)$"]
+tags        = ["read", "system"]
+
+# Read-only git inspection: only these subcommands, none of them changes
+# repository state.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^git$", "^(status|log|diff|show|rev-parse|describe|blame)$"]
+tags        = ["read", "git"]
+
+# Go toolchain for building, testing and inspecting code. `go run`, `go mod`
+# and `go generate` are left out because they execute or rewrite files.
+[[tool_policy.allow_list]]
+tool        = "run_command"
+regex_array = ["^go$", "^(build|test|vet|fmt|version|env|doc|list)$"]
+tags        = ["dev"]
+
+# MCP tools are not allowed by default: each one must be named explicitly, for
+# example:
+#
+#   [[tool_policy.allow_list]]
+#   tool = "everything.read_file"
+#   tags = ["read"]
+# ─────────────────────────────────────────────
+# Voice Output (TTS)
+# ─────────────────────────────────────────────
+[tts]
+# model_url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-low.tar.bz2"
+# model_name = "vits-piper-en_US-amy-low"
+# piper_model = "en_US-amy-low.onnx"
+# provider = "cpu"        # cpu, cuda, coreml, directml, tensorrt
+# chunk_size = 100        # approx tokens per chunk
+sanitize_markdown = true # strip markdown before speaking (never read markdown aloud)
+speed = 1.0              # speech rate; values >1 sound fast and high-pitched
+# safety_delay_ms = 1000  # ms to wait before starting playback (avoids mic feedback)
+prebuffer_ms = 500       # ms of audio to buffer before starting playback

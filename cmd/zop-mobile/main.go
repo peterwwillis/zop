@@ -10,7 +10,6 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 
-	zopapp "github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/mobileui"
 )
 
@@ -24,7 +23,7 @@ func main() {
 		configPath = filepath.Join(root.Path(), "config.toml")
 	}
 
-	controller, err := zopapp.NewController(configPath, "", "")
+	controller, err := mobileui.NewController(configPath)
 	if err != nil {
 		window := application.NewWindow("zop")
 		dialog.NewError(err, window).Show()

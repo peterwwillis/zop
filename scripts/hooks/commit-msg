@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Reject subjects the release tooling cannot classify, so `scripts/publish.sh`
+# never has to guess a bump type or ask a question.
+#
+# The policy itself lives in scripts/lib/commit-policy.sh, which the release
+# planner sources too: an accepted commit and a classifiable commit are the same
+# thing by construction, not by two hand-copied regexes agreeing.
+#
+# Installed with scripts/install-hooks.sh (core.hooksPath=scripts/hooks).
+set -uo pipefail
+
+msgfile="${1:?commit-msg hook needs the message file}"
+
+# Find the policy next to this hook (core.hooksPath=scripts/hooks) or in the
+# repository the commit is being made in. A checkout without the tooling keeps
+# working: the hook warns instead of blocking, because it cannot know the policy.
+hookdir="$(cd "$(dirname "$0")" && pwd)"
+lib="$hookdir/../lib/commit-policy.sh"
+if [ ! -f "$lib" ]; then
+    root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    [ -n "$root" ] && lib="$root/scripts/lib/commit-policy.sh"
+fi
+if [ ! -f "$lib" ]; then
+    printf 'zop: commit-msg policy not found (%s); allowing the commit\n' "$lib" >&2
+    exit 0
+fi
+
+# shellcheck source=scripts/lib/commit-policy.sh
+. "$lib"
+
+cp_check_message "$msgfile"

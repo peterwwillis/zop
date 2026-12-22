@@ -27,6 +27,9 @@ provider = "openai"
 model = "gpt4o"
 prompt_template = "summarizer"
 
+[prompt_templates]
+allowed_env = ["ZOP_TEST_USER"]
+
 [agents.env_agent]
 provider = "openai"
 model = "gpt4o"

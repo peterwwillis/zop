@@ -1,0 +1,43 @@
+# Keep junk out of the build context: everything here ends up in `COPY . .`
+# inside the Dockerfile, and stray files have broken the runtime image before
+# (a directory named zop/ made /usr/local/bin/zop a directory).
+#
+# Every pattern below must stay clear of the Dockerfile COPY sources:
+#   go.mod go.sum
+#   .fyne-fork
+#   internal/whisper/whisper.cpp
+#   internal/tts/_lib
+#   playwright-tests  (specs + playwright.config.ts + test-config.toml + run.sh)
+#   scripts/test-all.sh
+#   scripts/lib/check-vendored-trees.sh
+# Nothing listed in this file may match one of those paths.
+
+# VCS metadata and local agent state
+.git
+.wt
+.pi
+.dingles
+
+# Local env files and docker metadata
+.env
+.env.local
+.dockerignore
+
+# Scratch directories (scripts and agents create .tmp.XXXXXXXXXX in the repo)
+.tmp*
+
+# Build outputs: the fyne-cross trees alone were ~54 MB of the ~78 MB context
+fyne-cross
+zop
+zop-*
+zop-test
+*.output
+coverage.out
+coverage-voice.out
+
+# Playwright runner state. The Dockerfile installs its own @playwright/test in
+# /playwright-tests, and screenshots/test-results/.auth only exist after a run.
+playwright-tests/node_modules
+playwright-tests/screenshots
+playwright-tests/test-results
+playwright-tests/.auth

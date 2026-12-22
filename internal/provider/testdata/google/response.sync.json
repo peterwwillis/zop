@@ -1,0 +1,11 @@
+{
+		  "candidates": [{
+		    "content": {
+		      "parts": [
+		        {"text": "It is 10:00."},
+		        {"functionCall": {"name": "get_time", "args": {"tz": "UTC"}}}
+		      ]
+		    },
+		    "finishReason": "STOP"
+		  }]
+		}

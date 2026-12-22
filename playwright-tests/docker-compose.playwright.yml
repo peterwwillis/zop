@@ -1,0 +1,33 @@
+services:
+  zop-e2e:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: zop-e2e
+    ports:
+      # Loopback only: the host-networked Playwright browser reaches it at
+      # http://127.0.0.1:<port>; nothing is exposed to the LAN.
+      - "127.0.0.1:${ZOP_E2E_WEB_PORT:-18580}:8080"
+    networks:
+      - ai-agent-lab
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - zop-e2e-config:/root/.config/zop
+      - zop-e2e-cache:/root/.cache/zop
+    environment:
+      - ZOP_TEST_API_KEY=not-needed
+    # Entrypoint is already "zop" (set in Dockerfile); must bind 0.0.0.0 for the published port.
+    # --log-file feeds the log-viewer UI specs.
+    command: ["web", "--log-file", "/root/.config/zop/zop.log", "--addr", "0.0.0.0:8080"]
+
+networks:
+  ai-agent-lab:
+    external: true
+
+volumes:
+  zop-e2e-config:
+    name: zop-e2e-config
+  zop-e2e-cache:
+    name: zop-e2e-cache

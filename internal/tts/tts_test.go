@@ -4,10 +4,25 @@ package tts
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"testing"
+
 	"github.com/peterwwillis/zop/internal/config"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMain(m *testing.M) {
+	s, err := NewSpeaker(config.TTSConfig{})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FATAL: TTS init failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "FATAL: TTS requires audio hardware and sherpa-onnx libraries\n")
+		fmt.Fprintf(os.Stderr, "FATAL: In Docker, ensure the test image was built with -tags tts\n")
+		os.Exit(1)
+	}
+	_ = s.Close()
+	os.Exit(m.Run())
+}
 
 func TestNewSpeaker(t *testing.T) {
 	if testing.Short() {

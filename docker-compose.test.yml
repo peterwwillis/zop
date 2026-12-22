@@ -1,0 +1,61 @@
+services:
+  zop-test:
+    build:
+      # Relative to THIS file's directory (compose resolves build.context from
+      # the compose file, not the shell's cwd), so "." is the repo root.
+      context: .
+      dockerfile: Dockerfile
+      target: test
+    container_name: zop-test
+    devices:
+      - /dev/snd:/dev/snd
+    group_add:
+      - audio
+    environment:
+      - ZOP_TEST_LLM_URL=${ZOP_TEST_LLM_URL:-}
+      - ZOP_TEST_MODEL=${ZOP_TEST_MODEL:-unsloth_Llama-3.2-1B-Instruct-GGUF_UD-Q4_K_XL}
+    networks:
+      - zop-test
+    # Override default CMD to keep container alive for E2E tests
+    command: ["sleep", "3600"]
+
+  # The browser server runs in the default Docker context (host docker), not in
+  # Colima. Host networking lets its browser reach a Colima-published web UI on
+  # host loopback (127.0.0.1) while launch-server itself binds 127.0.0.1 only,
+  # so nothing is exposed to the LAN. Colima test containers reach it at
+  # host.docker.internal:9222 (Lima maps that to host loopback).
+  playwright:
+    image: mcr.microsoft.com/playwright:v1.58.2-noble
+    container_name: playwright
+    network_mode: host
+    command:
+      - bash
+      - -c
+      - |
+        set -eu
+        printf '{"host":"127.0.0.1","port":9222,"wsPath":"/ws"}' > /tmp/launch.json
+        exec npx -y playwright@1.58.2 launch-server --browser chromium --config /tmp/launch.json
+
+  # Mock OpenAI-compatible LLM for the Playwright suite (playwright-tests/
+  # mock-llm). Optional: the local full-stack passes use the real llama-swap
+  # from test-config.toml. Start it when no model is available:
+  #   docker compose -f docker-compose.test.yml up -d zop-mock-llm
+  # and point the provider base_url at http://zop-mock-llm:18080/v1
+  # (playwright-tests/mock-llm/render-config.sh writes such a config).
+  zop-mock-llm:
+    # Same image as the browser server: it ships node and is already pulled for
+    # the playwright service, so a mock run costs no extra download.
+    image: mcr.microsoft.com/playwright:v1.58.2-noble
+    container_name: zop-mock-llm
+    entrypoint: ["node", "/mock-llm/server.js"]
+    volumes:
+      - ./playwright-tests/mock-llm:/mock-llm:ro
+    environment:
+      - MOCK_LLM_HOST=0.0.0.0
+      - MOCK_LLM_PORT=18080
+    networks:
+      - zop-test
+
+networks:
+  zop-test:
+    name: zop-test

@@ -4,6 +4,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSanitizeMarkdown(t *testing.T) {
@@ -104,4 +108,44 @@ func TestSplitIntoChunks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// M17: chunk splitting must never sever multi-byte runes; the chunks must
+// reassemble to the original text and every chunk must be valid UTF-8.
+func TestSplitIntoChunksUTF8Safe(t *testing.T) {
+	// Multi-byte runes (CJK + emoji + accented), no ASCII spaces to split on
+	// beyond a few, forcing hard splits inside multi-byte sequences.
+	text := strings.Repeat("こんにちは世界🎉 café naïve", 40)
+
+	chunks := splitIntoChunks(text, 10) // charLimit = 40 runes
+	require.NotEmpty(t, chunks)
+
+	var rebuilt strings.Builder
+	for i, c := range chunks {
+		if !utf8.ValidString(c) {
+			t.Fatalf("chunk %d is not valid UTF-8: %q", i, c)
+		}
+		rebuilt.WriteString(c)
+	}
+	// Boundary whitespace is trimmed per chunk (long-standing behavior);
+	// what must hold is that no non-whitespace content is lost or corrupted.
+	stripSpace := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	assert.Equal(t, stripSpace(text), stripSpace(rebuilt.String()))
+
+	// Same for pure CJK without any spaces at all.
+	cjk := strings.Repeat("你好世界", 500)
+	for i, c := range splitIntoChunks(cjk, 5) {
+		if !utf8.ValidString(c) {
+			t.Fatalf("chunk %d is not valid UTF-8: %q", i, c)
+		}
+	}
+}
+
+// M15: an unset chunk_size still produces chunking at the speaker level via
+// defaultChunkSize; splitIntoChunks itself only disables chunking when asked.
+func TestSplitIntoChunksDefaultDisabled(t *testing.T) {
+	text := strings.Repeat("a b ", 1000)
+	assert.Len(t, splitIntoChunks(text, 0), 1, "explicit <=0 keeps legacy behavior")
+	assert.Greater(t, len(splitIntoChunks(text, defaultChunkSize)), 1,
+		"defaultChunkSize must produce multiple chunks for long text")
 }

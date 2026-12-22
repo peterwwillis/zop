@@ -1,0 +1,14 @@
+{
+  "Content": "It is 10:00.",
+  "ToolCalls": [
+    {
+      "id": "get_time",
+      "name": "get_time",
+      "arguments": "{\"tz\":\"UTC\"}"
+    }
+  ],
+  "Usage": {
+    "input_tokens": 0,
+    "output_tokens": 0
+  }
+}

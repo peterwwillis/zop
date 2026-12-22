@@ -1,0 +1,14 @@
+{
+  "Content": "Hello!",
+  "ToolCalls": [
+    {
+      "id": "call_9",
+      "name": "get_time",
+      "arguments": "{\"tz\":\"UTC\"}"
+    }
+  ],
+  "Usage": {
+    "input_tokens": 0,
+    "output_tokens": 0
+  }
+}

@@ -23,23 +23,55 @@ env:
   ANDROID_ARCH: arm64
 
 jobs:
-  test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # On Linux collect a coverage profile; on Windows omit it to avoid a
-          # PowerShell/Go incompatibility where `-coverprofile=coverage.out ./...`
-          # causes Go to try to build ".out" as a package.
-          - os: ubuntu-latest
-            test_args: "-race -coverprofile=coverage.out"
-          # - os: windows-latest
-          #   test_args: "-race"
-
+  # The gate: make gate runs scripts/gate.sh inside the Docker test image
+  # (gofmt, go vet, JS tests, Go tests through tools/testjson with skip
+  # enforcement, and the binary build). A release only comes out of this command.
+  gate:
+    name: Gate (make gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - name: Prepare vendored build trees
+        # The voice libraries are gitignored; the Dockerfile COPYs both trees
+        # (the test stage builds them from source inside the image).
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${WHISPER_CPP_VERSION}" \
+            https://github.com/ggerganov/whisper.cpp internal/whisper/whisper.cpp
+          mkdir -p internal/tts/_lib
+
+      - name: make gate
+        run: make gate
+
+  # Browser-level coverage of the whole web UI. A mock OpenAI-compatible LLM
+  # (playwright-tests/mock-llm) stands in for a real model, so the specs that
+  # send a prompt can run here too — only the voice (TTS) surface is excluded,
+  # because it needs a -tags tts build plus a real voice model. Replaces the old
+  # Docker/Playwright e2e pass, which needed colima + a pre-started browser
+  # server + a live LLM and so was never run by CI.
+  webui-e2e:
+    name: Web UI E2E (Playwright, mock LLM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      E2E_WEB_ADDR: 127.0.0.1:8080
+      E2E_WEB_URL: http://127.0.0.1:8080
+      E2E_USER: admin
+      E2E_PASS: "e2e-test-password!2025"
+      MOCK_LLM_PORT: "18080"
+      PLAYWRIGHT_VERSION: 1.58.2
+      PLAYWRIGHT_BROWSER_PORT: "3000"
+      PLAYWRIGHT_WS_URI: ws://127.0.0.1:3000/ws
+    steps:
+      - uses: actions/checkout@v4
+
+      # No Go, no browser, no npm install: node --test on the pure helpers of
+      # internal/webui/static/app-lib.js (ding-51f24aae). Fast enough to run
+      # before the slow E2E setup so a broken helper fails the job in seconds.
+      - name: JS unit tests (node --test)
+        run: make test-js
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -50,187 +82,245 @@ jobs:
       - name: Download dependencies
         run: make deps
 
-      - name: Vet
-        run: make vet
+      - name: Build zop (no voice, cgo-free)
+        # Untagged build: whisper/tts compile to their stubs, so no vendored
+        # C++ trees are needed. Binary goes to RUNNER_TEMP, never the repo.
+        run: CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/zop-e2e" ./cmd/zop
 
-      - name: Build
-        run: make build
+      # The mock LLM must be up BEFORE zop starts: the server reads the
+      # provider at boot, and /api/models answers from it while the UI loads.
+      - name: Start mock LLM endpoint
+        run: |
+          set -euo pipefail
+          nohup node playwright-tests/mock-llm/server.js \
+            > "${RUNNER_TEMP}/mock-llm.log" 2>&1 &
+          echo $! > "${RUNNER_TEMP}/mock-llm.pid"
 
-      - name: Test
-        run: make test TEST_ARGS="${{ matrix.test_args }}"
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 1 "http://127.0.0.1:${MOCK_LLM_PORT}/health" > /dev/null; then
+              echo "mock LLM is up on http://127.0.0.1:${MOCK_LLM_PORT}/v1"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "mock LLM did not start; log follows:" >&2
+          cat "${RUNNER_TEMP}/mock-llm.log" >&2
+          exit 1
 
-      - name: Upload coverage
-        if: matrix.os == 'ubuntu-latest'
+      - name: Render the e2e config for the mock LLM
+        # test-config.toml points at the local llama-swap; the rendered copy
+        # only swaps the provider base_url, so the rest of the fixtures stay
+        # byte-identical to what the local passes use.
+        run: |
+          set -euo pipefail
+          MOCK_LLM_URL="http://127.0.0.1:${MOCK_LLM_PORT}/v1" \
+            bash playwright-tests/mock-llm/render-config.sh "${RUNNER_TEMP}/e2e/config.toml"
+
+      - name: Start zop web UI
+        run: |
+          set -euo pipefail
+          # Keep the generated user store (web_users.json) and session files
+          # out of the repo and out of any pre-existing user config.
+          export HOME="${RUNNER_TEMP}/e2e-home"
+          export XDG_CONFIG_HOME="${HOME}/.config"
+          mkdir -p "${XDG_CONFIG_HOME}"
+
+          ZOP_TEST_API_KEY=na nohup "${RUNNER_TEMP}/zop-e2e" \
+            --config "${RUNNER_TEMP}/e2e/config.toml" \
+            web --addr "${E2E_WEB_ADDR}" > "${RUNNER_TEMP}/zop-web.log" 2>&1 &
+          echo $! > "${RUNNER_TEMP}/zop-web.pid"
+
+          for _ in $(seq 1 60); do
+            if curl -fsS --max-time 1 "${E2E_WEB_URL}/api/health" > /dev/null; then
+              echo "zop web UI is up on ${E2E_WEB_URL}"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "zop web UI did not become healthy; log follows:" >&2
+          cat "${RUNNER_TEMP}/zop-web.log" >&2
+          exit 1
+
+      - name: Provision the known e2e credentials
+        run: |
+          set -euo pipefail
+          JAR="${RUNNER_TEMP}/cookies.txt"
+          LOG="${RUNNER_TEMP}/zop-web.log"
+
+          # Same bootstrap flow the web UI uses on first boot: zop creates the
+          # admin user, prints its generated password ONCE to the operator's
+          # terminal (captured in $LOG) and flags it must-change. Rotate it to
+          # the fixed e2e password the specs log in with.
+          login_status() {
+            curl -s -c "${JAR}" -H 'Content-Type: application/json' \
+              -d "{\"username\":\"${E2E_USER}\",\"password\":\"$1\"}" \
+              "${E2E_WEB_URL}/api/login" | grep -o '"status":"[a-z]*"' || true
+          }
+
+          if [ "$(login_status "${E2E_PASS}")" = '"status":"ok"' ]; then
+            echo "e2e credentials already provisioned"
+            exit 0
+          fi
+
+          generated="$(grep -o 'generated password: .*' "${LOG}" | awk '{print $3}' | head -1)"
+          if [ -z "${generated}" ]; then
+            echo "could not read the generated admin password from ${LOG}" >&2
+            cat "${LOG}" >&2
+            exit 1
+          fi
+          echo "::add-mask::${generated}"
+
+          if [ "$(login_status "${generated}")" != '"status":"ok"' ]; then
+            echo "login with the generated admin password failed" >&2
+            exit 1
+          fi
+
+          curl -s -b "${JAR}" -H 'Content-Type: application/json' \
+            -d "{\"current_password\":\"${generated}\",\"new_password\":\"${E2E_PASS}\"}" \
+            "${E2E_WEB_URL}/api/password"
+          echo
+
+          if [ "$(login_status "${E2E_PASS}")" != '"status":"ok"' ]; then
+            echo "login with the new e2e password failed" >&2
+            exit 1
+          fi
+          echo "e2e credentials ready"
+
+      - name: Start Playwright browser server
+        run: |
+          set -euo pipefail
+          port="${PLAYWRIGHT_BROWSER_PORT:-3000}"
+          # launch-server takes its options as JSON (it has no --port flag) and
+          # the ws URL is otherwise a random token per launch, so pin both the
+          # port and the path to keep PLAYWRIGHT_WS_URI static. The playwright
+          # version is pinned too: the image ships browsers for exactly this
+          # version under PLAYWRIGHT_BROWSERS_PATH, and an unpinned
+          # `npx playwright` would install the latest and find no browsers.
+          docker run -d --name zop-playwright --network host \
+            -e PW_VERSION="${PLAYWRIGHT_VERSION}" \
+            -e PW_PORT="${port}" \
+            "mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble" \
+            bash -c 'printf "{\"port\":%s,\"wsPath\":\"/ws\"}" "${PW_PORT}" > /tmp/launch.json && exec npx -y "playwright@${PW_VERSION}" launch-server --browser chromium --config /tmp/launch.json'
+
+          for _ in $(seq 1 90); do
+            if curl -fsS --max-time 1 "http://127.0.0.1:${port}/ws" > /dev/null 2>&1; then
+              echo "Playwright browser server is up on ${PLAYWRIGHT_WS_URI}"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Playwright browser server did not start; log follows:" >&2
+          docker logs zop-playwright >&2
+          exit 1
+
+      - name: Run Playwright specs (full suite, mock LLM)
+        working-directory: playwright-tests
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund --no-save "@playwright/test@${PLAYWRIGHT_VERSION}"
+          # The FULL suite runs here; the mock LLM covers every spec that sends
+          # a prompt. Only the voice surface is excluded: the TTS specs need a
+          # `-tags tts` build plus a real voice model, and this job builds the
+          # cgo-free binary. Every voice-dependent test carries "TTS" in its
+          # title (tts.spec.ts, tts-debug.spec.ts), so one inverted grep is the
+          # whole exclusion list. Keep it that way when adding voice tests.
+          npx playwright test --grep-invert "TTS"
+
+      - name: Upload screenshots
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: coverage
-          path: coverage.out
+          name: webui-e2e-screenshots
+          path: playwright-tests/screenshots/
           retention-days: 7
+          if-no-files-found: ignore
 
-  test-whisper:
-    name: Test with whisper (Linux/amd64)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Upload traces and failure context
+        # test-results/ holds the trace of a retried test and the DOM snapshot
+        # of a failure; screenshots/ above only holds the spec's own captures.
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          go-version-file: go.mod
-          cache: true
+          name: webui-e2e-test-results
+          path: playwright-tests/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
 
-      - name: Download dependencies
-        run: make deps
-
-      - name: Fetch and build whisper.cpp
-        run: make whisper-fetch
-
-      - name: Vet (whisper)
-        run: make vet-whisper
-
-      - name: Build (whisper)
-        run: make build-whisper
-
-      - name: Test (whisper)
-        run: make test-whisper
-
-  test-tts:
-    name: Test with tts (Linux/amd64)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Upload service logs
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          go-version-file: go.mod
-          cache: true
+          name: webui-e2e-service-logs
+          path: |
+            ${{ runner.temp }}/zop-web.log
+            ${{ runner.temp }}/mock-llm.log
+          retention-days: 7
+          if-no-files-found: ignore
 
-      - name: Download dependencies
-        run: make deps
+      - name: Stop services
+        if: always()
+        run: |
+          for pidfile in zop-web.pid mock-llm.pid; do
+            if [ -f "${RUNNER_TEMP}/${pidfile}" ]; then
+              kill "$(cat "${RUNNER_TEMP}/${pidfile}")" || true
+            fi
+          done
+          docker rm -f zop-playwright > /dev/null 2>&1 || true
 
-      - name: Fetch and build sherpa-onnx
-        run: make tts-fetch
-
-      - name: Vet (tts)
-        run: make vet BUILD_TAGS="tts"
-
-      - name: Build (tts)
-        run: make build BUILD_TAGS="tts"
-
-      - name: Test (tts)
-        run: make test BUILD_TAGS="tts"
-
-  release-dry-run-build:
-    name: Release dry run build (${{ matrix.goos }}/${{ matrix.goarch }})
+  release-dry-run:
+    name: Release dry run build (${{ matrix.key }})
     if: github.event_name == 'pull_request'
-    needs: [test, test-whisper, test-tts]
+    needs: [gate]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - goos: linux
-            goarch: amd64
-            cgo: "1"
-            tags: "whisper"
-            suffix: ""
-            whisper: true
+          - key: linux-amd64
             runner: ubuntu-latest
-          - goos: linux
-            goarch: amd64
-            cgo: "0"
-            tags: ""
-            suffix: "-nowhisper"
-            whisper: false
+            targets: linux-amd64,linux-amd64-whisperonly,linux-amd64-novoice
+            android: false
+          - key: linux-arm64
+            runner: ubuntu-24.04-arm
+            targets: linux-arm64,linux-arm64-whisperonly,linux-arm64-novoice
+            android: false
+          - key: android-arm64
             runner: ubuntu-latest
-          - goos: linux
-            goarch: arm64
-            cgo: "1"
-            tags: "whisper"
-            suffix: ""
-            whisper: true
-            runner: ubuntu-24.04-arm
-          - goos: linux
-            goarch: arm64
-            cgo: "0"
-            tags: ""
-            suffix: "-nowhisper"
-            whisper: false
-            runner: ubuntu-24.04-arm
-
+            targets: android-arm64
+            android: true
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Go
+      - name: Set up Go (Android build needs fyne-cross)
+        if: matrix.android
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Download dependencies
-        run: make deps
-
-      - name: Set binary name
-        id: binary
-        shell: bash
-        run: |
-          NAME="zop-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.suffix }}"
-          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
-
-      - name: Fetch whisper.cpp
-        if: ${{ matrix.whisper }}
-        run: make whisper-fetch
-
-      - name: Build
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: ${{ matrix.cgo }}
-        run: |
-          make build-bin \
-            GOOS="${{ matrix.goos }}" \
-            GOARCH="${{ matrix.goarch }}" \
-            CGO_ENABLED="${{ matrix.cgo }}" \
-            BUILD_TAGS="${{ matrix.tags }}" \
-            VERSION="pr-dry-run" \
-            BINARY="${{ steps.binary.outputs.name }}"
-
-  release-dry-run-android:
-    name: Release dry run Android APK
-    if: github.event_name == 'pull_request'
-    needs: [test, test-whisper, test-tts]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Enable KVM for Android hardware acceleration
+      - name: Enable KVM for the Android emulator tooling
+        if: matrix.android
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Download dependencies
-        run: make deps
-
-      - name: Install fyne-cross
+      - name: Prepare vendored build trees
         run: |
-          go install github.com/fyne-io/fyne-cross@latest
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          git clone --depth 1 --branch "${WHISPER_CPP_VERSION}" \
+            https://github.com/ggerganov/whisper.cpp internal/whisper/whisper.cpp
+          mkdir -p internal/tts/_lib
 
-      - name: Build APK
-        run: make android-apk ANDROID_APP_ID="$ANDROID_APP_ID" ANDROID_ARCH="$ANDROID_ARCH"
+      - name: Build artifacts through the release builder
+        run: |
+          set -euo pipefail
+          scripts/build-dist.sh "v0.0.0-pr${{ github.run_number }}" "dist/pr" --targets "${{ matrix.targets }}"
 
   screenshot:
     name: Capture UI screenshot
     if: github.event_name == 'pull_request'
-    needs: [test, test-whisper, test-tts]
+    needs: [test]
     runs-on: ubuntu-latest
     permissions:
       contents: write

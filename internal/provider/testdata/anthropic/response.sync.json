@@ -1,0 +1,11 @@
+{
+		  "id": "msg_1",
+		  "type": "message",
+		  "role": "assistant",
+		  "content": [
+		    {"type": "text", "text": "It is 10:00."},
+		    {"type": "tool_use", "id": "toolu_9", "name": "get_time", "input": {"tz": "UTC"}}
+		  ],
+		  "stop_reason": "tool_use",
+		  "usage": {"input_tokens": 1, "output_tokens": 1}
+		}

@@ -2,7 +2,7 @@
 package cli
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,25 +10,30 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"text/template"
 	"time"
 
+	"github.com/peterh/liner"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
+	"github.com/peterwwillis/zop/internal/app"
 	"github.com/peterwwillis/zop/internal/chat"
 	"github.com/peterwwillis/zop/internal/config"
-	"github.com/peterwwillis/zop/internal/mcp"
+	zopengine "github.com/peterwwillis/zop/internal/engine"
 	"github.com/peterwwillis/zop/internal/provider"
 	"github.com/peterwwillis/zop/internal/tool"
 	"github.com/peterwwillis/zop/internal/tts"
 	"github.com/peterwwillis/zop/internal/whisper"
 )
 
-// Execute runs the root command with the provided arguments.
+// Execute runs the root command with the provided arguments. The exit status
+// tells a usage mistake (2) from a failed run (1).
 func Execute(args []string) {
 	root := newRootCmd()
 	root.SetArgs(args)
 	if err := root.Execute(); err != nil {
-		os.Exit(1)
+		os.Exit(exitCode(err))
 	}
 }
 
@@ -47,7 +52,7 @@ func newRootCmd() *cobra.Command {
 	gf := &globalFlags{}
 
 	root := &cobra.Command{
-		Use:   "zop [flags] [prompt]",
+		Use:   "zop [flags]",
 		Short: "zop – an AI CLI tool",
 		Long: `zop is a multi-provider AI assistant for the command line.
 
@@ -55,20 +60,26 @@ Supported providers: openai, anthropic, google, openrouter, ollama.
 
 The prompt can be supplied as:
   - Prompt flag:  zop -p "hello"
-  - Command-line argument:  zop "hello"
+  - Interactive mode:  zop -i "hello"  (or just zop -i for no initial prompt)
   - Standard input (pipe):  echo "hello" | zop
   - Microphone (whisper-enabled builds):  zop --voice`,
-		Example: `  zop "What is the capital of France?"
+		Example: `  zop -p "What is the capital of France?"
+  zop -i "Review this code"
+  zop -i
   echo "Explain recursion" | zop
-  zop --agent claude "Review this code"
-  zop --chat mysession "Continue our conversation"
-  zop --interactive --chat mysession`,
+  zop --chat mysession --interactive`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runCompletion(cmd, args, gf)
 		},
 		SilenceUsage: true,
 		Args:         cobra.ArbitraryArgs,
 	}
+
+	// A rejected flag is a usage error (exit 2), not a runtime failure. Cobra
+	// inherits this hook down the whole command tree.
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return asUsageError(err)
+	})
 
 	// Global flags
 	root.PersistentFlags().StringVarP(&gf.configFile, "config", "C", "", "config file (default: ~/.config/zop/config.toml)")
@@ -79,10 +90,11 @@ The prompt can be supplied as:
 
 	// Completion-specific flags (attached to root so they appear in help)
 	root.Flags().StringP("chat", "c", "", "chat session name for multi-turn conversations")
-	root.Flags().StringP("prompt", "p", "", "prompt to send (default: read from stdin)")
+	root.Flags().StringP("resume", "r", "", "resume a previous interactive session")
+	root.Flags().StringP("prompt", "p", "", "prompt to send (default: read from stdin); use @template to use a prompt template, e.g. -p \"@sh list files\"")
 	root.Flags().StringP("system", "S", "", "system prompt override")
-	root.Flags().BoolP("interactive", "i", false, "interactive chat session")
-	root.Flags().BoolP("stream", "s", false, "stream response to stdout")
+	root.Flags().BoolP("interactive", "i", false, "interactive chat session (accepts initial prompt as argument)")
+	root.Flags().Bool("no-stream", false, "disable streaming output")
 	root.Flags().BoolP("voice", "V", false, "record prompt from microphone (requires whisper-enabled build)")
 	root.Flags().Bool("voice-manual", false, "disable silence auto-stop in voice mode; press Ctrl-D when ready")
 	root.Flags().BoolP("tts", "t", false, "output response to voice (requires tts-enabled build)")
@@ -95,9 +107,25 @@ The prompt can be supplied as:
 	// Subcommands
 	root.AddCommand(newChatCmd(gf))
 	root.AddCommand(newConfigCmd(gf))
+	root.AddCommand(newWebCmd(gf))
 	root.AddCommand(newVersionCmd())
 
 	return root
+}
+
+// noPromptGiven reports whether the command line carries no prompt source at
+// all and stdin is a terminal, i.e. the case where waiting for input can only
+// block.
+func noPromptGiven(cmd *cobra.Command) bool {
+	if cmd.Flags().Changed("prompt") {
+		return false
+	}
+	for _, name := range []string{"interactive", "voice"} {
+		if on, err := cmd.Flags().GetBool(name); err == nil && on {
+			return false
+		}
+	}
+	return isTerminal(cmd.InOrStdin())
 }
 
 func normalizeText(s string) string {
@@ -113,7 +141,115 @@ func normalizeText(s string) string {
 	return strings.Join(strings.Fields(sb.String()), " ")
 }
 
+// applyTTSTimingOverrides applies --tts-speed/--tts-delay to the config only
+// when the flags were explicitly changed. Using Changed() (not truthiness) is
+// what lets an explicit `--tts-speed 0` reset the configured speed.
+func applyTTSTimingOverrides(cfg *config.Config, flags *pflag.FlagSet, speed float32, delay int) {
+	if flags.Changed("tts-delay") {
+		cfg.TTS.SafetyDelayMS = delay
+	}
+	if flags.Changed("tts-speed") {
+		cfg.TTS.Speed = speed
+	}
+}
+
 func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
+	resumeSession, _ := cmd.Flags().GetString("resume")
+
+	// Read resumed session metadata FIRST so its settings apply before the
+	// config is loaded (meta.ConfigFile selects the config) and before any
+	// flags are read into locals below (M9).
+	if resumeSession != "" {
+		sessionMgr, err := chat.NewManager("")
+		if err != nil {
+			return err
+		}
+		exists, err := sessionMgr.Exists(resumeSession)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("session %q does not exist", resumeSession)
+		}
+		meta, err := sessionMgr.GetMetadata(resumeSession)
+		if err != nil {
+			return err
+		}
+		if meta != nil {
+			// setFlag records failures so ignored flag-set errors cannot silently
+			// drop resumed-session settings.
+			var flagErrs []error
+			setFlag := func(name, value string) {
+				if err := cmd.Flags().Set(name, value); err != nil {
+					flagErrs = append(flagErrs, fmt.Errorf("setting --%s: %w", name, err))
+				}
+			}
+			if meta.Verbose {
+				gf.verbose = true
+				setFlag("verbose", "true")
+			}
+			if meta.Debug {
+				gf.debug = true
+				setFlag("debug", "true")
+			}
+			if meta.NoTools {
+				gf.noTools = true
+				setFlag("no-tools", "true")
+			}
+			if meta.Agent != "" {
+				gf.agent = meta.Agent
+			}
+			if meta.ConfigFile != "" {
+				gf.configFile = meta.ConfigFile
+			}
+			setFlag("interactive", "true")
+			if meta.NoStream {
+				setFlag("no-stream", "true")
+			}
+			if meta.Voice {
+				setFlag("voice", "true")
+			}
+			if meta.VoiceManual {
+				setFlag("voice-manual", "true")
+			}
+			if meta.TTS {
+				setFlag("tts", "true")
+			}
+			if meta.TTSSpeed > 0 {
+				setFlag("tts-speed", fmt.Sprintf("%v", meta.TTSSpeed))
+			}
+			if meta.TTSDelay > 0 {
+				setFlag("tts-delay", fmt.Sprintf("%v", meta.TTSDelay))
+			}
+			if meta.TTSModel != "" {
+				setFlag("tts-model", meta.TTSModel)
+			}
+			if meta.WakeWord != "" {
+				setFlag("wake-word", meta.WakeWord)
+			}
+			if meta.StopWord != "" {
+				setFlag("stop-word", meta.StopWord)
+			}
+			if meta.System != "" {
+				setFlag("system", meta.System)
+			}
+			if err := errors.Join(flagErrs...); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Nothing to do at all: no prompt source and no interactive mode, with a
+	// terminal on stdin. Answer with the help before touching the config file
+	// or the provider — bare `zop` in a terminal must not wait for input it
+	// will never get, nor need the network to say hello (ding-6611b6ff).
+	//
+	// --resume has already forced --interactive above, so a resumed session
+	// does not take this path.
+	if len(args) == 0 && noPromptGiven(cmd) {
+		return cmd.Help()
+	}
+
 	// Load config
 	cfg, err := config.Load(gf.configFile)
 	if err != nil {
@@ -140,35 +276,44 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		return err
 	}
 
-	// Initialize tools/MCP
+	// Get available models from provider for pattern matching. The list is
+	// cached on disk for 24h so an invocation does not pay a network round
+	// trip every time (ding-fc914732).
+	availableModels := listModelIDs(context.Background(), prov, agent.Provider)
+	if gf.verbose {
+		if availableModels != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "[zop] debug: got %d available models\n", len(availableModels))
+		} else {
+			fmt.Fprintln(cmd.ErrOrStderr(), "[zop] debug: no model list available (provider error, expired cache, or no models)")
+		}
+	}
+
+	// Resolve model with pattern matching
+	modelCfg, err = cfg.ResolveModel(agent.Model, availableModels)
+	if err != nil {
+		return err
+	}
+	if gf.verbose {
+		fmt.Fprintf(cmd.ErrOrStderr(), "[zop] debug: resolved model ID: %s (original: %s)\n", modelCfg.ModelID, agent.Model)
+	}
+
+	// Initialize tools. The MCP servers are connected further down, and only
+	// when tools are actually enabled for this run: spawning a child process
+	// (or opening a connection) for tools that --no-tools/disable_tools/an
+	// empty allow_list discards wasted a process per server and left it
+	// running for the whole session (ding-6611b6ff).
 	registry := tool.NewRegistry()
 	policy := cfg.ToolPolicy
 	if agent.ToolPolicy != nil {
 		policy = *agent.ToolPolicy
 	}
-	registry.Register(&tool.RunCommandTool{
-		Policy: tool.NewPolicyChecker(policy),
-	})
-	checker := tool.NewPolicyChecker(policy)
-	for name, mcpCfg := range cfg.MCPServers {
-		mcpClient, err := mcp.NewClient(context.Background(), mcpCfg.URL, mcpCfg.Command, mcpCfg.Args...)
-		if err != nil {
-			if gf.verbose {
-				fmt.Fprintf(cmd.ErrOrStderr(), "[zop] warning: failed to connect to MCP server %q: %v\n", name, err)
-			}
-			continue
-		}
-		wrappers, err := mcp.WrapTools(context.Background(), mcpClient, checker)
-		if err != nil {
-			if gf.verbose {
-				fmt.Fprintf(cmd.ErrOrStderr(), "[zop] warning: failed to list tools for MCP server %q: %v\n", name, err)
-			}
-			continue
-		}
-		for _, w := range wrappers {
-			registry.Register(w)
-		}
+	checker, err := tool.NewPolicyChecker(policy)
+	if err != nil {
+		return fmt.Errorf("invalid tool policy: %w", err)
 	}
+	registry.Register(&tool.RunCommandTool{
+		Policy: checker,
+	})
 
 	out := cmd.OutOrStdout()
 	errOut := cmd.ErrOrStderr()
@@ -201,18 +346,13 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	promptFlag, _ := cmd.Flags().GetString("prompt")
 	interactive, _ := cmd.Flags().GetBool("interactive")
 
-	if cmd.Flags().Changed("tts-delay") {
-		cfg.TTS.SafetyDelayMS = ttsDelay
-	}
-	if ttsSpeed > 0 {
-		cfg.TTS.Speed = ttsSpeed
-	}
+	applyTTSTimingOverrides(cfg, cmd.Flags(), ttsSpeed, ttsDelay)
 	if ttsModel != "" {
 		cfg.TTS.ModelName = ttsModel
 	}
 
 	if gf.debug {
-		fmt.Fprintf(errOut, "[zop] debug: TTS settings: speed=%.2f delay=%dms model=%q\n", 
+		fmt.Fprintf(errOut, "[zop] debug: TTS settings: speed=%.2f delay=%dms model=%q\n",
 			cfg.TTS.Speed, cfg.TTS.SafetyDelayMS, cfg.TTS.ModelName)
 	}
 
@@ -228,17 +368,12 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		}()
 	}
 
-	if voice && promptFlag != "" {
-		return fmt.Errorf("cannot use --voice with --prompt")
-	}
-	if voice && len(args) > 0 {
-		return fmt.Errorf("cannot use --voice with positional prompt arguments")
-	}
-	if promptFlag != "" && len(args) > 0 {
-		return fmt.Errorf("cannot combine --prompt with positional prompt arguments")
+	promptChanged := cmd.Flags().Changed("prompt")
+	if promptChanged && promptFlag == "" {
+		return usageErrorf("--prompt requires an argument")
 	}
 	if voiceManual && !voice {
-		return fmt.Errorf("cannot use --voice-manual without --voice")
+		return usageErrorf("cannot use --voice-manual without --voice")
 	}
 	if gf.verbose && voice && voiceManual {
 		fmt.Fprintln(errOut, "[zop] voice mode: manual stop (Ctrl-D)")
@@ -273,8 +408,15 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	}
 
 	var initialPrompt string
+	var templateSystemPrompt string
 	switch {
 	case voice:
+		if promptFlag != "" {
+			return usageErrorf("cannot use --voice with --prompt")
+		}
+		if len(args) > 0 {
+			return usageErrorf("cannot use --voice with positional prompt arguments")
+		}
 		// If we have a wake word in interactive mode, don't record an initial prompt.
 		// Let the loop handle it so we start in the "sleeping" state.
 		if wakeWord == "" || !interactive {
@@ -285,10 +427,19 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 			initialPrompt = voicePrompt
 		}
 	case promptFlag != "":
-		initialPrompt = promptFlag
+		initialPrompt, templateSystemPrompt = ResolvePromptTemplate(promptFlag, cfg, agent, modelCfg)
 	case len(args) > 0:
+		if !interactive {
+			return usageErrorf("unexpected arguments: %s; use -p to provide a prompt, or pipe input via stdin", strings.Join(args, " "))
+		}
 		initialPrompt = strings.Join(args, " ")
 	case !interactive:
+		if isTerminal(cmd.InOrStdin()) {
+			// Nothing to read a prompt from and stdin is a terminal: reading
+			// it would block with no prompt on screen until the user guesses
+			// Ctrl-D. Show the usage instead (ding-6611b6ff).
+			return cmd.Help()
+		}
 		data, rerr := io.ReadAll(cmd.InOrStdin())
 		if rerr != nil {
 			return fmt.Errorf("reading stdin: %w", rerr)
@@ -297,15 +448,17 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	}
 
 	if !interactive && initialPrompt == "" {
-		return fmt.Errorf("no prompt provided – pass -p, arguments, pipe via stdin, or use --voice")
+		return usageErrorf("no prompt provided – pass -p, pipe via stdin, or use --voice")
 	}
 
 	// Build messages
 	var messages []provider.Message
 
-	// System prompt: flag > agent config > model config
+	// System prompt: template > CLI flag > agent config > model config
 	systemOverride, _ := cmd.Flags().GetString("system")
 	switch {
+	case templateSystemPrompt != "":
+		messages = append(messages, provider.Message{Role: "system", Content: templateSystemPrompt})
 	case systemOverride != "":
 		messages = append(messages, provider.Message{Role: "system", Content: systemOverride})
 	case agent.SystemPrompt != "":
@@ -325,14 +478,19 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	}
 
 	useTools := !gf.noTools && !agent.DisableTools && !cfg.DisableTools
-	if useTools && len(policy.AllowList) == 0 {
+	if useTools && !policy.ToolsAllowed() {
 		if gf.verbose {
-			fmt.Fprintln(errOut, "[zop] tools enabled but allow_list is empty; disabling tools for this request")
+			fmt.Fprintln(errOut, "[zop] tools enabled but the tool policy allows nothing (empty allow_list and allow_all = false); disabling tools for this request")
 		}
 		useTools = false
 	}
 
 	if useTools {
+		// MCP tools share the policy checker with the built-in run_command
+		// tool, and their clients are released when the run ends.
+		closeMCP := connectMCPServers(errOut, cfg.MCPServers, registry, checker, gf.verbose)
+		defer closeMCP()
+
 		messages = append(messages, provider.Message{
 			Role:    "system",
 			Content: "You have access to tools. Use them ONLY when explicitly required by the user's request or necessary to fulfill it. If you can provide a high-quality response without tools, do so.",
@@ -347,60 +505,56 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 	chatName, _ := cmd.Flags().GetString("chat")
 	autoChat := false
 	var sessionMgr *chat.Manager
-	if chatName != "" || interactive {
+	if chatName != "" || interactive || resumeSession != "" {
 		sessionMgr, err = chat.NewManager("")
 		if err != nil {
 			return err
 		}
 	}
 
-	if interactive && chatName == "" {
+	if resumeSession != "" {
+		// Existence was verified and metadata applied before config load.
+		chatName = resumeSession
+	}
+
+	if interactive && chatName == "" && resumeSession == "" {
 		autoChat = true
-		lastAuto, err := sessionMgr.GetLastAutoSession(gf.agent)
+		chatName, err = nextUniqueSessionName(sessionMgr, "auto-"+sanitizeSessionNamePart(gf.agent))
 		if err != nil {
 			return err
 		}
-		if lastAuto != "" {
-			exists, err := sessionMgr.Exists(lastAuto)
-			if err != nil {
-				return err
-			}
-			if exists {
-				chatName = lastAuto
-				if gf.verbose {
-					fmt.Fprintf(errOut, "[zop] resumed automatic session %q\n", chatName)
-				}
-			} else if err := sessionMgr.SetLastAutoSession(gf.agent, ""); err != nil {
-				return err
-			}
-		}
-		if chatName == "" {
-			chatName, err = nextUniqueSessionName(sessionMgr, "auto-"+sanitizeSessionNamePart(gf.agent))
-			if err != nil {
-				return err
-			}
-			if err := sessionMgr.SetLastAutoSession(gf.agent, chatName); err != nil {
-				return err
-			}
-			if gf.verbose {
-				fmt.Fprintf(errOut, "[zop] started automatic session %q\n", chatName)
-			}
+		if gf.verbose {
+			fmt.Fprintf(errOut, "[zop] started new interactive session %q\n", chatName)
 		}
 	}
 
+	var historyPrompts []string
 	if chatName != "" && sessionMgr != nil {
 		history, herr := sessionMgr.Get(chatName)
 		if herr != nil {
 			return herr
 		}
-		messages = append(messages, history...)
+		// Strip system-role messages from loaded history: fresh system
+		// prompt/ZOP.md/tool instructions are added below, and re-appending
+		// the saved ones made the prompt grow on every resume (M10).
+		messages = append(messages, WithoutSystemMessages(history)...)
+		for _, msg := range history {
+			if msg.Role == "user" && msg.Content != "" {
+				historyPrompts = append(historyPrompts, msg.Content)
+			}
+		}
 	}
 
-	// Streaming
-	streamFlag, _ := cmd.Flags().GetBool("stream")
+	// Streaming (enabled by default)
+	noStreamFlag := cmd.Flags().Changed("no-stream")
+	noStream, _ := cmd.Flags().GetBool("no-stream")
+	stream := !noStream
+	if agent.Stream != nil && !noStreamFlag {
+		stream = *agent.Stream
+	}
 
 	var streamFn func(string)
-	if streamFlag {
+	if stream {
 		streamFn = func(chunk string) {
 			fmt.Fprint(out, chunk)
 		}
@@ -439,88 +593,71 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		if prompt == "" {
 			return nil
 		}
-		userMessage := provider.Message{Role: "user", Content: prompt}
 		for attempt := 0; attempt < 2; attempt++ {
 			if gf.verbose {
 				fmt.Fprintf(errOut, "[zop] sending text to AI (%d chars)\n", len(prompt))
 			}
-			currentMessages := append(append([]provider.Message(nil), messages...), userMessage)
-			var resp provider.CompletionResponse
-			for {
-				var tools []provider.Tool
-				if useTools {
-					tools = registry.List()
-				}
-				req := provider.CompletionRequest{
-					Messages:   currentMessages,
-					Model:      modelCfg,
-					Stream:     streamFlag,
-					StreamFunc: streamFn,
-					Tools:      tools,
-				}
-				var rerr error
-				resp, rerr = prov.Complete(context.Background(), req)
-				if rerr != nil {
-					if attempt == 0 && interactive && chatName != "" && sessionMgr != nil && isContextOverflowError(rerr) {
-						if err := rolloverSession(); err != nil {
-							return fmt.Errorf("rolling over context-limited session: %w", err)
-						}
-						continue
+			var turnUsage provider.Usage
+			content, updated, rerr := zopengine.Run(context.Background(), prov, registry, messages, prompt, zopengine.Options{
+				Model:        modelCfg,
+				Stream:       stream,
+				StreamFunc:   streamFn,
+				ToolsEnabled: useTools,
+				// A turn stopped mid-stream still commits: the engine appends
+				// the partial assistant reply to the transcript before calling
+				// this, so the user's turn is not left dangling and the text the
+				// user already watched survives a resume. This matches the web
+				// controller (ding-859e2581).
+				OnTurnAborted: func(aborted []provider.Message, _ error) error {
+					messages = aborted
+					if err := saveSessionTurn(sessionMgr, chatName, aborted); err != nil {
+						return fmt.Errorf("saving stopped turn: %w", err)
 					}
-					return rerr
-				}
-
-				if !streamFlag {
-					fmt.Fprintln(out, resp.Content)
-				} else {
-					fmt.Fprintln(out)
-				}
-
-				currentMessages = append(currentMessages, provider.Message{
-					Role:      "assistant",
-					Content:   resp.Content,
-					ToolCalls: resp.ToolCalls,
-				})
-
-				if len(resp.ToolCalls) == 0 {
-					break
-				}
-
-				// Execute tool calls
-				for _, tc := range resp.ToolCalls {
-					if gf.verbose {
-						fmt.Fprintf(errOut, "[zop] tool call: %s(%s)\n", tc.Name, tc.Arguments)
-					}
-					t, ok := registry.Get(tc.Name)
-					var toolResult string
-					if !ok {
-						toolResult = fmt.Sprintf("Error: tool %q not found", tc.Name)
-					} else {
-						// For run_command, we might want to ask confirmation if not in a special mode,
-						// but the user asked for CLI tool calling support.
-						res, err := t.Execute(context.Background(), tc.Arguments)
-						if err != nil {
-							toolResult = fmt.Sprintf("Error: %v", err)
+					return nil
+				},
+				Hooks: zopengine.Hooks{
+					OnUsage: func(u provider.Usage) {
+						turnUsage = turnUsage.Add(u)
+					},
+					OnAssistantTurn: func(c string) {
+						if stream {
+							fmt.Fprintln(out)
 						} else {
-							toolResult = res
+							fmt.Fprintln(out, c)
 						}
+					},
+					OnToolCall: func(name, args string) {
+						if gf.verbose {
+							fmt.Fprintf(errOut, "[zop] tool call: %s(%s)\n", name, args)
+						}
+					},
+					OnToolResult: func(n int) {
+						if gf.verbose {
+							fmt.Fprintf(errOut, "[zop] tool result: %d chars\n", n)
+						}
+					},
+					OnToolRound: func() {
+						if stream {
+							fmt.Fprintln(out, "[tool calling...]")
+						}
+					},
+				},
+			})
+			if gf.verbose && !turnUsage.IsZero() {
+				fmt.Fprintf(errOut, "[zop] tokens: %d in / %d out\n", turnUsage.InputTokens, turnUsage.OutputTokens)
+			}
+			if rerr != nil {
+				if attempt == 0 && interactive && chatName != "" && sessionMgr != nil && isContextOverflowError(rerr) {
+					if err := rolloverSession(); err != nil {
+						return fmt.Errorf("rolling over context-limited session: %w", err)
 					}
-					currentMessages = append(currentMessages, provider.Message{
-						Role:    "tool",
-						ToolID:  tc.ID,
-						Content: toolResult,
-					})
-					if gf.verbose {
-						fmt.Fprintf(errOut, "[zop] tool result: %d chars\n", len(toolResult))
-					}
+					continue
 				}
-				if streamFlag {
-					fmt.Fprintln(out, "[tool calling...]")
-				}
+				return rerr
 			}
 
-			if speaker != nil && resp.Content != "" {
-				if err := speaker.Speak(context.Background(), resp.Content); err != nil {
+			if speaker != nil && content != "" {
+				if err := speaker.Speak(context.Background(), content); err != nil {
 					fmt.Fprintf(errOut, "[zop] warning: could not output voice: %v\n", err)
 				}
 
@@ -539,11 +676,9 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 				}
 			}
 
-			messages = currentMessages
-			if chatName != "" && sessionMgr != nil {
-				if err := sessionMgr.Save(chatName, messages); err != nil {
-					fmt.Fprintf(errOut, "[zop] warning: could not save session: %v\n", err)
-				}
+			messages = updated
+			if err := saveSessionTurn(sessionMgr, chatName, messages); err != nil {
+				fmt.Fprintf(errOut, "[zop] warning: could not save session: %v\n", err)
 			}
 			return nil
 		}
@@ -560,7 +695,42 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		return nil
 	}
 
+	// persistMetadata saves session metadata so a session can be resumed
+	// even if the process never reaches a normal exit (e.g. the voice loop,
+	// which runs until killed).
+	persistMetadata := func() {
+		if chatName != "" && sessionMgr != nil {
+			meta := chat.SessionMetadata{
+				SessionID:   chatName,
+				Agent:       gf.agent,
+				ConfigFile:  gf.configFile,
+				Verbose:     gf.verbose,
+				Debug:       gf.debug,
+				NoTools:     gf.noTools,
+				NoStream:    noStream,
+				Voice:       voice,
+				VoiceManual: voiceManual,
+				TTS:         voiceOut,
+				TTSSpeed:    cfg.TTS.Speed,
+				TTSDelay:    cfg.TTS.SafetyDelayMS,
+				TTSModel:    cfg.TTS.ModelName,
+				WakeWord:    wakeWord,
+				StopWord:    stopWord,
+				System:      systemOverride,
+				Interactive: true,
+			}
+			if err := sessionMgr.SaveMetadata(chatName, meta); err != nil {
+				fmt.Fprintf(errOut, "[zop] warning: could not save session metadata: %v\n", err)
+			}
+			fmt.Fprintf(out, "To resume this session: zop --resume %s\n", chatName)
+		}
+	}
+
 	if voice {
+		// The voice loop has no normal exit path; persist metadata up front
+		// so resumed voice sessions keep wake/stop-word/TTS settings (M12).
+		persistMetadata()
+
 		isAwake := wakeWord == "" // If no wake word, always awake
 		for {
 			if !isAwake && gf.verbose {
@@ -579,7 +749,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 
 			if wakeWord != "" || stopWord != "" {
 				normPrompt := normalizeText(voicePrompt)
-				
+
 				if stopWord != "" && strings.Contains(normPrompt, normalizeText(stopWord)) {
 					msg := "Stopping. Waiting for wake word."
 					fmt.Fprintf(errOut, "[zop] %s\n", msg)
@@ -590,7 +760,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 					isAwake = false
 					continue
 				}
-				
+
 				if wakeWord != "" && strings.Contains(normPrompt, normalizeText(wakeWord)) {
 					msg := "Ready."
 					fmt.Fprintf(errOut, "[zop] %s\n", msg)
@@ -599,7 +769,7 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 						_ = speaker.Wait()
 					}
 					isAwake = true
-					
+
 					// Optional: remove wake word from prompt
 					// This is tricky with normalized matching, so we just use the original
 					// logic but skip if it was JUST the wake word.
@@ -621,25 +791,57 @@ func runCompletion(cmd *cobra.Command, args []string, gf *globalFlags) error {
 		}
 	}
 
-	reader := bufio.NewReader(cmd.InOrStdin())
+	lineReader := liner.NewLiner()
+	defer lineReader.Close()
+	lineReader.SetCtrlCAborts(true)
+
+	for _, prompt := range historyPrompts {
+		lineReader.AppendHistory(prompt)
+	}
+
 	for {
-		fmt.Fprint(errOut, "> ")
-		line, rerr := reader.ReadString('\n')
-		if rerr != nil && !errors.Is(rerr, io.EOF) {
+		line, rerr := lineReader.Prompt("> ")
+		if rerr != nil {
+			// Ctrl-C and end of input (Ctrl-D, or the end of a piped stdin)
+			// are the two normal ways to leave the loop. Both are a clean
+			// exit: the session metadata is still saved below (ding-6611b6ff).
+			if errors.Is(rerr, liner.ErrPromptAborted) || errors.Is(rerr, io.EOF) {
+				fmt.Fprintln(errOut)
+				break
+			}
 			return fmt.Errorf("reading prompt: %w", rerr)
 		}
 		line = strings.TrimSpace(line)
 		if line != "" {
+			lineReader.AppendHistory(line)
 			if err := sendPrompt(line); err != nil {
 				return err
 			}
 		}
-		if errors.Is(rerr, io.EOF) {
-			break
-		}
 	}
 
+	persistMetadata()
+
 	return nil
+}
+
+// saveSessionTurn writes the transcript of the current turn to the named chat
+// session. It is a no-op when the run has no session (no --chat/--resume), so
+// callers do not have to re-check both values. Both the successful path and
+// the stopped-turn path commit through here, so a resumed session always shows
+// what the user saw.
+//
+// System-role messages are stripped before the write, like the web controller
+// (SaveCurrentSession): the engine's transcript starts with a combined system
+// message built from the config of that run, and saving it froze the prompt
+// captured at the first send. The in-memory transcript keeps the prefix; a
+// fresh one is rebuilt from the current config on every load (see the resume
+// path in the run function).
+func saveSessionTurn(sessionMgr *chat.Manager, chatName string, messages []provider.Message) error {
+	if sessionMgr == nil || chatName == "" {
+		return nil
+	}
+	return sessionMgr.Save(chatName, zopengine.WithoutSystemMessages(messages))
 }
 
 func sanitizeSessionNamePart(raw string) string {
@@ -690,6 +892,66 @@ func nextUniqueSessionName(mgr *chat.Manager, prefix string) (string, error) {
 	return "", fmt.Errorf("could not allocate unique session name for prefix %q", prefix)
 }
 
+func ResolvePromptTemplate(prompt string, cfg *config.Config, agent config.AgentConfig, modelCfg config.ModelConfig) (string, string) {
+	prompt = strings.TrimSpace(prompt)
+	var systemPrompt string
+
+	// Check for @template syntax
+	if strings.HasPrefix(prompt, "@") {
+		rest := strings.TrimPrefix(prompt, "@")
+		rest = strings.TrimSpace(rest)
+		if rest == "" {
+			return prompt, ""
+		}
+
+		// Split into template name and input (first space separates template from args)
+		var templateName, input string
+		if idx := strings.IndexByte(rest, ' '); idx >= 0 {
+			templateName = rest[:idx]
+			input = strings.TrimSpace(rest[idx+1:])
+		} else {
+			templateName = rest
+			input = ""
+		}
+
+		// Try to find template by name or alias
+		t, err := cfg.GetTemplate(templateName)
+		if err != nil {
+			// Template not found, return as-is
+			return prompt, ""
+		}
+
+		// Execute the template with the input. Env is built from the config
+		// allowlist (same contract as the app templates), not from os.Environ:
+		// a CLI prompt template could otherwise read every secret in the
+		// environment (ding-0472908c).
+		data := app.TemplateData{
+			Input:  input,
+			Config: cfg,
+			Agent:  agent,
+			Model:  modelCfg,
+			Env:    app.TemplateEnv(cfg),
+		}
+
+		if t.Prompt != "" {
+			if out, ok := renderTemplate("prompt", t.Prompt, data); ok {
+				prompt = out
+			}
+		}
+
+		// Also apply system prompt from template
+		if t.SystemPrompt != "" {
+			if out, ok := renderTemplate("system", t.SystemPrompt, data); ok {
+				systemPrompt = out
+			}
+		}
+
+		return prompt, systemPrompt
+	}
+
+	return prompt, ""
+}
+
 func isContextOverflowError(err error) bool {
 	if err == nil {
 		return false
@@ -713,4 +975,31 @@ func isContextOverflowError(err error) bool {
 		}
 	}
 	return false
+}
+
+// renderTemplate parses and executes a prompt template using the shared
+// app.FuncMap, reporting parse/execute errors as warnings instead of
+// silently dropping the template (M11).
+func renderTemplate(name, tmplStr string, data app.TemplateData) (string, bool) {
+	// Option("missingkey=zero") matches the app-side renderer: an environment
+	// variable outside the config allowlist renders as an empty string, not
+	// Go's default "<no value>" (ding-0472908c).
+	tmpl, err := template.New(name).Funcs(app.TemplateFuncs()).Option("missingkey=zero").Parse(tmplStr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[zop] warning: parsing %s template: %v\n", name, err)
+		return "", false
+	}
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, data); err != nil {
+		fmt.Fprintf(os.Stderr, "[zop] warning: executing %s template: %v\n", name, err)
+		return "", false
+	}
+	return buf.String(), true
+}
+
+// WithoutSystemMessages returns history minus system-role messages.
+// Kept as a wrapper for compatibility; the implementation lives in the
+// shared engine package.
+func WithoutSystemMessages(history []provider.Message) []provider.Message {
+	return zopengine.WithoutSystemMessages(history)
 }

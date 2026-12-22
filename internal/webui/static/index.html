@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>zop</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<!-- Login Screen -->
+<div id="login-screen">
+  <div class="login-box">
+    <h1>zop</h1>
+    <form id="login-form">
+      <input type="password" id="login-pass" placeholder="Password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+      <p id="login-error" class="error"></p>
+    </form>
+    <form id="change-password-form" class="hidden">
+      <h2>Set a new password</h2>
+      <p class="muted">For security, the temporary password must be changed before you can continue.</p>
+      <input type="password" id="new-pass" placeholder="New password (min 8 characters)" autocomplete="new-password" required minlength="8">
+      <input type="password" id="new-pass-confirm" placeholder="Confirm new password" autocomplete="new-password" required minlength="8">
+      <button type="submit">Save password</button>
+      <p id="change-password-error" class="error"></p>
+    </form>
+  </div>
+</div>
+
+<!-- App -->
+<div id="app" class="hidden">
+  <aside id="sidebar">
+    <div class="sidebar-header">
+      <h1>zop</h1>
+      <button id="new-chat-btn" title="New chat" aria-label="New chat">+</button>
+    </div>
+    <div id="folder-list"></div>
+    <div class="sidebar-actions">
+      <button id="new-folder-btn" title="New folder">+ Folder</button>
+    </div>
+    <div class="sidebar-footer">
+      <button id="settings-btn" title="Settings">&#9881; Settings</button>
+      <button id="theme-btn" title="Toggle theme" aria-label="Toggle theme">&#9788;</button>
+      <button id="logout-btn" title="Logout">
+        <span style="font-size:1.2rem">&#9094;</span>
+        <span style="display:block;font-size:0.7rem;margin-top:2px">Logout</span>
+      </button>
+    </div>
+  </aside>
+
+  <main id="chat-area">
+    <div id="status-bar" title="Click to view logs">
+      <span id="status-text">Ready</span>
+      <span id="usage-text" title="Tokens used in this session"></span>
+      <span id="status-indicator" class="indicator idle"></span>
+    </div>
+    <div id="chat-header">
+      <button id="sidebar-toggle" class="mobile-only" title="Menu" aria-label="Menu">&#9776;</button>
+      <input id="chat-title" value="New chat" title="Click to rename chat">
+      <div class="header-controls">
+        <button id="mode-toggle" title="Toggle between Agent and Manual mode" class="mode-toggle">Agent</button>
+        <div class="header-control-group" id="agent-controls">
+          <label class="dropdown-label" for="agent-select">Agent</label>
+          <select id="agent-select" title="Agent"></select>
+        </div>
+        <div class="header-control-group" id="manual-controls" style="display:none">
+          <label class="dropdown-label" for="provider-select">Provider</label>
+          <select id="provider-select" title="Provider"></select>
+        </div>
+        <div class="header-control-group" id="manual-controls-model" style="display:none">
+          <label class="dropdown-label" for="model-select">Model</label>
+          <select id="model-select" title="Model"></select>
+        </div>
+      </div>
+    </div>
+
+    <div id="messages"></div>
+
+    <div id="input-area">
+      <div id="input-tools">
+        <button id="tools-btn" title="Tools" aria-label="Tools">&#9881;</button>
+        <button id="stt-btn" title="Speech to text" aria-label="Speech to text">&#127908;</button>
+        <button id="tts-auto-btn" title="Auto-read responses" aria-label="Auto-read responses">&#128266;</button>
+        <div id="tools-dropdown" class="hidden">
+          <label>
+            <input type="checkbox" id="tools-dropdown-toggle">
+            Enable tools
+          </label>
+        </div>
+      </div>
+      <textarea id="message-input" rows="1" placeholder="Type a message..."></textarea>
+      <button id="tts-btn" title="Text to speech" aria-label="Text to speech">&#128266;</button>
+      <button id="send-btn">Send</button>
+      <button id="stop-btn" class="hidden" title="Stop generation (Esc)" aria-label="Stop generation">&#9632;</button>
+    </div>
+  </main>
+</div>
+
+<!-- Settings Modal -->
+<div id="settings-modal" class="modal hidden">
+  <div class="modal-content settings-modal-content">
+    <div class="modal-header">
+      <h2>Settings</h2>
+      <button class="modal-close" aria-label="Close settings">&times;</button>
+    </div>
+    <div class="settings-tabs">
+      <button class="settings-tab active" data-tab="tools">Tools</button>
+      <button class="settings-tab" data-tab="agents">Agents</button>
+      <button class="settings-tab" data-tab="providers">Providers</button>
+      <button class="settings-tab" data-tab="models">Models</button>
+      <button class="settings-tab" data-tab="templates">Templates</button>
+      <button class="settings-tab" data-tab="tts">TTS</button>
+      <button class="settings-tab" data-tab="mcp">MCP</button>
+      <button class="settings-tab" data-tab="toolpolicy">Tool Policy</button>
+    </div>
+    <div class="modal-body settings-body">
+      <div id="settings-tools" class="settings-panel active">
+        <div class="setting-row">
+          <label>
+            <input type="checkbox" id="tools-toggle">
+            Enable tools
+          </label>
+        </div>
+        <div class="setting-row">
+          <label>
+            <input type="checkbox" id="render-markdown-toggle">
+            Render markdown in chat
+          </label>
+        </div>
+      </div>
+      <div id="settings-agents" class="settings-panel">
+        <p class="settings-help">Click an agent to expand and edit its fields.</p>
+        <div id="agents-editor"></div>
+      </div>
+      <div id="settings-providers" class="settings-panel">
+        <p class="settings-help">Click a provider to expand and edit its fields.</p>
+        <div id="providers-editor"></div>
+      </div>
+      <div id="settings-models" class="settings-panel">
+        <p class="settings-help">All manually configured and detected models are listed below. Click a manual model to expand and edit its fields.</p>
+        <div id="models-all"></div>
+        <div id="models-editor"></div>
+      </div>
+      <div id="settings-templates" class="settings-panel">
+        <p class="settings-help">Click a template to expand and edit its fields.</p>
+        <div id="templates-editor"></div>
+      </div>
+      <div id="settings-tts" class="settings-panel">
+        <div id="tts-editor"></div>
+        <p id="tts-status">Checking TTS...</p>
+      </div>
+      <div id="settings-mcp" class="settings-panel">
+        <p class="settings-help">Click an MCP server to expand and edit its fields.</p>
+        <div id="mcp-editor"></div>
+      </div>
+      <div id="settings-toolpolicy" class="settings-panel">
+        <div id="toolpolicy-editor"></div>
+      </div>
+      <div class="settings-actions">
+        <button id="settings-save" class="settings-save-btn">Save Config</button>
+        <span id="settings-save-status"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Log Viewer Modal -->
+<div id="log-modal" class="modal hidden">
+  <div class="modal-content log-modal-content">
+    <div class="modal-header">
+      <h2>Logs</h2>
+      <button class="modal-close" id="log-modal-close" aria-label="Close logs">&times;</button>
+    </div>
+    <div class="modal-body log-modal-body">
+      <pre id="log-output"></pre>
+    </div>
+  </div>
+</div>
+
+<!-- Classic scripts, in dependency order: pure helpers, then the modules on
+     the window.Zop namespace, then the entry point that wires them. No bundler
+     and no ES modules, so the page also works from file:// and the embedded FS. -->
+<script src="app-lib.js"></script>
+<script src="app-core.js"></script>
+<script src="app-sessions.js"></script>
+<script src="app-settings.js"></script>
+<script src="app-tts.js"></script>
+<script src="app-auth.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

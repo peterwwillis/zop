@@ -3,8 +3,10 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
+	"sort"
 	"sync"
 
 	"github.com/peterwwillis/zop/internal/provider"
@@ -46,12 +48,20 @@ func (r *Registry) Get(name string) (Definition, bool) {
 	return tool, ok
 }
 
-// List returns a list of all registered tools as provider.Tool.
+// List returns all registered tools as provider.Tool, sorted by name so the
+// order is deterministic (map iteration is randomized in Go, which made tool
+// ordering in LLM prompts nondeterministic).
 func (r *Registry) List() []provider.Tool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	list := make([]provider.Tool, 0, len(r.tools))
-	for _, tool := range r.tools {
+	names := make([]string, 0, len(r.tools))
+	for name := range r.tools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	list := make([]provider.Tool, 0, len(names))
+	for _, name := range names {
+		tool := r.tools[name]
 		list = append(list, provider.Tool{
 			Name:        tool.Name(),
 			Description: tool.Description(),
@@ -95,18 +105,65 @@ func (t *RunCommandTool) Execute(ctx context.Context, args string) (string, erro
 		return "", fmt.Errorf("unmarshaling arguments: %w", err)
 	}
 
-	if t.Policy != nil {
-		if !t.Policy.IsAllowed(t.Name(), args) {
-			return "", fmt.Errorf("command is denied by tool policy")
-		}
+	// Deny by default when no policy is configured: an unpoliced command
+	// execution tool must never fall open.
+	if t.Policy == nil {
+		return "", fmt.Errorf("run_command requires a tool policy (deny by default)")
+	}
+	if !t.Policy.IsAllowed(t.Name(), args) {
+		return "", fmt.Errorf("command is denied by tool policy")
 	}
 
 	// For safety, in a real tool we might want to ask the user, but for now we'll just execute.
 	// Actually, the user asked for CLI tool calling support.
 	cmd := exec.CommandContext(ctx, "sh", "-c", input.Command)
-	output, err := cmd.CombinedOutput()
+	output, err := boundedCombinedOutput(cmd, maxCommandOutputBytes)
 	if err != nil {
 		return string(output), fmt.Errorf("executing command: %w (output: %s)", err, string(output))
 	}
 	return string(output), nil
+}
+
+// maxCommandOutputBytes caps how much command output is captured. Unbounded
+// CombinedOutput() capture let a chatty command exhaust memory.
+const maxCommandOutputBytes = 1 << 20 // 1 MiB
+
+// truncatedErr is returned when output exceeds the capture cap.
+var truncatedErr = errors.New("output truncated (capture limit reached)")
+
+// boundedCombinedOutput runs cmd capturing at most limit bytes of combined
+// stdout+stderr. If the command writes more, the captured data is cut off and
+// a truncation error is recorded; the process is not killed.
+func boundedCombinedOutput(cmd *exec.Cmd, limit int64) ([]byte, error) {
+	buf := limitedBuffer{limit: limit}
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	err := cmd.Run()
+	if err == nil && buf.truncated {
+		err = truncatedErr
+	}
+	return buf.data, err
+}
+
+// limitedBuffer is an io.Writer that keeps at most limit bytes and marks any
+// excess as truncated instead of growing without bound.
+type limitedBuffer struct {
+	data      []byte
+	limit     int64
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if int64(len(b.data))+int64(len(p)) > b.limit {
+		room := int(b.limit) - len(b.data)
+		if room > 0 {
+			b.data = append(b.data, p[:room]...)
+		}
+		b.truncated = true
+		// Swallow the remainder so the writer never returns an error that could
+		// kill the command's stdout pipe copy.
+		return len(p), nil
+	}
+	b.data = append(b.data, p...)
+	return len(p), nil
 }

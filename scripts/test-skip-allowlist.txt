@@ -1,0 +1,13 @@
+# Tests that may skip, and why. Every line is "<test name> <reason>"; a skip that
+# is not listed here fails the gate (see scripts/gate.sh and tools/testjson).
+#
+# Keep this file short and specific. "git is not installed" is not a reason: the
+# gate image contains git.
+
+# No audio device in the Docker test image, so opening the speaker fails.
+TestNewSpeaker no audio hardware in the Docker test image
+
+# The whisper model is not bundled in the test image (set ZOP_WHISPER_MODEL to enable).
+TestWhisperModelAvailable whisper model not bundled in the test image
+TestWhisperTranscribePCM_Silence whisper model not bundled in the test image
+TestWhisperTranscribePCM_SineWave whisper model not bundled in the test image
